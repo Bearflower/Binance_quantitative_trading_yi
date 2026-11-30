@@ -186,9 +186,18 @@ def read_shadow():
         result = subprocess.run(["docker", "exec", "ai-tuner", "python", "-c", read], check=True,
                                 text=True, capture_output=True, timeout=20)
         data = json.loads(result.stdout)
-        return {k: data.get(k) for k in
+        shadow = {k: data.get(k) for k in
                 ("account_id", "status", "mode", "allocation", "reasons", "report_id",
                  "start_ms", "end_ms", "as_of", "activation_blocks") if k in data}
+        if "classic_live_allocation" in data:
+            live = data["classic_live_allocation"]
+            shadow["classic_live_allocation"] = {
+                k: live.get(k) for k in ("approved", "approval_revision", "risk_ready")
+            } if isinstance(live, dict) else None
+            risk = data.get("risk")
+            if isinstance(risk, dict):
+                shadow["classic_risk_reasons"] = risk.get("reasons")
+        return shadow
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
@@ -630,6 +639,14 @@ def allocation_shadow_lines(shadow):
     except (KeyError, ValueError, TypeError, OverflowError, OSError):
         pass
     lines = [f"全账户自动分配预览：{status}；收入窗口：{window}。"]
+    if shadow.get("as_of"):
+        try:
+            assessed = datetime.fromisoformat(shadow["as_of"])
+            month = assessed.astimezone(BEIJING).strftime("%Y-%m")
+            if assessed.tzinfo and month_window(month) == (shadow.get("start_ms"), shadow.get("end_ms")):
+                lines.append(f"预览于 {assessed.astimezone(BEIJING):%m-%d %H:%M} 核验上一已结束的北京自然月。")
+        except (ValueError, TypeError, OverflowError):
+            pass
     reasons = shadow.get("reasons")
     if isinstance(reasons, list) and all(isinstance(item, str) for item in reasons):
         if reasons:
@@ -640,7 +657,21 @@ def allocation_shadow_lines(shadow):
         lines.append("分配预览缺项格式未核实，仍保留 BLOCKED_DATA。")
     blocks = shadow.get("activation_blocks")
     if isinstance(blocks, list) and blocks and all(isinstance(item, str) for item in blocks):
-        lines.append("实盘分配保持冻结；独立启用条件：" + "；".join(blocks) + "。")
+        lines.append("研究预览的晋级条件：" + "；".join(blocks) + "。")
+    if "classic_live_allocation" in shadow:
+        live = shadow.get("classic_live_allocation")
+        if isinstance(live, dict) and live.get("approved") is False:
+            lines.append("本次核验未见有效的经典实盘自动分配审批。")
+        elif (isinstance(live, dict) and live.get("approved") is True
+              and type(live.get("approval_revision")) is int and live["approval_revision"] > 0
+              and type(live.get("risk_ready")) is bool):
+            risk = "通过" if live["risk_ready"] else "未就绪"
+            lines.append(f"经典实盘自动分配已授权（审批 r{live['approval_revision']}）；本次风险核验{risk}。")
+            reasons = shadow.get("classic_risk_reasons")
+            if not live["risk_ready"] and isinstance(reasons, list) and reasons and all(isinstance(x, str) for x in reasons):
+                lines.append("经典风险缺项：" + "；".join(reasons) + "。")
+        else:
+            lines.append("经典实盘自动分配审批与风险状态待核实。")
     lines.append("HRS 收益验收另行核验；本段只报告全账户分配预览证据。")
     return lines
 

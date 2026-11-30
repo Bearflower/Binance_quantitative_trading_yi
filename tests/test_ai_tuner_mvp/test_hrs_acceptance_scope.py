@@ -201,3 +201,21 @@ def test_old_denial_does_not_claim_a_current_gate_read():
     value=gate_evidence(now,ready=False,allowed=False,as_of='2026-11-20T08:57:00+00:00',
                         valid_until='2026-11-20T08:57:00+00:00')
     assert inspector.entry_gate_status(value,now)=='UNVERIFIED'
+
+
+
+@pytest.mark.parametrize("permission,expected", [
+    ({"approval_revision": 1, "approved": True, "risk_ready": False}, "本次风险核验未就绪"),
+    ({"approval_revision": 1, "approved": True, "risk_ready": True}, "本次风险核验通过"),
+    ({"approval_revision": None, "approved": False, "risk_ready": False}, "未见有效"),
+    ({"approval_revision": 1, "approved": True, "risk_ready": "false"}, "待核实"),
+])
+def test_classic_live_and_research_scope(monkeypatch, permission, expected):
+    raw = dict(blocked(), classic_live_allocation=permission, activation_blocks=["operator_shadow_approval_required"],
+               risk={"reasons": ["classic_sampling_gap"], "observation": {"sensitive": True}})
+    monkeypatch.setattr(inspector.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=json.dumps(raw)))
+    view = inspector.read_shadow()
+    text = "\n".join(inspector.allocation_shadow_lines(view))
+    assert expected in text and "上一已结束" in text and "研究预览的晋级条件" in text
+    assert ("经典风险缺项：classic_sampling_gap" in text) == (expected == "本次风险核验未就绪")
+    assert "risk" not in view and "实盘分配保持冻结" not in text
