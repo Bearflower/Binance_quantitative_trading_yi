@@ -19,7 +19,8 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-PLAN_PATH = Path('deployment/server-inspection/plan.json')
+REPORT_ONLY = os.getenv('SERVER_INSPECTION_PROFILE') == 'hrs-reviewed-flat-fill'
+PLAN_PATH = Path('deployment/server-inspection/hrs-reviewed-flat-fill.json' if REPORT_ONLY else 'deployment/server-inspection/plan.json')
 AUDIT_FILES = ('scripts/database_permissions.py', 'database/postgres/permissions.json')
 INVENTORY_FILE = 'ai_tuner/ops/container_inventory.py'
 BUNDLE_FILES = (str(PLAN_PATH), 'scripts/server_inspection_release.py', INVENTORY_FILE, *AUDIT_FILES)
@@ -50,7 +51,7 @@ def valid_sha(value, length=64):
 
 def validate_plan(doc):
     require(doc.get('version') == 1 and isinstance(doc.get('targets'), list), 'invalid release plan')
-    require(len(doc['targets']) == 2 and {r.get('name') for r in doc['targets']} == set(TARGETS), 'target scope mismatch')
+    require(sorted(r.get('name') for r in doc['targets']) == (['hrs-acceptance'] if REPORT_ONLY else sorted(TARGETS)), 'target scope mismatch')
     for row in doc['targets']:
         name, path, repository = TARGETS[row['name']]
         require(row.get('container') == name and row.get('files') == [path] and row.get('repository') == repository, 'source scope mismatch')
@@ -234,7 +235,7 @@ def finish_build(receipt_path, image):
 def bundle(receipts, output, source):
     plan = read_plan(ROOT / PLAN_PATH)
     rows = [json.loads(p.read_text()) for p in receipts.rglob('receipt.json')]
-    require(len(rows) == 2 and {r['name'] for r in rows} == set(TARGETS), 'incomplete build receipts')
+    require(sorted(r['name'] for r in rows) == sorted(t['name'] for t in plan['targets']), 'incomplete build receipts')
     for row in rows:
         target = next(t for t in plan['targets'] if t['name'] == row['name'])
         require(all(row.get(k) == v for k, v in target.items()) and row['source'] == source, 'receipt plan mismatch')
@@ -261,7 +262,7 @@ class Release:
         require(sha256(__file__) == self.doc['files']['scripts/server_inspection_release.py'], 'executor mismatch')
         plan = read_plan(self.bundle / PLAN_PATH)
         self.rows = self.doc['targets']
-        require(len(self.rows) == 2 and {r['name'] for r in self.rows} == set(TARGETS), 'release target mismatch')
+        require(sorted(r['name'] for r in self.rows) == sorted(t['name'] for t in plan['targets']), 'release target mismatch')
         for r in self.rows:
             t = next(t for t in plan['targets'] if t['name'] == r['name'])
             require(all(r.get(k) == v for k, v in t.items()) and r['source'] == source

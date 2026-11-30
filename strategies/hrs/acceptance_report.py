@@ -778,8 +778,49 @@ def _engineering_checks(lifecycle, evidence, through, account_id, *, budget_sour
     return checks
 
 
+# Digests bind the original fill, both reviewed income identities and the source
+# file hashes in their receipts (handoff-report.json and rotated-proof-main.json).
+# This exception certifies the economic owner of two individual PM closing fills.
+_PM_FLATTEN_REVIEWS = {
+    ('ETHUSDT', 9067890604): '6b6791bbd4ce29123f615818508e29b12d6fe010bfabdef66b3a9c82d7189139',
+    ('XRPUSDT', 3432517380): '66579f23d440bbb32e2d96f51e040a29f063b50a9bf81d89bc876ffb79c56009',
+}
+
+
+async def _reviewed_flatten_fills(connection, account, fills):
+    if account != 'default' or account_cutover_ms(account) != 1795582464000:
+        return {}
+    candidates = [f for f in fills if (f['symbol'], f['trade_id']) in _PM_FLATTEN_REVIEWS]
+    if not candidates:
+        return {}
+    reviews = defaultdict(list)
+    for raw in await connection.fetch("""
+SELECT i.account_id, i.symbol, i.trade_id, i.income_type, i.tran_id,
+       i.income, i.asset, i.event_time_utc, r.strategy, r.reviewed_by, r.evidence
+FROM trading.execution_fact_income i
+JOIN trading.reviewed_income_attribution r
+  ON (r.account_id, r.symbol, r.income_type, r.tran_id, r.income, r.asset, r.event_time_utc)
+   = (i.account_id, i.symbol, i.income_type, i.tran_id, i.income, i.asset, i.event_time_utc)
+WHERE i.account_id=$1 AND i.trade_id=ANY($2::bigint[])
+ORDER BY i.symbol, i.trade_id, i.income_type, i.tran_id
+""", account, [f['trade_id'] for f in candidates]):
+        review = dict(raw)
+        key = (review['symbol'], review['trade_id'])
+        if key in _PM_FLATTEN_REVIEWS:
+            if isinstance(review['evidence'], str):
+                review['evidence'] = json.loads(review['evidence'])
+            reviews[key].append(review)
+    result = {}
+    for fill in candidates:
+        key = (fill['symbol'], fill['trade_id'])
+        records = reviews[key]
+        if canonical_payload(dict(fill=fill, reviews=records))[1] == _PM_FLATTEN_REVIEWS[key]:
+            result[key] = records[0]['strategy']
+    return result
+
+
 def reconcile_lifecycles(fills, orders, incomes, economic, *, account_id,
-        inception, through, anchor_certified=False, opening_inventory=(), decision_evidence=(), budget_source_archives=()):
+        inception, through, anchor_certified=False, opening_inventory=(), decision_evidence=(), budget_source_archives=(), reviewed_fill_owners=None):
     """Observe actual signed fill legs, then attach uniquely reconciled incomes.
 
     Opening positions are tracked to flat but excluded: their entry predates this
@@ -810,6 +851,9 @@ def reconcile_lifecycles(fills, orders, incomes, economic, *, account_id,
     for row in sorted(unique.values(), key=lambda r: (_time(r['trade_time_utc']), str(r['symbol']), int(r['trade_id']))):
         symbol, at = row['symbol'], _time(row['trade_time_utc'])
         ownership = owners.get(order_key(account_id,row), set())
+        reviewed = (reviewed_fill_owners or {}).get((symbol, row['trade_id']))
+        if reviewed is not None:
+            ownership = ownership | {reviewed}
         if len(ownership) != 1:
             reasons.add('fill_owner_unproven')
             continue
@@ -1222,10 +1266,14 @@ async def build_report(db, *, as_of=None, account_id=None):
                         inception=inception, through=through, fills=fills, orders=owners,
                         opening_inventory=proof.get('opening_inventory', ()),
                         funding_source_rows=funding_rows,funding_source_count=funding_count)
+                    reviews = await _reviewed_flatten_fills(connection, account, fills)
                     financial = reconcile_lifecycles(fills, owners, incomes, economic,
                         account_id=account, inception=inception, through=through,
                         anchor_certified=proof.get('account_flat_anchor_certified') is True or proof.get('opening_inventory_certified') is True,
-                        opening_inventory=proof.get('opening_inventory', ()), decision_evidence=lifecycle_evidence)
+                        opening_inventory=proof.get('opening_inventory', ()), decision_evidence=lifecycle_evidence,
+                        reviewed_fill_owners=reviews)
+                    financial['reviewed_flatten_fills'] = [dict(symbol=symbol, trade_id=str(trade_id), strategy=owner)
+                        for (symbol, trade_id), owner in sorted(reviews.items())]
                     budget_archives = await _read_budget_sources(connection,financial,lifecycle_evidence,account,through)
                     if budget_archives:
                         _refresh_sample_engineering(financial,lifecycle_evidence,through,account,budget_archives)

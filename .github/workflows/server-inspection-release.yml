@@ -1,8 +1,10 @@
 name: Build server inspection repairs
 on:
   push:
-    branches: [codex/server-inspection-fix-20261128]
+    branches: [codex/server-inspection-fix-20261128, codex/hrs-reviewed-flat-fill-20261130]
   workflow_dispatch:
+env:
+  SERVER_INSPECTION_PROFILE: ${{ github.ref_name == 'codex/hrs-reviewed-flat-fill-20261130' && 'hrs-reviewed-flat-fill' || 'server-inspection' }}
 permissions:
   contents: read
 concurrency:
@@ -10,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   prepare:
-    if: github.ref == 'refs/heads/codex/server-inspection-fix-20261128'
+    if: github.ref == 'refs/heads/codex/server-inspection-fix-20261128' || github.ref == 'refs/heads/codex/hrs-reviewed-flat-fill-20261130'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}

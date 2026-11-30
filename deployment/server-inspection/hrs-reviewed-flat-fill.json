@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "targets": [
+    {
+      "name": "hrs-acceptance",
+      "container": "trading_system-hrs-acceptance",
+      "old_id": "5690502e8dd8000cf93625c365258bff9ab28d8a3f6eaf153b1e1ffedf9540d7",
+      "old_image": "sha256:a0c4ea2df541e9068b713585f5283987d617b1f2694f89ce3fd922b62310309f",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:a0c4ea2df541e9068b713585f5283987d617b1f2694f89ce3fd922b62310309f",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "files": [
+        "strategies/hrs/acceptance_report.py"
+      ],
+      "modules": [
+        "strategies.hrs.acceptance_report"
+      ],
+      "environment": {
+        "HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES": "8388608"
+      }
+    }
+  ]
+}

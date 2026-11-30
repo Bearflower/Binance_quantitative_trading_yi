@@ -231,7 +231,7 @@ def test_new_branch_workflow_can_build_without_installing_it_on_main():
     import yaml
     doc=yaml.safe_load((ROOT/'.github/workflows/server-inspection-release.yml').read_text())
     triggers=doc.get('on',doc.get(True))
-    assert triggers['push']['branches']==['codex/server-inspection-fix-20261128']
+    assert triggers['push']['branches']==['codex/server-inspection-fix-20261128','codex/hrs-reviewed-flat-fill-20261130']
 
 
 def test_active_clone_accepts_docker_update_null_oom_default_only():
@@ -251,3 +251,11 @@ def test_active_clone_accepts_docker_update_null_oom_default_only():
         changed=copy.deepcopy(current);changed['HostConfig'][key]=value
         with pytest.raises(release.ReleaseError,match='host or mount drift'):
             r.verify_clone(previous,changed,body,active=True)
+
+
+def test_reviewed_fill_profile_is_reporter_only(monkeypatch):
+    monkeypatch.setattr(release,'REPORT_ONLY',True)
+    exact = json.loads((ROOT/'deployment/server-inspection/hrs-reviewed-flat-fill.json').read_text())
+    assert [r['name'] for r in release.validate_plan(exact)['targets']] == ['hrs-acceptance']
+    with pytest.raises(release.ReleaseError):
+        release.validate_plan(plan())

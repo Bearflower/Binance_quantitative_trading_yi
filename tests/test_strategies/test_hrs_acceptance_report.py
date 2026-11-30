@@ -1102,3 +1102,45 @@ def test_json_structure_counter_ignores_escaped_string_content(monkeypatch):
     from strategies.hrs import acceptance_report as reporter
     raw = json.dumps({'text': '[{,:\\"' * 100000})
     assert reporter._object(raw) == json.loads(raw)
+
+
+@pytest.mark.asyncio
+async def test_reviewed_pm_close_binds_fill_and_both_reviewed_receipts(monkeypatch):
+    from unittest.mock import AsyncMock
+    import strategies.hrs.acceptance_report as report
+
+    fill = dict(account_id='default', trade_id=123, symbol='TESTUSDT', order_id=456, qty=Decimal('1'))
+    receipt = dict(order_id=456, source_files={'handoff': 'a'*64, 'signed_order': 'b'*64})
+    records = [dict(symbol='TESTUSDT', trade_id=123, strategy='btc_eth_aggressive',
+                    income_type=kind, evidence=receipt) for kind in ('COMMISSION', 'REALIZED_PNL')]
+    digest = canonical_payload(dict(fill=fill, reviews=records))[1]
+    monkeypatch.setattr(report, '_PM_FLATTEN_REVIEWS', {('TESTUSDT',123):digest})
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS', '1795582464000')
+    monkeypatch.setenv('TRADE_ACCOUNT_ID', 'default')
+    db = AsyncMock()
+    db.fetch.return_value = [dict(r,evidence=json.dumps(receipt)) for r in records]
+    assert await report._reviewed_flatten_fills(db,'default',[fill]) == {('TESTUSDT',123):'btc_eth_aggressive'}
+    for field,value in [('qty',Decimal('2')), ('order_id',1234), ('account_id','other')]:
+        assert not await report._reviewed_flatten_fills(db,'default',[dict(fill,**{field:value})])
+    db.fetch.return_value = records[:1]
+    assert not await report._reviewed_flatten_fills(db,'default',[fill])
+    db.fetch.return_value = [dict(records[0], evidence=dict(receipt,source_files={})), records[1]]
+    assert not await report._reviewed_flatten_fills(db,'default',[fill])
+    monkeypatch.delenv('BINANCE_CLASSIC_CUTOVER_MS')
+    assert not await report._reviewed_flatten_fills(db,'default',[fill])
+
+
+def test_reviewed_fill_does_not_certify_another_leg_or_missing_coverage():
+    fills, owners, incomes, economic = lifecycle_sources(5)
+    orphan = dict(fills[0], symbol='OTHERUSDT', trade_id=101, order_id=999)
+    covered = dict(economic,id_match_and_coverage_complete=False)
+    def report(rows, source_owners=owners):
+        return reconcile_lifecycles(fills+rows, source_owners, incomes, covered, account_id=ACCOUNT,
+            inception=START-timedelta(seconds=1), through=NOW, anchor_certified=True,
+            reviewed_fill_owners={('OTHERUSDT',101): 'btc_eth_aggressive'})
+    single = report([orphan])
+    assert single['reasons'] == ['income_or_fill_reconciliation_incomplete']
+    assert all(s['net_income_usdt'] is None for s in single['samples'])
+    assert 'fill_owner_unproven' in report([orphan, dict(orphan, trade_id=102)])['reasons']
+    conflicting = dict(owners[0],symbol='OTHERUSDT',order_id=999,strategy='hrs')
+    assert 'fill_owner_unproven' in report([orphan], owners+[conflicting])['reasons']
