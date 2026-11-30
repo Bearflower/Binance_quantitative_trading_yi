@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from shared.binance_api import BinanceAPIError
-from strategies.grid.execution.exchange import GridExchange, StopCancellationUncertain
+from strategies.grid.execution.exchange import ClassicGridExchange, GridExchange, StopCancellationUncertain
 from strategies.grid.execution.engine import GridEngine
 from strategies.grid.execution.store import DecisionStore,migrate
 from strategies.grid.execution.risk import RiskLimits,RiskStatus
@@ -39,6 +39,31 @@ async def test_query_stop_waits_for_visibility_without_resending(monkeypatch):
     client._request.side_effect=[BinanceAPIError(-2013,"missing"),{'algoStatus':'NEW'}]
     assert (await GridExchange(client).query_stop('eg-stop'))['algoStatus']=='NEW'
     assert all(c.args[0]=='GET' for c in client._request.call_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("visible", [True, False])
+async def test_classic_stop_confirmation_covers_delayed_visibility(monkeypatch, visible):
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    client = AsyncMock()
+    client.use_unified_account = False
+    missing = BinanceAPIError(-2013, "missing")
+    stop = {"clientAlgoId": "eg-stop", "algoId": 9, "algoStatus": "NEW"}
+    client._request.side_effect = [missing] * 6 + [stop if visible else missing]
+    exchange = ClassicGridExchange(client)
+
+    if visible:
+        assert await exchange.query_stop("eg-stop") == stop
+    else:
+        with pytest.raises(BinanceAPIError) as exc:
+            await exchange.query_stop("eg-stop")
+        assert exc.value is missing
+    assert client._request.await_count == 7
+    assert sum(call.args[0] for call in sleep.await_args_list) == pytest.approx(4.2)
+    assert all(call.args == ("GET", "/fapi/v1/algoOrder", {"clientAlgoId": "eg-stop"})
+               for call in client._request.await_args_list)
+    client._request_once.assert_not_awaited()
 
 
 @pytest.mark.asyncio

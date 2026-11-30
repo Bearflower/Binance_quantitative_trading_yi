@@ -342,7 +342,16 @@ class GridEngine:
         for stop in self.store.active_protections():
             if not hasattr(self.exchange, "query_stop"):
                 continue
-            response = await self.exchange.query_stop(stop["client_algo_id"])
+            try:
+                response = await self.exchange.query_stop(stop["client_algo_id"])
+            except Exception as exc:
+                logger.warning(
+                    "grid stop parent query failed: epoch=%s client_algo_id=%s exchange_algo_id=%s "
+                    "error_type=%s api_code=%s",
+                    stop["epoch_id"], stop["client_algo_id"], stop["exchange_algo_id"],
+                    type(exc).__name__, exc.code if isinstance(exc, BinanceAPIError) else None,
+                )
+                raise
             if (response and response.get("algoStatus") in ("CANCELED", "EXPIRED", "REJECTED")
                     and not response.get("actualOrderId")):
                 if response.get("clientAlgoId") != stop["client_algo_id"]:

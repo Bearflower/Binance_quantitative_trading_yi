@@ -181,14 +181,17 @@ class GridExchange:
         return result
 
     async def query_stop(self, client_id: str):
-        for attempt in range(4):
+        # Classic conditional orders can take several seconds to appear in
+        # the query endpoint after the exchange accepts them.
+        attempts = 4 if self.pm else 7
+        for attempt in range(1, attempts + 1):
             try:
                 return await self.client._request("GET", self.query_stop_path,
                                                   {"clientAlgoId": client_id})
             except BinanceAPIError as exc:
-                if exc.code != -2013 or attempt == 3:
+                if exc.code != -2013 or attempt == attempts:
                     raise
-                await asyncio.sleep(0.2 * (attempt + 1))
+                await asyncio.sleep(0.2 * attempt)
 
     async def cancel_stop(self, client_id: str):
         found = await self.query_stop(client_id)
