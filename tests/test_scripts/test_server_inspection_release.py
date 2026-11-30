@@ -273,3 +273,28 @@ def test_reviewed_fill_profile_rejects_missing_or_different_cutover(monkeypatch)
             env['BINANCE_CLASSIC_CUTOVER_MS']=wrong
         with pytest.raises(release.ReleaseError):
             release.validate_plan(doc)
+
+
+def test_finalize_requires_all_and_only_the_planned_reporter(tmp_path, monkeypatch):
+    row=dict(plan()['targets'][0],source=SHA, hashes={},deploy_id='00000101')
+    r=release.Release.__new__(release.Release)
+    r.rows=[row]
+    r.state=tmp_path
+    r.source=SHA
+    record=dict(name=row['name'], phase='healthy', new_id='f'*64, image=IMAGE, started='now')
+    state=dict(source=SHA,status='runtime_verified',targets=[record])
+    for file, data in [('activation.json',state),('protected.json',{}),
+                       (row['name']+'-before.json',{}),(row['name']+'-body.json',{})]:
+        (tmp_path/file).write_text(json.dumps(data))
+    candidate={'Id':record['new_id'],'Image':IMAGE,'State':{'StartedAt':'now'}}
+    monkeypatch.setattr(r,'healthy',lambda identifier:candidate)
+    monkeypatch.setattr(release,'inspect',lambda name:candidate)
+    monkeypatch.setattr(r,'verify_clone',lambda old,current,body,active:None)
+    monkeypatch.setattr(release,'run',lambda *args:'source_verified')
+    registered=[]
+    monkeypatch.setattr(r,'register_retirements',lambda:registered.append(True))
+    r.finalize()
+    assert registered and json.loads((tmp_path/'activation.json').read_text())['status']=='complete'
+    for wrong in [[],[record,record],[dict(record,name='ai-tuner')]]:
+        with pytest.raises(release.ReleaseError,match='incomplete active evidence'):
+            r.verify_current(dict(state,targets=wrong))

@@ -433,7 +433,8 @@ class Release:
         require(restored['Id'] == row['old_id'] and restored['Image'] == row['old_image'], 'rollback identity mismatch')
 
     def verify_current(self, state):
-        require(state['source'] == self.source and len(state['targets']) == 2, 'incomplete active evidence')
+        require(state['source'] == self.source and sorted(r['name'] for r in state['targets']) ==
+                sorted(r['name'] for r in self.rows), 'incomplete active evidence')
         protected = json.loads((self.state / 'protected.json').read_text())
         verify_protected(protected)
         for row in self.rows:
