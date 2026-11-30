@@ -122,3 +122,33 @@ def test_other_account_or_revision_attribution_is_not_reused(field,value):
     proof={'ready':True,'coverage_end_ms':T,'account_id':'default','receipt_sha256':'a'*64}
     proof[field]=value
     assert apply_attribution_gate(assess_classic_risk(policy(),observation()),proof)['status']=='BLOCKED_DATA'
+
+
+
+def test_real_gap_keeps_its_endpoint_until_another_genuine_gap():
+    from ai_tuner.monitor.classic_account_risk import assess_classic_risk, MAX_GAP_MS
+    def sample(at):
+        return dict(observation(), as_of_ms=at, observed_at_ms=at, coverage_end_ms=at)
+    gap = T + MAX_GAP_MS + 1
+    first = assess_classic_risk(policy(), sample(gap))
+    next_point = assess_classic_risk(policy(), sample(gap + 60000), first)
+    assert next_point['unresolved_sampling_gap_through_ms'] == gap
+    assert next_point['status'] == 'BLOCKED_DATA'
+    assert next_point['high_water_adjusted_equity_usdt'] == first['high_water_adjusted_equity_usdt']
+    later_gap = gap + 2 * MAX_GAP_MS
+    assert assess_classic_risk(policy(), sample(later_gap), next_point)['unresolved_sampling_gap_through_ms'] == later_gap
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [None, T+400000])
+async def test_legacy_gap_recovery_preserves_prior_and_fails_closed(recovered):
+    from unittest.mock import AsyncMock
+    from ai_tuner.monitor.classic_account_risk import restore_sampling_gap_boundary
+    prior = dict(account_id='default', accepted_history_through_ms=T, as_of_ms=T+600000,
+                 unresolved_sampling_gap_through_ms=T+600000, known_breach={'reason':'existing'})
+    conn = SimpleNamespace(fetchval=AsyncMock(return_value=recovered))
+    normalized = await restore_sampling_gap_boundary(conn, prior)
+    assert normalized['unresolved_sampling_gap_through_ms'] == (recovered or T+600000)
+    assert normalized['known_breach'] == prior['known_breach']
+    assert prior['unresolved_sampling_gap_through_ms'] == T+600000
+    conn.fetchval.assert_awaited_once()

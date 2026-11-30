@@ -694,3 +694,19 @@ async def test_pg_classic_orders_keep_strategy_and_pm_provenance(pg_activity, mo
         ("hrs", "signed_pm_get_order_v1", "10"),
         *[(s, "signed_classic_get_order_v1", str(20 + i)) for i, s in enumerate(strategies)],
     ]
+
+
+@pytest.mark.asyncio
+async def test_projection_selects_only_potential_flat_anchors(pg_activity):
+    from ai_tuner.allocation.activity_evidence import _WINDOW_FACTS
+    conn = pg_activity
+    await conn.execute(MIGRATION.read_text())
+    await conn.execute("""INSERT INTO trading.execution_fact_fill VALUES
+        ('default','AAAUSDT',1,1,'BUY',1,to_timestamp(2)),
+        ('other','BBBUSDT',2,2,'BUY',1,to_timestamp(2))""")
+    for symbol, at in [('AAAUSDT', 1999), ('AAAUSDT', 2000), ('BBBUSDT', 1)]:
+        await conn.execute("""INSERT INTO trading.entry_activity_source_fact (account_id,kind,payload)
+            VALUES ('default','flat_position',$1::jsonb)""", json.dumps(dict(symbol=symbol, at_ms=at)))
+    rows = await conn.fetch(_WINDOW_FACTS, 'default', 1000, 3000)
+    assert [json.loads(r['payload']) for r in rows if r['kind']=='flat_position'] == [
+        {'symbol':'AAAUSDT', 'at_ms':1999}]

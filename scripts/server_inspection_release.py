@@ -27,11 +27,14 @@ TARGETS = {'hrs-acceptance': ('trading_system-hrs-acceptance', ('strategies/hrs/
            'ai-tuner': ('ai-tuner', ('ai_tuner/reconciler/nightly_exit.py',), 'ghcr.io/bearflower/trading-ai-tuner')}
 
 
-def use_profit_anchor_plan():
+def use_profit_anchor_plan(risk_sampling=False):
     global TARGETS, PLAN_PATH, BUNDLE_FILES
     PLAN_PATH = Path('deployment/profit-anchors/plan.json')
     paths = ('ai_tuner/allocation/profit_extraction_job.py', 'ai_tuner/reconciler/income_reconciler.py',
              'shared/accounting/equity_bridge.py', 'ai_tuner/monitor/xau_shadow_patrol.py')
+    if risk_sampling:
+        PLAN_PATH = Path('deployment/risk-sampling/plan.json')
+        paths = ('ai_tuner/allocation/activity_evidence.py', 'ai_tuner/monitor/classic_account_risk.py')
     TARGETS = {'ai-tuner': ('ai-tuner', paths, 'ghcr.io/bearflower/trading-ai-tuner')}
     BUNDLE_FILES = (str(PLAN_PATH), 'scripts/server_inspection_release.py', INVENTORY_FILE, *AUDIT_FILES)
 
@@ -532,9 +535,10 @@ def main():
     parser.add_argument('--deploy-id'); parser.add_argument('--receipt', type=Path); parser.add_argument('--image')
     parser.add_argument('--receipts', type=Path); parser.add_argument('--bundle', type=Path)
     parser.add_argument('--profit-anchors', action='store_true', help='仅发布利润提取诊断到 ai-tuner')
+    parser.add_argument('--risk-sampling', action='store_true', help='仅发布活动核验和采样诊断到 ai-tuner')
     args = parser.parse_args()
-    if args.profit_anchors:
-        use_profit_anchor_plan()
+    if args.profit_anchors or args.risk_sampling:
+        use_profit_anchor_plan(risk_sampling=args.risk_sampling)
     if args.action == 'matrix': print(json.dumps({'include': read_plan(ROOT/PLAN_PATH)['targets']}))
     elif args.action == 'prepare': prepare(args.name,args.output,args.source,args.deploy_id)
     elif args.action == 'finish-build': finish_build(args.receipt,args.image)
