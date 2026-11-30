@@ -778,6 +778,23 @@ def _engineering_checks(lifecycle, evidence, through, account_id, *, budget_sour
     return checks
 
 
+# A scan context is a parent of a budget, execution or protection record.
+# The technical 24-hour reader separately verifies every scan in its window.
+LIFECYCLE_EVIDENCE_SQL = """
+WITH children AS MATERIALIZED (
+    SELECT run_id,evidence_id FROM hrs.hrs_decision_evidence
+    WHERE event_time >= $1 AND available_at <= $2
+      AND (kind IN ('entry_budget_reserved','order_execution_result','protection_order_ack','protection_order_observation')
+           OR (kind='entry_stage_inputs' AND payload->>'stage' IN ('reservation_success','reservation_inventory')))
+)
+SELECT evidence_id,run_id,kind,symbol,event_time,available_at,payload_sha256,payload,recorded_at
+FROM hrs.hrs_decision_evidence
+WHERE event_time >= $1 AND available_at <= $2
+  AND (evidence_id IN (SELECT evidence_id FROM children)
+       OR (kind='scan_start' AND run_id IN (SELECT run_id FROM children)))
+"""
+
+
 # Digests bind the original fill, both reviewed income identities and the source
 # file hashes in their receipts (handoff-report.json and rotated-proof-main.json).
 # This exception certifies the economic owner of two individual PM closing fills.
@@ -1231,11 +1248,7 @@ async def build_report(db, *, as_of=None, account_id=None):
                     if not inception <= through <= now or (now-through).total_seconds() > 120:
                         raise ValueError('reconciled_source_stale_or_noncausal')
                     proof = _object(anchor['opening_evidence'])
-                    lifecycle_evidence = await _read_evidence(connection, '''SELECT evidence_id,run_id,kind,symbol,event_time,available_at,payload_sha256,payload,recorded_at
-                        FROM hrs.hrs_decision_evidence WHERE event_time >= $1 AND available_at <= $2
-                        AND (kind=ANY($3::text[]) OR (kind='entry_stage_inputs' AND payload->>'stage' IN ('reservation_success','reservation_inventory')))''', inception, through,
-                        ['scan_start','entry_budget_reserved','order_execution_result','protection_order_ack',
-                         'protection_order_observation'])
+                    lifecycle_evidence = await _read_evidence(connection, LIFECYCLE_EVIDENCE_SQL, inception, through)
                     incomes = [dict(r) for r in await connection.fetch('''SELECT account_id,symbol,trade_id,tran_id,income_type,income,asset,event_time_utc
                         FROM trading.execution_fact_income WHERE account_id=$1 AND event_time_utc > $2 AND event_time_utc <= $3
                         AND income_type=ANY($4::text[])''', account, inception, through, ['COMMISSION','REALIZED_PNL','FUNDING_FEE'])]

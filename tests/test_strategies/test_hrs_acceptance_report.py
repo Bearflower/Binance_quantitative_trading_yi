@@ -1146,3 +1146,31 @@ def test_reviewed_fill_does_not_certify_another_leg_or_missing_coverage():
     assert 'fill_owner_unproven' in report([orphan, dict(orphan, trade_id=102)])['reasons']
     conflicting = dict(owners[0],symbol='OTHERUSDT',order_id=999,strategy='hrs')
     assert 'fill_owner_unproven' in report([orphan], owners+[conflicting])['reasons']
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not os.getenv('HRS_TEST_POSTGRES_DSN'), reason='isolated PostgreSQL required')
+async def test_lifecycle_sql_keeps_every_child_and_every_in_window_parent():
+    import asyncpg
+    from strategies.hrs.acceptance_report import LIFECYCLE_EVIDENCE_SQL
+    c = await asyncpg.connect(os.environ['HRS_TEST_POSTGRES_DSN'])
+    try:
+        await c.execute("""CREATE TEMP TABLE lifecycle_source(
+            evidence_id int,run_id text,kind text,symbol text,event_time timestamptz,
+            available_at timestamptz,payload_sha256 text,payload jsonb,recorded_at timestamptz)""")
+        rows = [
+            ('no_order','scan_start',{},START), ('with_order','scan_start',{},START),
+            ('with_order','scan_start',{'conflicting':'parent'},START),
+            ('with_order','order_execution_result',{},START),
+            ('no_parent','protection_order_observation',{},START),
+            ('stage_only','entry_stage_inputs',{'stage':'reservation_inventory'},START),
+            ('stage_only','scan_start',{},START), ('late','scan_start',{},START),
+            ('late','entry_budget_reserved',{},NOW+timedelta(seconds=1)),
+            ('no_order','entry_stage_inputs',{'stage':'unrelated'},START),
+        ]
+        await c.executemany("""INSERT INTO lifecycle_source(evidence_id,run_id,kind,payload,event_time,available_at)
+            VALUES($1,$2,$3,$4,$5,$6)""",[(i,run,kind,json.dumps(p),START,available) for i,(run,kind,p,available) in enumerate(rows)])
+        query = LIFECYCLE_EVIDENCE_SQL.replace('hrs.hrs_decision_evidence','pg_temp.lifecycle_source')
+        assert {r['evidence_id'] for r in await c.fetch(query,START,NOW)} == {1,2,3,4,5,6}
+    finally:
+        await c.close()
