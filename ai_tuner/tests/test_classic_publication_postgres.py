@@ -285,3 +285,25 @@ async def test_new_month_publication_keeps_hrs_capital_with_existing_hrs_positio
         assert before==await admin.fetchrow('SELECT * FROM trading.hrs_loss_gate_state')
         assert all(e['allocation_constraint']=='fixed_hrs_allocation' for e in json.loads(rows[-1]['entries']))
     finally:await pool.close();await admin.close()
+
+
+@pytest.mark.asyncio
+async def test_production_varchar_month_supports_approved_cap_and_idempotent_publish(pg, monkeypatch):
+    from ai_tuner.allocation.history_acceptance import approved_hrs_amount
+    from ai_tuner.allocation.classic_publication import publish_classic_allocation
+
+    admin, pool, policy, risk, result = await setup_case(pg, monkeypatch)
+    try:
+        await admin.execute("""ALTER TABLE public.capital_allocation ALTER COLUMN month
+            TYPE varchar(7) USING to_char(month, 'YYYY-MM')""")
+        async with pool.acquire() as connection:
+            assert await approved_hrs_amount(SimpleNamespace(fetch_one=connection.fetchrow), policy, result.month) == 30
+        outcomes = await asyncio.gather(*(publish_classic_allocation(
+            SimpleNamespace(pool=pool), result, policy, risk, .15, '2026-11', now=NOW) for _ in range(2)))
+        assert sorted(outcomes) == [False, True]
+        assert await admin.fetchval("SELECT count(*) FROM public.capital_allocation WHERE month='2026-12'") == 1
+    finally:
+        await pool.close()
+        await admin.execute("""ALTER TABLE public.capital_allocation ALTER COLUMN month
+            TYPE date USING (month::text || '-01')::date""")
+        await admin.close()

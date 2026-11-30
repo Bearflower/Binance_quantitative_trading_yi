@@ -173,8 +173,8 @@ async def publish_classic_allocation(db, result, policy, risk, reserve_ratio, pn
                 raise ValueError('classic_allocation_equity_or_reserve_exceeded')
             if await conn.fetchval('SELECT EXISTS(SELECT 1 FROM public.capital_allocation WHERE left(month::text,7)=$1)',result.month):
                 return False
-            previous = await conn.fetchrow("SELECT id,entries FROM public.capital_allocation WHERE status='active' AND month<$1 ORDER BY month DESC,id DESC LIMIT 1",
-                                           datetime.strptime(result.month,'%Y-%m').date())
+            previous = await conn.fetchrow("SELECT id,month,entries FROM public.capital_allocation WHERE status='active' AND left(month::text,7)<$1 ORDER BY month DESC,id DESC LIMIT 1",
+                                           result.month)
             if previous is None:
                 raise ValueError('classic_allocation_previous_approval_missing')
             await validate_allocation_chain(conn,previous,account=policy.account_id,policy=live_policy)
@@ -188,9 +188,10 @@ async def publish_classic_allocation(db, result, policy, risk, reserve_ratio, pn
             for entry in entries:
                 if amount(entry['holdings_floor_usdt']) > amount(ceilings[entry['strategy_id']]):
                     raise ValueError('classic_allocation_prior_floor_above_approval')
+            month_value = result.month if isinstance(previous['month'], str) else datetime.strptime(result.month, '%Y-%m').date()
             inserted = await conn.fetchval('''INSERT INTO public.capital_allocation
                 (month,total_capital,strategy_count,is_first_month,entries,status)
                 VALUES ($1,$2,$3,$4,$5::jsonb,'active') ON CONFLICT(month) DO NOTHING RETURNING id''',
-                datetime.strptime(result.month,'%Y-%m').date(),total,len(entries),result.is_first_month,
+                month_value,total,len(entries),result.is_first_month,
                 json.dumps(entries,sort_keys=True,allow_nan=False))
             return inserted is not None

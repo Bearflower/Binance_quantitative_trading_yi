@@ -56,7 +56,7 @@ def cap_result(result, policy, reserve_ratio, *, fixed_hrs_amount):
 
 async def approved_entries(db, policy, month):
     row = await db.fetch_one("SELECT entries FROM public.capital_allocation WHERE status='active' "
-        "AND month<$1 ORDER BY month DESC,id DESC LIMIT 1",datetime.strptime(month,'%Y-%m').date())
+        "AND left(month::text,7)<$1 ORDER BY month DESC,id DESC LIMIT 1",datetime.strptime(month,'%Y-%m').strftime('%Y-%m'))
     if not row:
         raise AllocationInputUnavailable('approved_current_allocation_missing')
     raw = json.loads(row['entries']) if isinstance(row['entries'],str) else row['entries']

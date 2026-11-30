@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "targets": [
+    {
+      "name": "ai-tuner",
+      "container": "ai-tuner",
+      "old_id": "4a1287b0e993d1cbc37db60bddbb50bc5144491f850518979000a89023f8c22c",
+      "old_image": "sha256:018c39b785fdb4c61f9712b2a2b791101c055605a3752935f5fdf45afc8866d5",
+      "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:018c39b785fdb4c61f9712b2a2b791101c055605a3752935f5fdf45afc8866d5",
+      "repository": "ghcr.io/bearflower/trading-ai-tuner",
+      "files": [
+        "ai_tuner/allocation/classic_publication.py",
+        "ai_tuner/allocation/history_acceptance.py"
+      ],
+      "modules": [
+        "ai_tuner.allocation.classic_publication",
+        "ai_tuner.allocation.history_acceptance"
+      ],
+      "environment": {}
+    }
+  ]
+}
