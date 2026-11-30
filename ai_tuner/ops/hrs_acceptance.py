@@ -141,8 +141,10 @@ def same_sample_position(snapshot, identity):
     return None
 
 
-def monthly_result(row, income, blocked):
+def monthly_result(row, income, blocked, *, classic=False):
     month = row["month"]
+    if blocked and classic:
+        return f"{month} 检测到分配记录变化，研究预览受阻，需核对写入时的经典实盘审批与风险回执"
     if blocked:
         return f"{month} 门禁失败后出现分配写入，需核对作业记录"
     if (income.get("account_coverage_complete") is not True
@@ -422,7 +424,8 @@ async def probe(inputs):
                 shadow = inputs.get("shadow") or {}
                 shadow_blocked = (shadow.get("start_ms") == start and shadow.get("end_ms") == end
                                   and shadow.get("status") == "BLOCKED_DATA")
-                monthly = monthly_result(current_allocation, income, shadow_blocked)
+                monthly = monthly_result(current_allocation, income, shadow_blocked,
+                                         classic="classic_live_allocation" in shadow)
                 if monthly.endswith("算式一致"):
                     monthly += "；历史资金基数与配置写入仍需独立核对"
             if current_allocation is None:

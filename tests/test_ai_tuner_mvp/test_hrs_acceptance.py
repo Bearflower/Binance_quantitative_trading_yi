@@ -53,6 +53,9 @@ def test_allocation_requires_complete_income_and_no_write_on_failure():
            "entries": [{"strategy_id": "hrs", "realized_pnl": "2", "initial_capital": "25",
                         "return_rate": ".08", "allocated_ratio": ".2", "allocated_amount": "20"}]}
     assert "门禁失败后出现分配写入" in monthly_result(row, {}, blocked=True)
+    assert monthly_result(row, {}, blocked=True, classic=True) == (
+        "2026-12 检测到分配记录变化，研究预览受阻，需核对写入时的经典实盘审批与风险回执"
+    )
     assert "收入覆盖或唯一归属未证实" in monthly_result(row, {}, blocked=False)
     proof = {"account_coverage_complete": True, "strategy_attribution_complete": True,
              "by_strategy": {"hrs": {"realized_pnl_usdt": "2"}}}
