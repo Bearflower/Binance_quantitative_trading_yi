@@ -59,7 +59,7 @@ def validate_plan(doc):
         require(row.get('base') == repository + '@' + row['old_image'], 'base must match pinned predecessor')
         expected = {'HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES': '8388608'} if row['name'] == 'hrs-acceptance' else {}
         if REPORT_ONLY:
-            expected['BINANCE_CLASSIC_CUTOVER_MS'] = '1795582464000'
+            expected.update(BINANCE_CLASSIC_CUTOVER_MS='1795582464000', BINANCE_ACCOUNT_MODE='classic', USE_UNIFIED_ACCOUNT='false')
         require(row.get('environment') == expected, 'environment scope mismatch')
         require(row.get('modules') == [path[:-3].replace('/', '.')], 'import scope mismatch')
     return doc

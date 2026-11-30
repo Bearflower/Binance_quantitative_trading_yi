@@ -788,7 +788,8 @@ _PM_FLATTEN_REVIEWS = {
 
 
 async def _reviewed_flatten_fills(connection, account, fills):
-    if account != 'default' or account_cutover_ms(account) != 1795582464000:
+    if (account != 'default' or account_cutover_ms(account) != 1795582464000
+            or os.getenv('BINANCE_ACCOUNT_MODE') != 'classic' or os.getenv('USE_UNIFIED_ACCOUNT') != 'false'):
         return {}
     candidates = [f for f in fills if (f['symbol'], f['trade_id']) in _PM_FLATTEN_REVIEWS]
     if not candidates:
@@ -1272,6 +1273,7 @@ async def build_report(db, *, as_of=None, account_id=None):
                         anchor_certified=proof.get('account_flat_anchor_certified') is True or proof.get('opening_inventory_certified') is True,
                         opening_inventory=proof.get('opening_inventory', ()), decision_evidence=lifecycle_evidence,
                         reviewed_fill_owners=reviews)
+                    financial['income_coverage_gaps'] = economic.get('coverage_gaps', [])
                     financial['reviewed_flatten_fills'] = [dict(symbol=symbol, trade_id=str(trade_id), strategy=owner)
                         for (symbol, trade_id), owner in sorted(reviews.items())]
                     budget_archives = await _read_budget_sources(connection,financial,lifecycle_evidence,account,through)

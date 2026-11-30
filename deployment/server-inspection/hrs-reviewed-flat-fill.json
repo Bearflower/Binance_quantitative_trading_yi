@@ -16,7 +16,9 @@
       ],
       "environment": {
         "HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES": "8388608",
-        "BINANCE_CLASSIC_CUTOVER_MS": "1795582464000"
+        "BINANCE_CLASSIC_CUTOVER_MS": "1795582464000",
+        "BINANCE_ACCOUNT_MODE": "classic",
+        "USE_UNIFIED_ACCOUNT": "false"
       }
     }
   ]

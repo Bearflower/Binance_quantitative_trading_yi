@@ -1114,6 +1114,8 @@ async def test_reviewed_pm_close_binds_fill_and_both_reviewed_receipts(monkeypat
     records = [dict(symbol='TESTUSDT', trade_id=123, strategy='btc_eth_aggressive',
                     income_type=kind, evidence=receipt) for kind in ('COMMISSION', 'REALIZED_PNL')]
     digest = canonical_payload(dict(fill=fill, reviews=records))[1]
+    monkeypatch.setenv('BINANCE_ACCOUNT_MODE', 'classic')
+    monkeypatch.setenv('USE_UNIFIED_ACCOUNT', 'false')
     monkeypatch.setattr(report, '_PM_FLATTEN_REVIEWS', {('TESTUSDT',123):digest})
     monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS', '1795582464000')
     monkeypatch.setenv('TRADE_ACCOUNT_ID', 'default')
