@@ -259,3 +259,17 @@ def test_reviewed_fill_profile_is_reporter_only(monkeypatch):
     assert [r['name'] for r in release.validate_plan(exact)['targets']] == ['hrs-acceptance']
     with pytest.raises(release.ReleaseError):
         release.validate_plan(plan())
+
+
+def test_reviewed_fill_profile_rejects_missing_or_different_cutover(monkeypatch):
+    monkeypatch.setattr(release,'REPORT_ONLY',True)
+    p=ROOT/'deployment/server-inspection/hrs-reviewed-flat-fill.json'
+    for wrong in [None, '1795582464001']:
+        doc=json.loads(p.read_text())
+        env=doc['targets'][0]['environment']
+        if wrong is None:
+            del env['BINANCE_CLASSIC_CUTOVER_MS']
+        else:
+            env['BINANCE_CLASSIC_CUTOVER_MS']=wrong
+        with pytest.raises(release.ReleaseError):
+            release.validate_plan(doc)

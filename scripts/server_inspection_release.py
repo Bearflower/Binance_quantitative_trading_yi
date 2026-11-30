@@ -58,6 +58,8 @@ def validate_plan(doc):
         require(valid_sha(row.get('old_id')) and re.fullmatch(r'sha256:[a-f0-9]{64}', row.get('old_image', '')), 'invalid predecessor identity')
         require(row.get('base') == repository + '@' + row['old_image'], 'base must match pinned predecessor')
         expected = {'HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES': '8388608'} if row['name'] == 'hrs-acceptance' else {}
+        if REPORT_ONLY:
+            expected['BINANCE_CLASSIC_CUTOVER_MS'] = '1795582464000'
         require(row.get('environment') == expected, 'environment scope mismatch')
         require(row.get('modules') == [path[:-3].replace('/', '.')], 'import scope mismatch')
     return doc
