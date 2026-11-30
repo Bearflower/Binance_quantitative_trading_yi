@@ -178,3 +178,26 @@ def test_inventory_drift_is_reported():
             'inventory_issues': ['退役登记状态漂移或接替实例缺失: hrs-before-release']}
     assert '退役登记状态漂移或接替实例缺失: hrs-before-release' in evaluate(data)
     assert '缺少容器: hrs' in evaluate(data)
+
+
+@pytest.mark.parametrize("name,module", [
+    ("grid-notifier", "notification_worker"), ("grid-pg-projector", "pg_projection"),
+])
+def test_quiet_workers_require_live_probe(monkeypatch, name, module):
+    from ai_tuner.ops import log_retention_check as check
+
+    probe = ["python", "-m", f"strategies.grid.execution.{module}", "--healthcheck"]
+    item = {"Name": f"/trading_system-{name}", "Id": "specific-id",
+            "State": {"Status": "running", "Health": {"Status": "healthy"}},
+            "Config": {"Healthcheck": {"Test": ["CMD-SHELL", " ".join(probe)]}}}
+    calls = []
+    monkeypatch.setattr(check, "run", lambda *args: calls.append(args))
+    assert check.quiet_worker_heartbeat(item, "trading_system")
+    assert calls == [("docker", "exec", "specific-id", *probe)]
+    def failed(*args):
+        raise check.subprocess.CalledProcessError(1, args)
+    monkeypatch.setattr(check, "run", failed)
+    assert not check.quiet_worker_heartbeat(item, "trading_system")
+    item["Config"]["Healthcheck"]["Test"] = ["CMD-SHELL", "true"]
+    monkeypatch.setattr(check, "run", lambda *args: pytest.fail("unexpected probe"))
+    assert not check.quiet_worker_heartbeat(item, "trading_system")

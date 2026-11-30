@@ -97,6 +97,27 @@ def docker_log_range(container_id: str) -> tuple[dt.datetime | None, dt.datetime
 LOG_QUERY_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
 
 
+def quiet_worker_heartbeat(container: dict, project: str) -> bool:
+    modules = {
+        f"{project}-grid-notifier": "strategies.grid.execution.notification_worker",
+        f"{project}-grid-pg-projector": "strategies.grid.execution.pg_projection",
+    }
+    module = modules.get(container["Name"].lstrip("/"))
+    state = container["State"]
+    if (not module or state["Status"] != "running"
+            or (state.get("Health") or {}).get("Status") != "healthy"):
+        return False
+    probe = ["python", "-m", module, "--healthcheck"]
+    if (container["Config"].get("Healthcheck") or {}).get("Test") != ["CMD-SHELL", " ".join(probe)]:
+        return False
+    # Both worker probes verify their configured heartbeat status and its 120-second age.
+    try:
+        run("docker", "exec", container["Id"], *probe)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
 def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = None) -> dict:
     os.chdir(project_dir)
     profiles = run("docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.logging.yml", "config", "--profiles").split()
@@ -160,6 +181,9 @@ def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = No
             "first": first,
             "last": last,
             "current_error": current_error,
+            "quiet_heartbeat": (not current_error and
+                                (last is None or now - last > dt.timedelta(days=1)) and
+                                quiet_worker_heartbeat(container, project)),
             "history_first": history_first,
             "history_last": history_last,
             "history_error": history_error,
@@ -203,9 +227,10 @@ def evaluate(data: dict) -> list[str]:
             issues.append(f"{service} 日志驱动 {row['driver']}")
         if row["current_error"]:
             issues.append(f"{service} 当前实例日志查询失败")
-        elif row["last"] is None:
+        elif row["last"] is None and not row.get("quiet_heartbeat"):
             issues.append(f"{service} 当前实例无日志")
-        elif now - row["last"] > dt.timedelta(days=1) and row["service"] != "dashboard-api":
+        elif (not row.get("quiet_heartbeat") and row["last"] is not None
+              and now - row["last"] > dt.timedelta(days=1) and row["service"] != "dashboard-api"):
             issues.append(f"{service} 当前实例超过 24 小时无新日志")
         start = LATER.get(row["service"], BASELINE)
         if row["history_error"]:
@@ -241,6 +266,8 @@ def render(data: dict) -> str:
     lines.append("服务明细（最早 → 最近，北京时间）:")
     for row in rows:
         current = format_window(row["first"], row["last"], row["current_error"])
+        if row.get("quiet_heartbeat"):
+            current += "（工作进程心跳已核验）"
         history = format_window(row["history_first"], row["history_last"], row["history_error"])
         lines.append(f"{row['service']}: {row['health']}/{row['driver']} 当前实例 {current}；服务 journal {history}")
     return "\n".join(lines)
