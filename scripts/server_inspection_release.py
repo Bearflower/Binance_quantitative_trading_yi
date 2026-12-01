@@ -542,7 +542,7 @@ class Release:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['matrix','prepare','finish-build','bundle','stage','activate','finalize'])
+    parser.add_argument('action', choices=['matrix','prepare','finish-build','bundle','stage','activate','finalize','deploy'])
     parser.add_argument('--name'); parser.add_argument('--output', type=Path); parser.add_argument('--source')
     parser.add_argument('--deploy-id'); parser.add_argument('--receipt', type=Path); parser.add_argument('--image')
     parser.add_argument('--receipts', type=Path); parser.add_argument('--bundle', type=Path)
@@ -563,7 +563,11 @@ def main():
         release = Release(args.bundle,args.source)
         with (release.project/'.deploy_tmp/compose_deploy.lock').open('a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            getattr(release,args.action)()
+            if args.action == "deploy":
+                release.stage()
+                release.activate()
+            else:
+                getattr(release,args.action)()
 
 
 if __name__ == '__main__':

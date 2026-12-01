@@ -123,9 +123,9 @@
     {
       "name": "trading_system-hrs",
       "container": "trading_system-hrs",
-      "old_id": "0ee4c905b4ac06702615187f496c0783d2fb5846ce17f49524aa6c8ed26539ff",
-      "old_image": "sha256:2a2a0cba73fa8cc1deace148d1f86b5592980cbe8757571ba3cfebb7bb63af82",
-      "base": "ghcr.io/bearflower/trading-hrs@sha256:2a2a0cba73fa8cc1deace148d1f86b5592980cbe8757571ba3cfebb7bb63af82",
+      "old_id": "fb91e8a5c975539992aacd36540d5513c0fe12993e3fe936ca4d9c16de61f02c",
+      "old_image": "sha256:ba9e86c1b3bd18bc6f34e7389b299f3cb94c21b6424c9357ad1334e6944ca897",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:ba9e86c1b3bd18bc6f34e7389b299f3cb94c21b6424c9357ad1334e6944ca897",
       "repository": "ghcr.io/bearflower/trading-hrs",
       "files": [
         "shared/binance_api.py",
