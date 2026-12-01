@@ -717,7 +717,8 @@
       "kind": "table",
       "owner": "trading_user",
       "grants": {
-        "trading_user": "legacy_table"
+        "trading_user": "legacy_table",
+        "hrs_acceptance_reader": "read"
       },
       "required": false,
       "optional_reason": "ai_tuner/allocation/monthly_job.py 初始化时按需建表；对象存在时仍完整检查权限。"
