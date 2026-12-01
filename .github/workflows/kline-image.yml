@@ -13,7 +13,7 @@ jobs:
         service:
           - role: hrs
             image: trading-hrs
-            base: ghcr.io/bearflower/trading-hrs@sha256:2a2a0cba73fa8cc1deace148d1f86b5592980cbe8757571ba3cfebb7bb63af82
+            base: ghcr.io/bearflower/trading-hrs@sha256:90e8137831d039e5d049d833f561a3b78cdc24ad2338cf4c92dfe5a9af79a2ee
 
     env:
       SOURCE_SHA: b9762b57bf4c16b16d34d71c701ca253d6389b19
