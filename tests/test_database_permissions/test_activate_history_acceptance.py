@@ -296,3 +296,32 @@ async def test_first_approval_requires_a_well_formed_legacy_allocation_anchor(da
     with pytest.raises(ValueError,match='anchor'):
         await append_acceptance(admin,candidate,0,None)
     assert await admin.fetchval('SELECT count(*) FROM trading.historical_risk_acceptance')==0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fault',[None,'extra_gap','wrong_endpoint','broaden_old','future_end'])
+async def test_sampling_amendment_is_exact_and_cannot_expand_other_history(database,fault):
+    from scripts.activate_history_acceptance import append_acceptance
+    connect,_=database;admin=await connect()
+    first=payload();await append_acceptance(admin,first,0,None)
+    start=int(datetime.fromisoformat(first['accepted_through']).timestamp()*1000)
+    times=[start+1000,start+401000,start+402000,start+802000,start+803000,start+1203000]
+    pairs=[{'start_ms':times[i],'end_ms':times[i+1]} for i in (0,2,4)]
+    if fault=='extra_gap':times.append(times[-1]+400000)
+    for stamp in times:
+        await admin.execute('INSERT INTO trading.classic_account_risk_point(account_id,policy_revision,sample_time_ms,payload) VALUES ($1,1,$2,$3::jsonb)','default',stamp,'{}')
+    candidate=deepcopy(first);candidate.update(revision=2,effective_at='2026-12-01T00:00:00+00:00',approval_ref='operator:three-exact-gaps',classic_sampling_gap_exceptions=pairs)
+    if fault=='wrong_endpoint':candidate['classic_sampling_gap_exceptions'][0]['end_ms']+=1
+    if fault=='broaden_old':candidate['accepted_through']='2026-11-26T08:00:00+00:00'
+    if fault=='future_end':candidate['classic_sampling_gap_exceptions'][-1]['end_ms']=int(datetime(2026,12,2,tzinfo=timezone.utc).timestamp()*1000)
+    if fault:
+        with pytest.raises(ValueError,match='sampling_exception'):
+            await append_acceptance(admin,candidate,1,acceptance_digest(first))
+        assert await admin.fetchval('SELECT count(*) FROM trading.historical_risk_acceptance')==1
+    else:
+        assert (await append_acceptance(admin,candidate,1,acceptance_digest(first)))['status']=='applied'
+        latest=await read_history_acceptance(admin,'default')
+        assert latest.accepted_through==datetime.fromisoformat(first['accepted_through'])
+        assert latest.allowed_gap_codes==frozenset(first['allowed_gap_codes'])
+        assert not latest.covers('pm_native_income_coverage',datetime.fromtimestamp(pairs[0]['start_ms']/1000,timezone.utc),datetime.fromtimestamp(pairs[0]['end_ms']/1000,timezone.utc))
+        assert await admin.fetchval('SELECT count(*) FROM trading.classic_account_risk_point')==len(times)

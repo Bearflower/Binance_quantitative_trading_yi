@@ -195,7 +195,7 @@ async def test_new_month_allocation_can_publish_before_hrs_projection_has_alloca
     finally:await pool.close();await admin.close()
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('fault',['daily_latched','rolling_latched','missing','invalid_boolean','wrong_segment','old_version','future','foreign_account','foreign_receipt','pending_income','missing_latch_field','invalid_origin','future_day'])
+@pytest.mark.parametrize('fault',['missing','invalid_boolean','wrong_segment','old_version','future','foreign_account','foreign_receipt','pending_income','missing_latch_field','invalid_origin','future_day'])
 async def test_new_month_keeps_known_hrs_losses_and_attribution_identity_guards(pg,monkeypatch,fault):
     from ai_tuner.allocation.classic_publication import publish_classic_allocation
     admin,pool,policy,risk,result=await setup_case(pg,monkeypatch)
@@ -307,3 +307,24 @@ async def test_production_varchar_month_supports_approved_cap_and_idempotent_pub
         await admin.execute("""ALTER TABLE public.capital_allocation ALTER COLUMN month
             TYPE date USING (month::text || '-01')::date""")
         await admin.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('latch',['daily_latched','rolling_latched'])
+async def test_locked_hrs_retains_principal_and_gate_while_other_allocations_publish(pg,monkeypatch,latch):
+    from ai_tuner.allocation.classic_publication import publish_classic_allocation
+    admin,pool,policy,risk,result=await setup_case(pg,monkeypatch)
+    try:
+        await admin.execute("UPDATE trading.hrs_loss_gate_state SET gate_state=jsonb_set(gate_state,$1::text[],'true')",[latch])
+        if latch=='daily_latched':
+            await admin.execute("UPDATE trading.hrs_loss_gate_state SET gate_state=jsonb_set(gate_state,'{day}','\"2026-12-01\"')")
+        before=await admin.fetchrow('SELECT version,gate_state FROM trading.hrs_loss_gate_state')
+        await admin.execute("INSERT INTO trading.strategy_equity_gate(account_id,strategy_id,policy_revision,ready,allowed,as_of,valid_until,reasons,evidence_sha256) VALUES ('default','hrs',1,true,false,$1,$1,'[\"loss_latched\"]',$2)",NOW,'b'*64)
+        assert await publish_classic_allocation(SimpleNamespace(pool=pool),result,policy,risk,.15,'2026-11',now=NOW)
+        assert dict(before)==dict(await admin.fetchrow('SELECT version,gate_state FROM trading.hrs_loss_gate_state'))
+        assert await admin.fetchval("SELECT allowed FROM trading.strategy_equity_gate WHERE strategy_id='hrs'") is False
+        entries=json.loads(await admin.fetchval("SELECT entries FROM public.capital_allocation WHERE month='2026-12-01'"))
+        assert next(e['allocated_amount'] for e in entries if e['strategy_id']=='hrs')==30
+        assert sum(Decimal(str(e['allocated_amount'])) for e in entries)<=Decimal('85')
+        assert len(entries)==4
+    finally:await pool.close();await admin.close()

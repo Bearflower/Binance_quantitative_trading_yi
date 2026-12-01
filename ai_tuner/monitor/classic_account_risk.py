@@ -15,6 +15,7 @@ from shared.readonly_client import ReadOnlyBinanceClient
 from shared.accounting.history_tolerance import known_equity_points
 from shared.accounting.equity_bridge import signed_spot_uid_sha256
 from shared.binance_account_mode import verify_trading_mode
+from ai_tuner.monitor.sampling_gap_acceptance import sampling_exceptions
 
 METHOD = 'classic_fixed_capital_cashflow_adjusted_drawdown_v1'
 READY = 'VERIFIED_WITH_ACCEPTED_HISTORY'
@@ -45,6 +46,7 @@ def payload(row):
 def assess_classic_risk(policy, observation, previous=None, pm_breaches=()):
     """No missing past observation becomes a zero return or a new baseline."""
     o = observation
+    approved_gaps = sampling_exceptions(policy)
     base = number(policy.classic_open_equity)
     limit = number(policy.risk_limit_ratio)
     if base <= 0 or limit != Decimal('.05') or policy.payload.get('classic_risk_method') != METHOD:
@@ -102,14 +104,18 @@ def assess_classic_risk(policy, observation, previous=None, pm_breaches=()):
         if wallet != base + income + transfer or equity != wallet + number(o['unrealized_pnl_usdt']):
             gaps.append('classic_wallet_conservation_failed')
         last = max(accepted_end, previous['as_of_ms'] if previous else accepted_end)
-        if at < last or at-last > MAX_GAP_MS:
+        if at < last or (at-last > MAX_GAP_MS and (last, at) not in approved_gaps):
             gaps.append('classic_sampling_gap')
             result['unresolved_sampling_gap_through_ms'] = at
         result['sampling_gap_boundary_version'] = 1
         unresolved = (previous or {}).get('unresolved_sampling_gap_through_ms')
-        if unresolved and unresolved > accepted_end:
+        if (unresolved and unresolved > accepted_end
+                and unresolved not in {end for _, end in approved_gaps}):
             gaps.append('classic_sampling_gap')
             result['unresolved_sampling_gap_through_ms'] = max(result.get('unresolved_sampling_gap_through_ms', 0), unresolved)
+        if approved_gaps:
+            result['sampling_gap_exception_receipt_sha256'] = policy.receipt_sha256
+            result['accepted_sampling_gap_intervals'] = [dict(start_ms=a, end_ms=b) for a, b in approved_gaps]
         result['financial_evidence_verified'] = not any(g != 'classic_sampling_gap' for g in gaps)
         if result['financial_evidence_verified']:
             adjusted = equity-transfer

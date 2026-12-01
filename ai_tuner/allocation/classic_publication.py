@@ -94,12 +94,10 @@ async def _verify_hrs_loss_latches(conn, policy, checked_at):
             raise ValueError()
     except (ValueError,KeyError,TypeError,AttributeError):
         raise ValueError('classic_allocation_hrs_gate_invalid') from None
-    # Yesterday's daily stop remains recorded and still denies HRS entries until
-    # its own next-day validation succeeds. It must not prevent publishing the
-    # allocation that HRS needs to perform that validation. Rolling loss is not
-    # day-scoped; neither it nor a current-day daily loss may pass publication.
-    if gate.rolling_latched or (gate.daily_latched and gate.day == checked_at.astimezone(CST).date()):
-        raise ValueError('classic_allocation_hrs_known_loss_latched')
+    # A valid HRS loss latch continues to deny HRS entries. It must not veto
+    # other strategies' approved rollover. This publisher never writes this
+    # state or its entry gate; below, the database-verified previous HRS amount
+    # must be retained exactly, within all account/cap/reserve constraints.
 
 
 async def publish_classic_allocation(db, result, policy, risk, reserve_ratio, pnl_month, *, now=None):

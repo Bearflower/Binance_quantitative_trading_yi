@@ -51,6 +51,18 @@ def use_rate_cooldown_plan():
     BUNDLE_FILES = (str(PLAN_PATH), 'scripts/server_inspection_release.py', INVENTORY_FILE, *AUDIT_FILES)
 
 
+def use_december_allocation_plan():
+    global TARGETS, PLAN_PATH, BUNDLE_FILES
+    PLAN_PATH = Path('deployment/december-allocation/plan.json')
+    paths = ('ai_tuner/allocation/classic_publication.py',
+             'ai_tuner/monitor/classic_account_risk.py',
+             'ai_tuner/monitor/sampling_gap_acceptance.py',
+             'scripts/activate_history_acceptance.py')
+    rows = json.loads((ROOT / PLAN_PATH).read_text())['targets']
+    TARGETS = {r['name']: (r['container'], paths, r['repository']) for r in rows}
+    BUNDLE_FILES = (str(PLAN_PATH), 'scripts/server_inspection_release.py', INVENTORY_FILE, *AUDIT_FILES)
+
+
 class ReleaseError(RuntimeError):
     pass
 
@@ -548,6 +560,7 @@ def main():
     parser.add_argument('--receipts', type=Path); parser.add_argument('--bundle', type=Path)
     parser.add_argument('--profit-anchors', action='store_true', help='仅发布利润提取诊断到 ai-tuner')
     parser.add_argument('--risk-sampling', action='store_true', help='仅发布活动核验和采样诊断到 ai-tuner')
+    parser.add_argument('--december-allocation', action='store_true')
     parser.add_argument('--rate-cooldown', action='store_true')
     parser.add_argument('--classic-month', action='store_true', help='仅发布经典分配月份格式兼容修复')
     args = parser.parse_args()
@@ -555,6 +568,8 @@ def main():
         use_profit_anchor_plan(risk_sampling=args.risk_sampling, classic_month=args.classic_month)
     if args.rate_cooldown:
         use_rate_cooldown_plan()
+    if args.december_allocation:
+        use_december_allocation_plan()
     if args.action == 'matrix': print(json.dumps({'include': read_plan(ROOT/PLAN_PATH)['targets']}))
     elif args.action == 'prepare': prepare(args.name,args.output,args.source,args.deploy_id)
     elif args.action == 'finish-build': finish_build(args.receipt,args.image)

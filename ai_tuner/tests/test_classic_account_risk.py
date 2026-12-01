@@ -152,3 +152,38 @@ async def test_legacy_gap_recovery_preserves_prior_and_fails_closed(recovered):
     assert normalized['known_breach'] == prior['known_breach']
     assert prior['unresolved_sampling_gap_through_ms'] == T+600000
     conn.fetchval.assert_awaited_once()
+
+
+def test_exact_sampling_exception_preserves_losses_and_does_not_extend_history():
+    from ai_tuner.monitor.classic_account_risk import assess_classic_risk
+    p=policy();o=observation('99','-1');o.update(as_of_ms=T+400000,observed_at_ms=T+400100,coverage_end_ms=T+400000)
+    old=assess_classic_risk(p,o)
+    assert old['status']=='BLOCKED_DATA'
+    p.revision=2;p.receipt_sha256='f'*64
+    p.payload['effective_at']=datetime.fromtimestamp((T+500000)/1000,timezone.utc).isoformat()
+    p.payload['classic_sampling_gap_exceptions']=[{'start_ms':T,'end_ms':T+400000}]
+    new=dict(o,as_of_ms=T+450000,observed_at_ms=T+450100,coverage_end_ms=T+450000)
+    r=assess_classic_risk(p,new,old)
+    assert r['status']=='VERIFIED_WITH_ACCEPTED_HISTORY'
+    assert r['accepted_history_through_ms']==T
+    assert r['max_drawdown_ratio']==old['max_drawdown_ratio']
+    assert r['high_water_adjusted_equity_usdt']==old['high_water_adjusted_equity_usdt']
+    assert 'unresolved_sampling_gap_through_ms' not in r
+    future=dict(new,as_of_ms=T+900000,observed_at_ms=T+900100,coverage_end_ms=T+900000)
+    assert assess_classic_risk(p,future,r)['status']=='BLOCKED_DATA'
+    old['known_breach']={'max_drawdown_ratio':'.07'}
+    assert assess_classic_risk(p,new,old)['status']=='SAFETY_REVIEW'
+
+
+@pytest.mark.parametrize('change',[{'end_ms':T+400001},{'start_ms':T-1}])
+def test_sampling_exception_does_not_waive_a_different_new_gap(change):
+    from ai_tuner.monitor.classic_account_risk import assess_classic_risk
+    p=policy();p.payload['effective_at']=datetime.fromtimestamp((T+500000)/1000,timezone.utc).isoformat()
+    p.payload['classic_sampling_gap_exceptions']=[dict(start_ms=T,end_ms=T+400000)]
+    p.payload['classic_sampling_gap_exceptions'][0].update(change)
+    o=dict(observation(),as_of_ms=T+400000,observed_at_ms=T+400100,coverage_end_ms=T+400000)
+    if change.get('start_ms',T)<T:
+        with pytest.raises(ValueError):
+            assess_classic_risk(p,o)
+    else:
+        assert assess_classic_risk(p,o)['status']=='BLOCKED_DATA'

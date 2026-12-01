@@ -99,6 +99,9 @@ async def append_acceptance(conn, payload, expected_revision, expected_sha, *, d
                 raise AcceptanceActivationError('history_acceptance_baseline_changed')
             if candidate is not None:
                 _preserve_observed_history(previous,candidate)
+        if candidate is not None:
+            from ai_tuner.monitor.sampling_gap_acceptance import verify_sampling_exception_sources
+            await verify_sampling_exception_sources(conn, candidate, previous if previous_row else None)
         if not isinstance(payload.get('approval_ref'),str) or not payload['approval_ref'].strip():
             raise AcceptanceActivationError('history_acceptance_approval_missing')
         if dry_run:
