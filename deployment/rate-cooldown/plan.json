@@ -38,9 +38,9 @@
     {
       "name": "trading_system-grid-executor",
       "container": "trading_system-grid-executor",
-      "old_id": "0b5e852d2940873d53eab812f5c9e1d2912cb6dd6d92af2d0d426f9ab5506b8c",
-      "old_image": "sha256:5c5c88d9aede4de4a0f77a839ef81e0134f999ad5caeee286a93aae1a77373e9",
-      "base": "ghcr.io/bearflower/trading-grid@sha256:5c5c88d9aede4de4a0f77a839ef81e0134f999ad5caeee286a93aae1a77373e9",
+      "old_id": "a9e40c4e95c6af44c25f01e55fec6ea0f3dc82792c6461276a5421ac95e952e5",
+      "old_image": "sha256:d32952718581c46f43363d2da8d9ba290c8c4b215ad9573f6c0169c1d5793589",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:d32952718581c46f43363d2da8d9ba290c8c4b215ad9573f6c0169c1d5793589",
       "repository": "ghcr.io/bearflower/trading-grid",
       "files": [
         "shared/binance_api.py",
@@ -123,9 +123,9 @@
     {
       "name": "trading_system-hrs",
       "container": "trading_system-hrs",
-      "old_id": "847a204481e36ef8963a949ecaaa239502ad3d6381d52239834aba547e7368bd",
-      "old_image": "sha256:c09458d027b017ec3eb35a04dc8e04f20070d102713bee56ba04a9e8435e2ea7",
-      "base": "ghcr.io/bearflower/trading-hrs@sha256:c09458d027b017ec3eb35a04dc8e04f20070d102713bee56ba04a9e8435e2ea7",
+      "old_id": "0ee4c905b4ac06702615187f496c0783d2fb5846ce17f49524aa6c8ed26539ff",
+      "old_image": "sha256:2a2a0cba73fa8cc1deace148d1f86b5592980cbe8757571ba3cfebb7bb63af82",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:2a2a0cba73fa8cc1deace148d1f86b5592980cbe8757571ba3cfebb7bb63af82",
       "repository": "ghcr.io/bearflower/trading-hrs",
       "files": [
         "shared/binance_api.py",
@@ -157,9 +157,9 @@
     {
       "name": "trading_system-grid-notifier",
       "container": "trading_system-grid-notifier",
-      "old_id": "14bd9d89f4e9bf2498f3f5d23d54621b13cdf06630c86e08cd643ccd6bcfe344",
-      "old_image": "sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
-      "base": "ghcr.io/bearflower/trading-grid@sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "old_id": "49bbb99c86dc5b9872aecdbc008d8f533a2d3fe114f4c4d014ac71f4714ef307",
+      "old_image": "sha256:26f8c82e7ccd804808dfb8951b3f24fbb61f98841fa133ccdaeb0c0d15d239c3",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:26f8c82e7ccd804808dfb8951b3f24fbb61f98841fa133ccdaeb0c0d15d239c3",
       "repository": "ghcr.io/bearflower/trading-grid",
       "files": [
         "shared/binance_api.py",
@@ -174,9 +174,9 @@
     {
       "name": "trading_system-grid-pg-projector",
       "container": "trading_system-grid-pg-projector",
-      "old_id": "b3fc0d00bcc20fd3fd6ff1532408a3e7866156a3e0cb05042aa79b4ddd6c7daf",
-      "old_image": "sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
-      "base": "ghcr.io/bearflower/trading-grid@sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "old_id": "6d09c225d1f409fa7edbcbb7090b07587b8f624896eaf3394628e519efa380c9",
+      "old_image": "sha256:26f8c82e7ccd804808dfb8951b3f24fbb61f98841fa133ccdaeb0c0d15d239c3",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:26f8c82e7ccd804808dfb8951b3f24fbb61f98841fa133ccdaeb0c0d15d239c3",
       "repository": "ghcr.io/bearflower/trading-grid",
       "files": [
         "shared/binance_api.py",
@@ -191,9 +191,9 @@
     {
       "name": "trading_system-grid-dashboard-exporter",
       "container": "trading_system-grid-dashboard-exporter",
-      "old_id": "620753bc0c688e0ece7e6e4c136d718a94a5d164269b3bda41531b662764f7af",
-      "old_image": "sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
-      "base": "ghcr.io/bearflower/trading-grid@sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "old_id": "658b88b7fd1f5958f6d40bbb4e108e492a718f702283dc11949a54cd7d3010d5",
+      "old_image": "sha256:26f8c82e7ccd804808dfb8951b3f24fbb61f98841fa133ccdaeb0c0d15d239c3",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:26f8c82e7ccd804808dfb8951b3f24fbb61f98841fa133ccdaeb0c0d15d239c3",
       "repository": "ghcr.io/bearflower/trading-grid",
       "files": [
         "shared/binance_api.py",

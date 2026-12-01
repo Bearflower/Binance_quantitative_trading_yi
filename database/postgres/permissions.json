@@ -1166,7 +1166,8 @@
       "kind": "table",
       "owner": "trading_migration_admin",
       "grants": {
-        "trading_user": "append"
+        "trading_user": "append",
+        "hrs_acceptance_reader": "read"
       },
       "required": true,
       "migration_sources": [
