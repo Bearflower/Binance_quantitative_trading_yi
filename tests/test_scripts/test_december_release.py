@@ -10,7 +10,7 @@ def test_december_hrs_compiles_unused_ai_files_without_importing_scheduler(monke
     release.use_december_allocation_plan()
     doc=json.loads((release.ROOT/release.PLAN_PATH).read_text())
     hrs=next(r for r in doc['targets'] if r['name']=='trading_system-hrs')
-    hrs['modules']=[]
+    assert hrs['modules'] and all(x.startswith('strategies.hrs.') for x in hrs['modules'])
     release.validate_plan(doc)
     ai=next(r for r in doc['targets'] if r['name']=='ai-tuner')
     ai['modules']=[]

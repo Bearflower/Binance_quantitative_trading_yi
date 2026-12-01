@@ -7,6 +7,7 @@ quality of a source report. New events cannot fall through the accepted prefix.
 from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import Decimal
+from shared.accounting.history_tolerance import validate_history_acceptance
 
 from .equity_evidence import EvidenceBlocked, attributed_incomes, canonical, number
 from .loss_gate import GateHistory, evaluate_loss_gate
@@ -41,6 +42,43 @@ def verify_resume_state(policy, stored):
             or payload.get('hrs_baseline_gate_sha256') not in
                 {canonical(gate_dict)[1], canonical(stored.gate.to_dict())[1]}):
         raise EvidenceBlocked('history_acceptance_state_changed')
+
+
+async def verify_resume_sampling_amendment(connection, policy, stored):
+    """Carry a verified HRS approval through a main-account-only amendment.
+
+    No ledger, capital, gap boundary or loss latch is reset. A changed HRS scope
+    still requires the existing pinned-state approval path.
+    """
+    try:
+        verify_resume_state(policy, stored)
+        return
+    except EvidenceBlocked as exc:
+        if str(exc) != 'history_acceptance_state_changed':
+            raise
+    exceptions = policy.payload.get('classic_sampling_gap_exceptions')
+    if not isinstance(exceptions, list) or not exceptions or stored is None:
+        raise EvidenceBlocked('history_acceptance_state_changed')
+    reference = stored.gate.history_acceptance_ref
+    row = await connection.fetchrow(
+        'SELECT account_id,revision,payload,receipt_sha256 FROM trading.historical_risk_acceptance '
+        'WHERE account_id=$1 AND receipt_sha256=$2', policy.account_id, reference)
+    if row is None or row['receipt_sha256'] != reference:
+        raise EvidenceBlocked('history_acceptance_parent_missing')
+    try:
+        parent = validate_history_acceptance(row, policy.account_id, now=policy.effective_at,
+                                            expected_uid=policy.exchange_uid_sha256)
+    except ValueError as exc:
+        raise EvidenceBlocked('history_acceptance_parent_invalid') from exc
+    if (parent is None or parent.receipt_sha256 != reference
+            or parent.revision != stored.gate.history_acceptance_revision
+            or policy.revision <= parent.revision):
+        raise EvidenceBlocked('history_acceptance_parent_invalid')
+    mutable = {'revision', 'effective_at', 'approval_ref', 'classic_sampling_gap_exceptions'}
+    if ({k: v for k, v in parent.payload.items() if k not in mutable}
+            != {k: v for k, v in policy.payload.items() if k not in mutable}):
+        raise EvidenceBlocked('history_acceptance_hrs_scope_changed')
+    verify_resume_state(parent, stored)
 
 
 def observed_historical_incomes(report, account, segment, policy):
@@ -182,9 +220,9 @@ class AcceptedAllocationSelector:
             if not isinstance(created, datetime):
                 raise EvidenceBlocked('allocation_time_missing')
             created = created.replace(tzinfo=SHANGHAI) if created.tzinfo is None else created
-            if created > at or created.astimezone(SHANGHAI).strftime('%Y-%m') != previous_month:
+            if created > at:
                 raise EvidenceBlocked('allocation_previous_time_unproven')
-            proof = allocation_evidence(dict(row, created_at=created), created)
+            proof = allocation_evidence(dict(row, created_at=created), at, allocation_month=previous_month)
             self.carried_months.add(month)
         self.selected_rows[canonical(row)[1]] = dict(row)
         return proof

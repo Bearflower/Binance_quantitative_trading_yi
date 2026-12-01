@@ -137,3 +137,33 @@ def test_late_old_loss_requires_reconciliation_instead_of_charging_today():
     with pytest.raises(EvidenceBlocked,match='late_income_requires_reconciliation'):
         retained_income_events(old,(),(late,),opening_credits=())
     assert old.cash_allocation==D('100') and old.income_total==0 and old.units==D('100')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fault',[None,'changed_scope','missing_parent','wrong_parent','old_revision','no_exception'])
+async def test_main_account_sampling_amendment_inherits_only_identical_hrs_scope(monkeypatch,fault):
+    import copy
+    from unittest.mock import AsyncMock,Mock
+    import strategies.hrs.history_tolerance as module
+    from strategies.hrs.equity_evidence import EvidenceBlocked
+    ledger=initialize_ledger('old-segment',D('100'),LedgerObservation(T,'old-segment',(),(),(),T,T,True,True))
+    gate=LossGateState('old-segment',T.date(),rolling_latched=True,rolling_latch_scope='inception_segment',history_acceptance_ref=REF,history_acceptance_revision=1)
+    stored=SimpleNamespace(ledger=ledger,gate=gate,version=99)
+    parent=policy_for(stored);parent.account_id='default';parent.exchange_uid_sha256='c'*64
+    parent.payload.update(revision=1,approval_ref='old',effective_at=T.isoformat(),accepted_through=T.isoformat(),hrs_baseline_state_version=1)
+    current=copy.deepcopy(parent);current.revision=2;current.receipt_sha256='b'*64;current.effective_at=T+timedelta(days=1)
+    current.payload.update(revision=2,approval_ref='only-three-main-gaps',effective_at=current.effective_at.isoformat(),classic_sampling_gap_exceptions=[{'start_ms':1,'end_ms':2}])
+    if fault=='changed_scope':current.payload['hrs_baseline_state_version']=100
+    if fault=='no_exception':current.payload['classic_sampling_gap_exceptions']=[]
+    if fault=='old_revision':current.revision=1
+    row={'receipt_sha256':REF,'revision':1,'account_id':'default'}
+    if fault=='wrong_parent':row['receipt_sha256']='d'*64
+    conn=SimpleNamespace(fetchrow=AsyncMock(return_value=None if fault=='missing_parent' else row))
+    validator=Mock(return_value=parent);monkeypatch.setattr(module,'validate_history_acceptance',validator,raising=False)
+    before=gate.to_dict()
+    if fault:
+        with pytest.raises(EvidenceBlocked):await module.verify_resume_sampling_amendment(conn,current,stored)
+    else:
+        await module.verify_resume_sampling_amendment(conn,current,stored)
+        assert stored.gate.to_dict()==before and stored.gate.rolling_latched
+        validator.assert_called_once_with(row,'default',now=current.effective_at,expected_uid=current.exchange_uid_sha256)

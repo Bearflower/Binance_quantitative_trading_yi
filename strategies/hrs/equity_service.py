@@ -66,7 +66,7 @@ from .funding_reference import read_forecasts_prefix,load_forecasts_ref,evidence
 from .loss_gate import GateHistory, SHANGHAI, evaluate_loss_gate
 from .loss_gate_repository import LossGateSession, RepositoryConflict, ledger_from_dict, ledger_to_dict
 from .risk_ledger import CashFlow, LedgerNotReady, LedgerObservation, PositionMark, initialize_ledger, reconcile_ledger
-from .history_tolerance import accepted_history, verify_resume_state, observed_historical_incomes, retained_income_events, observed_gate, AcceptedAllocationSelector
+from .history_tolerance import accepted_history, verify_resume_sampling_amendment, observed_historical_incomes, retained_income_events, observed_gate, AcceptedAllocationSelector
 
 log = structlog.get_logger()
 
@@ -1275,7 +1275,7 @@ class HrsEquityService:
         segment = actual['segment_id']
         session = LossGateSession(connection, self.account, segment)
         stored = await session.load()
-        verify_resume_state(policy, stored)
+        await verify_resume_sampling_amendment(connection, policy, stored)
         state = stored.ledger
         if as_of <= state.as_of:
             raise EvidenceBlocked('observation_not_advanced')

@@ -57,7 +57,10 @@ def use_december_allocation_plan():
     paths = ('ai_tuner/allocation/classic_publication.py',
              'ai_tuner/monitor/classic_account_risk.py',
              'ai_tuner/monitor/sampling_gap_acceptance.py',
-             'scripts/activate_history_acceptance.py')
+             'scripts/activate_history_acceptance.py',
+             'strategies/hrs/history_tolerance.py',
+             'strategies/hrs/equity_service.py',
+             'strategies/hrs/equity_evidence.py')
     rows = json.loads((ROOT / PLAN_PATH).read_text())['targets']
     TARGETS = {r['name']: (r['container'], paths, r['repository']) for r in rows}
     BUNDLE_FILES = (str(PLAN_PATH), 'scripts/server_inspection_release.py', INVENTORY_FILE, *AUDIT_FILES)
@@ -95,10 +98,10 @@ def validate_plan(doc):
         expected = {'HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES': '8388608'} if row['name'] == 'hrs-acceptance' else {}
         require(row.get('environment') == expected, 'environment scope mismatch')
         modules = [path[:-3].replace('/', '.') for path in paths]
-        if PLAN_PATH == Path('deployment/december-allocation/plan.json') and row['name'] == 'trading_system-hrs':
-            # HRS carries the full tree but does not run the AI scheduler. Its
-            # overlay is compiled and hashed; AI Tuner imports all live modules.
-            modules = []
+        if PLAN_PATH == Path('deployment/december-allocation/plan.json'):
+            # Compile/hash every file; import each service's live code only.
+            prefix = ('strategies/',) if row['name'] == 'trading_system-hrs' else ('ai_tuner/', 'scripts/')
+            modules = [path[:-3].replace('/', '.') for path in paths if path.startswith(prefix)]
         require(row.get('modules') == modules, 'import scope mismatch')
     return doc
 
