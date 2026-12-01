@@ -17,6 +17,7 @@ import structlog
 
 from .accounting.classic_algo_intents import ClassicAlgoIntents
 from .binance_account_mode import configured_pm
+from . import binance_cooldown
 from .utils import retry_on_failure
 from .api_retry_config import get_api_retry, is_api_retry_enabled
 
@@ -25,7 +26,7 @@ logger = structlog.get_logger()
 
 # 不可重试的币安API错误码（API常量，非业务参数）
 # 这些错误无论重试多少次都不会自动恢复
-_NON_RETRYABLE_ERROR_CODES = {-2011, -2013, -2019, -2021, -2022, -4108, -4136, -4507, -9999}  # -2011/-2013=订单不存在（已成交或已撤销）, -4108=交割/结算中, -4136=PM账户不支持STOP+closePosition, -4507=限价超出触发价倍数上限, -9999=废弃API端点
+_NON_RETRYABLE_ERROR_CODES = {-1003, 429, 418, -2011, -2013, -2019, -2021, -2022, -4108, -4136, -4507, -9999}  # -2011/-2013=订单不存在（已成交或已撤销）, -4108=交割/结算中, -4136=PM账户不支持STOP+closePosition, -4507=限价超出触发价倍数上限, -9999=废弃API端点
 
 # 写请求“结果未知”的异常：网络超时/连接中断，不能据此断定交易所未受理（R02-F3）
 class _AmbiguousWriteResponse(Exception):
@@ -440,6 +441,10 @@ class BinanceClient:
         
         url = f"{base_url}{endpoint}"
         
+        cooldown = binance_cooldown.remaining(url)
+        if cooldown > 0:
+            raise BinanceAPIError(-1003, f"本进程共享限流冷却中，剩余 {cooldown:.1f}s ({endpoint})")
+
         # 调试：记录实际请求的URL（仅对公共非签名端点，不影响性能）
         if not signed and 'openInterest' in endpoint:
             logger.debug(f"API请求URL: {url}", symbol=params.get('symbol', ''), base_url=base_url, endpoint=endpoint)
@@ -459,12 +464,19 @@ class BinanceClient:
             raise
         mark_transport_started(method, endpoint, params)
         async with self.session.request(method, url, params=params) as response:
+            if response.status in (418, 429):
+                seconds = binance_cooldown.record(url, response.status, response.headers, "")
+                logger.warning("币安限流，暂停该主机请求", endpoint=endpoint,
+                               http_status=response.status, cooldown_seconds=seconds,
+                               used_weight=response.headers.get('X-MBX-USED-WEIGHT-1M'))
             order_write = method.upper() == "POST" and endpoint in _ORDER_WRITE_ENDPOINTS
             if order_write and (response.status >= 500 or response.status == 408):
                 raise _AmbiguousWriteResponse(f"下单收到 HTTP {response.status}")
             try:
                 data = await response.json()
             except (ContentTypeError, ValueError) as exc:
+                if response.status in (418, 429):
+                    raise BinanceAPIError(-1003, f"HTTP {response.status} 限流 (endpoint={endpoint})") from exc
                 if order_write and response.status == 200:
                     raise _AmbiguousWriteResponse("下单成功响应无法解码") from exc
                 # API返回非JSON内容（如废弃端点返回HTML），转换为非重试错误
@@ -474,6 +486,10 @@ class BinanceClient:
             # 部分 Binance 端点（如 PM 条件单取消）在 HTTP 200 中返回错误码
             # 注意：有些端点（如 DELETE /papi/v1/um/algo/allOpenOrders）返回 code=200 表示成功
             code = data.get('code', 0) if isinstance(data, dict) else 0
+            if str(code) == '-1003' or response.status in (418, 429):
+                message = data.get('msg', response.reason) if isinstance(data, dict) else response.reason
+                binance_cooldown.record(url, response.status, response.headers, message)
+                raise BinanceAPIError(-1003, f"{message} (endpoint={endpoint})")
             if code not in (0, 200, "0", "200"):
                 message = data.get('msg', response.reason) if isinstance(data, dict) else response.reason
                 raise BinanceAPIError(code, message)
