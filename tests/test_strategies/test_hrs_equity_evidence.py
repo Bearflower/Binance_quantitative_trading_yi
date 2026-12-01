@@ -344,11 +344,12 @@ def test_protection_manager_cannot_create_a_split_owner_orphan_path():
     assert result[0]['symbol']=='BTCUSDT' and result[0]['verified_zero_to_current_path'] is True
 
 
-def test_accepted_month_rollover_keeps_economic_amount_until_actual_publication():
+@pytest.mark.parametrize('created_at', ['2026-11-01T00:00:00', '2026-10-31T09:30:02.842379'])
+def test_accepted_month_rollover_keeps_economic_amount_until_actual_publication(created_at):
     from types import SimpleNamespace
     from strategies.hrs.equity_evidence import allocation_event_changes
     from strategies.hrs.history_tolerance import AcceptedAllocationSelector
-    base=dict(id=1,month='2026-11',status='active',created_at='2026-11-01T00:00:00',
+    base=dict(id=1,month='2026-11',status='active',created_at=created_at,
               entries=[dict(strategy_id='hrs',allocated_amount='1000')])
     boundary=datetime(2026,11,30,16,tzinfo=timezone.utc)
     published=boundary+timedelta(hours=9,minutes=30)
@@ -357,7 +358,9 @@ def test_accepted_month_rollover_keeps_economic_amount_until_actual_publication(
     p=SimpleNamespace(accepted_through=T,payload=dict(allocation_anchor_id=1))
     select=AcceptedAllocationSelector(p,[base],[event])
     assert allocation_event_changes([base],[event],[base,new],T,published,select_allocation=select)==()
-    assert select([base],boundary).amount==D('1000')
+    carried=select([base],boundary)
+    assert carried.amount==D('1000')
+    assert carried.effective_at.isoformat()==datetime.fromisoformat(created_at).isoformat()+'+08:00'
     assert select.carried_months=={'2026-12'}
     # A changed amount takes effect at its real journal time, never midnight.
     changed=dict(new,entries=[dict(strategy_id='hrs',allocated_amount='900')])
