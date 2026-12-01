@@ -82,8 +82,9 @@ class AllocationEvidence:
     source: dict
 
 
-def allocation_evidence(row, as_of):
-    if not row or str(row.get('month', ''))[:7] != as_of.astimezone(SHANGHAI).strftime('%Y-%m'):
+def allocation_evidence(row, as_of, *, allocation_month=None):
+    month = allocation_month or as_of.astimezone(SHANGHAI).strftime('%Y-%m')
+    if not row or str(row.get('month', ''))[:7] != month:
         raise EvidenceBlocked('allocation_month_missing')
     entries = json.loads(row['entries'], parse_float=Decimal) if isinstance(row.get('entries'), str) else row.get('entries')
     if not isinstance(entries, list):

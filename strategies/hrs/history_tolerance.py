@@ -182,9 +182,9 @@ class AcceptedAllocationSelector:
             if not isinstance(created, datetime):
                 raise EvidenceBlocked('allocation_time_missing')
             created = created.replace(tzinfo=SHANGHAI) if created.tzinfo is None else created
-            if created > at or created.astimezone(SHANGHAI).strftime('%Y-%m') != previous_month:
+            if created > at:
                 raise EvidenceBlocked('allocation_previous_time_unproven')
-            proof = allocation_evidence(dict(row, created_at=created), created)
+            proof = allocation_evidence(dict(row, created_at=created), at, allocation_month=previous_month)
             self.carried_months.add(month)
         self.selected_rows[canonical(row)[1]] = dict(row)
         return proof

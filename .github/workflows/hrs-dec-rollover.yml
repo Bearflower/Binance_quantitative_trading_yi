@@ -1,0 +1,39 @@
+name: HRS allocation rollover candidate
+on:
+  push:
+    branches: [codex/hrs-dec-rollover-20261201]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Stamp the immutable build
+        run: |
+          printf 'GIT_SHA=%s\nDEPLOY_ID=%08X\nBUILD_RUN_ID=%s\nBUILD_RUN_ATTEMPT=%s\n' \
+            "$GITHUB_SHA" "$(( (GITHUB_RUN_NUMBER << 8) | GITHUB_RUN_ATTEMPT ))" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > VERSION
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        id: hrs
+        with:
+          context: .
+          file: strategies/hrs/Dockerfile
+          platforms: linux/amd64
+          push: true
+          build-args: HRS_IMAGE_REVISION=${{ github.sha }}
+          tags: ghcr.io/bearflower/trading-hrs:rollover-${{ github.sha }}
+      - name: Verify the packaged allocation code
+        env:
+          IMAGE: ghcr.io/bearflower/trading-hrs@${{ steps.hrs.outputs.digest }}
+        run: |
+          docker pull "$IMAGE"
+          docker run --rm --network none --tmpfs /app/logs --entrypoint python "$IMAGE" -c 'from strategies.hrs.history_tolerance import AcceptedAllocationSelector'
+          echo "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
