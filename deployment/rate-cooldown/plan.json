@@ -1,0 +1,311 @@
+{
+  "version": 1,
+  "targets": [
+    {
+      "name": "trading_system-hrs-acceptance",
+      "container": "trading_system-hrs-acceptance",
+      "old_id": "ce6c9bb1addd2672764af40a3128adfd03a333ca0ebf2bd986345be97b1745ab",
+      "old_image": "sha256:056daaa5def3adf85dc1ec522e24150180a7a3c909ad61412251cbb035436c29",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:056daaa5def3adf85dc1ec522e24150180a7a3c909ad61412251cbb035436c29",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "ai-tuner",
+      "container": "ai-tuner",
+      "old_id": "f76a3d432e16e43188121939f710c5678d5f66ff329fdce33153f4f219e7f61b",
+      "old_image": "sha256:a28df9e6514e2c7e963126a8c4fdbafe946650cb8b0a5e1f7d80cb2768c984f3",
+      "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:a28df9e6514e2c7e963126a8c4fdbafe946650cb8b0a5e1f7d80cb2768c984f3",
+      "repository": "ghcr.io/bearflower/trading-ai-tuner",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-grid-executor",
+      "container": "trading_system-grid-executor",
+      "old_id": "0b5e852d2940873d53eab812f5c9e1d2912cb6dd6d92af2d0d426f9ab5506b8c",
+      "old_image": "sha256:5c5c88d9aede4de4a0f77a839ef81e0134f999ad5caeee286a93aae1a77373e9",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:5c5c88d9aede4de4a0f77a839ef81e0134f999ad5caeee286a93aae1a77373e9",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "ai-tuner-funding-schedule",
+      "container": "ai-tuner-funding-schedule",
+      "old_id": "c046598497224ff675bcf8c8d271b61df69d2bde754506f2956667b4806ba7b9",
+      "old_image": "sha256:9e9956e8e9b47922a63d50269d7153d92cab4f80b03b05a3297a10af2d848e25",
+      "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:9e9956e8e9b47922a63d50269d7153d92cab4f80b03b05a3297a10af2d848e25",
+      "repository": "ghcr.io/bearflower/trading-ai-tuner",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "ai-tuner-snapshot",
+      "container": "ai-tuner-snapshot",
+      "old_id": "253a1872d32e6a594799d0858f6cb7ee4ce8e7b4dce380b5ebc83c6f39fa4326",
+      "old_image": "sha256:9e9956e8e9b47922a63d50269d7153d92cab4f80b03b05a3297a10af2d848e25",
+      "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:9e9956e8e9b47922a63d50269d7153d92cab4f80b03b05a3297a10af2d848e25",
+      "repository": "ghcr.io/bearflower/trading-ai-tuner",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-market-cap",
+      "container": "trading_system-market-cap",
+      "old_id": "5c0e0298b4230b537186574dffc4f110c469efcc9b45a39debf04ef998af699e",
+      "old_image": "sha256:c09458d027b017ec3eb35a04dc8e04f20070d102713bee56ba04a9e8435e2ea7",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:c09458d027b017ec3eb35a04dc8e04f20070d102713bee56ba04a9e8435e2ea7",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-execution-facts",
+      "container": "trading_system-execution-facts",
+      "old_id": "3e219fe5fd7d800634477d21bfa879d59b4643cd7501031f23293cd90559aa90",
+      "old_image": "sha256:c09458d027b017ec3eb35a04dc8e04f20070d102713bee56ba04a9e8435e2ea7",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:c09458d027b017ec3eb35a04dc8e04f20070d102713bee56ba04a9e8435e2ea7",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-hrs",
+      "container": "trading_system-hrs",
+      "old_id": "847a204481e36ef8963a949ecaaa239502ad3d6381d52239834aba547e7368bd",
+      "old_image": "sha256:c09458d027b017ec3eb35a04dc8e04f20070d102713bee56ba04a9e8435e2ea7",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:c09458d027b017ec3eb35a04dc8e04f20070d102713bee56ba04a9e8435e2ea7",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-grid-realtime",
+      "container": "trading_system-grid-realtime",
+      "old_id": "736ca803f357e23a3c0da574ada5db273755116be229242ff93c44c6623091a7",
+      "old_image": "sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-grid-notifier",
+      "container": "trading_system-grid-notifier",
+      "old_id": "14bd9d89f4e9bf2498f3f5d23d54621b13cdf06630c86e08cd643ccd6bcfe344",
+      "old_image": "sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-grid-pg-projector",
+      "container": "trading_system-grid-pg-projector",
+      "old_id": "b3fc0d00bcc20fd3fd6ff1532408a3e7866156a3e0cb05042aa79b4ddd6c7daf",
+      "old_image": "sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-grid-dashboard-exporter",
+      "container": "trading_system-grid-dashboard-exporter",
+      "old_id": "620753bc0c688e0ece7e6e4c136d718a94a5d164269b3bda41531b662764f7af",
+      "old_image": "sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-grid",
+      "container": "trading_system-grid",
+      "old_id": "193f83d5b6091824860e84972182f7c9ab172239b7b672a27c84dcb0481d938f",
+      "old_image": "sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-new_coin",
+      "container": "trading_system-new_coin",
+      "old_id": "57c4e6f35c6a6f126769312a9890ac52ae4fbad0f9154a54ae526c275dd0f320",
+      "old_image": "sha256:58cd5bbc25cb1ea1e3339ba53215a2ebc405bf42bf0a1d933e6e4c03744ceff4",
+      "base": "ghcr.io/bearflower/trading-new-coin@sha256:58cd5bbc25cb1ea1e3339ba53215a2ebc405bf42bf0a1d933e6e4c03744ceff4",
+      "repository": "ghcr.io/bearflower/trading-new-coin",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-btc_eth_aggressive",
+      "container": "trading_system-btc_eth_aggressive",
+      "old_id": "e38605fd13a85ee743be71d18eeb8b90f4f577b7a547589d8132d50bcd5c744e",
+      "old_image": "sha256:31011b9f45e12f3e75049eebb337d1358e70c721fbea61fce58f8796977411db",
+      "base": "ghcr.io/bearflower/trading-btc-eth-aggr@sha256:31011b9f45e12f3e75049eebb337d1358e70c721fbea61fce58f8796977411db",
+      "repository": "ghcr.io/bearflower/trading-btc-eth-aggr",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-mtcps-xau-calibrated-shadow",
+      "container": "trading_system-mtcps-xau-calibrated-shadow",
+      "old_id": "779a9f2e124466625652cd5161d5f7d4593ed427a0eda861f78d4e4b938343c7",
+      "old_image": "sha256:9d68bde5982c14770368ba714a2e87760d8d56a138954aabfac92badf0a2cc65",
+      "base": "ghcr.io/bearflower/trading-btc-eth@sha256:9d68bde5982c14770368ba714a2e87760d8d56a138954aabfac92badf0a2cc65",
+      "repository": "ghcr.io/bearflower/trading-btc-eth",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-mtcps-xau-shadow",
+      "container": "trading_system-mtcps-xau-shadow",
+      "old_id": "2d0e997fd4e3cec34240cd4116f37b61f79d0abd2f9245c35b4e1b54f726eaad",
+      "old_image": "sha256:9d68bde5982c14770368ba714a2e87760d8d56a138954aabfac92badf0a2cc65",
+      "base": "ghcr.io/bearflower/trading-btc-eth@sha256:9d68bde5982c14770368ba714a2e87760d8d56a138954aabfac92badf0a2cc65",
+      "repository": "ghcr.io/bearflower/trading-btc-eth",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "trading_system-btc_eth",
+      "container": "trading_system-btc_eth",
+      "old_id": "f085b691674bf6cff0413a4cc9e1c7112f55835beb12451874f4d22a4e6ee89d",
+      "old_image": "sha256:9d68bde5982c14770368ba714a2e87760d8d56a138954aabfac92badf0a2cc65",
+      "base": "ghcr.io/bearflower/trading-btc-eth@sha256:9d68bde5982c14770368ba714a2e87760d8d56a138954aabfac92badf0a2cc65",
+      "repository": "ghcr.io/bearflower/trading-btc-eth",
+      "files": [
+        "shared/binance_api.py",
+        "shared/binance_cooldown.py"
+      ],
+      "modules": [
+        "shared.binance_api",
+        "shared.binance_cooldown"
+      ],
+      "environment": {}
+    }
+  ]
+}
