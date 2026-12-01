@@ -94,7 +94,12 @@ def validate_plan(doc):
         require(row.get('base') == repository + '@' + row['old_image'], 'base must match pinned predecessor')
         expected = {'HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES': '8388608'} if row['name'] == 'hrs-acceptance' else {}
         require(row.get('environment') == expected, 'environment scope mismatch')
-        require(row.get('modules') == [path[:-3].replace('/', '.') for path in paths], 'import scope mismatch')
+        modules = [path[:-3].replace('/', '.') for path in paths]
+        if PLAN_PATH == Path('deployment/december-allocation/plan.json') and row['name'] == 'trading_system-hrs':
+            # HRS carries the full tree but does not run the AI scheduler. Its
+            # overlay is compiled and hashed; AI Tuner imports all live modules.
+            modules = []
+        require(row.get('modules') == modules, 'import scope mismatch')
     return doc
 
 
@@ -254,7 +259,9 @@ def code_check(receipt):
     return ("import hashlib,importlib,pathlib; expected=" + repr(receipt['hashes']) + "; "
             "assert all(hashlib.sha256((pathlib.Path('/app')/p).read_bytes()).hexdigest()==h for p,h in expected.items()); "
             "v=pathlib.Path('/app/VERSION').read_text(); assert " + repr('GIT_SHA=' + receipt['source']) + " in v; assert "
-            + repr('DEPLOY_ID=' + receipt['deploy_id']) + " in v; [importlib.import_module(m) for m in " + repr(receipt['modules']) + "]; print('source_verified')")
+            + repr('DEPLOY_ID=' + receipt['deploy_id']) + " in v; "
+            "[compile((pathlib.Path('/app')/p).read_text(),p,'exec') for p in expected if p.endswith('.py')]; "
+            "[importlib.import_module(m) for m in " + repr(receipt['modules']) + "]; print('source_verified')")
 
 
 def finish_build(receipt_path, image):
