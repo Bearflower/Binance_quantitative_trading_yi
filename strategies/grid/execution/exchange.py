@@ -6,11 +6,11 @@ import time
 from decimal import Decimal
 from typing import Any, Dict
 
-from shared.readonly_client import ReadOnlyBinanceClient
 from shared.binance_api import BinanceClient, BinanceAPIError
+from shared.readonly_client import ReadOnlyViolationError
 from .contracts import ExecutionSettings, subaccount_pm
 from .planner import ExchangeFilters
-from .request_budget import GridBinanceClient
+from .request_budget import GridBinanceClient, GridObserverClient
 
 
 class AccountModeError(RuntimeError):
@@ -67,8 +67,8 @@ class GridExchange:
     @staticmethod
     def readonly_from_env(env):
         pm = subaccount_pm(env)
-        client = ReadOnlyBinanceClient(env["GRID_SUBACCOUNT_API_KEY"], env["GRID_SUBACCOUNT_API_SECRET"],
-                                       use_unified_account=pm, testnet=False, instance_id="grid-observer")
+        client = GridObserverClient(env["GRID_SUBACCOUNT_API_KEY"], env["GRID_SUBACCOUNT_API_SECRET"],
+                                    use_unified_account=pm, testnet=False, instance_id="grid-observer")
         return GridExchange(client) if pm else ClassicGridExchange(client)
 
     async def close(self):
@@ -99,6 +99,8 @@ class GridExchange:
                          algo: bool = False) -> Dict[str, Any]:
         try:
             return await self.client._request_once("POST", path, params, signed=True)
+        except ReadOnlyViolationError:
+            raise
         except Exception as exc:
             if (isinstance(exc, BinanceAPIError) and exc.code == -5022
                     and not algo and params.get('type') == 'LIMIT'

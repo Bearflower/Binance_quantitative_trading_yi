@@ -12,6 +12,7 @@ import time
 
 from .contracts import subaccount_pm
 from .exchange import GridExchange
+from .request_budget import GridObserverDeferred
 
 class SnapshotValidationError(ValueError):
     """Local validation failure with a fixed, safe-to-log reason."""
@@ -314,10 +315,12 @@ async def main():
                 if waiting is not None:
                     print("grid dashboard snapshot recovered", flush=True)
                 waiting = None
-            except SnapshotPending as exc:
+            except (SnapshotPending, GridObserverDeferred) as exc:
                 if waiting != str(exc):
                     print("grid dashboard snapshot waiting: " + str(exc), flush=True)
                 waiting = str(exc)
+                if isinstance(exc, GridObserverDeferred):
+                    await asyncio.sleep(45)
             except Exception as exc:
                 # Local validation reasons are fixed, non-secret descriptions.
                 # Do not stringify arbitrary transport exceptions (signed URLs).

@@ -21,6 +21,39 @@ def test_rejects_malformed_listen_key():
 
 
 @pytest.mark.asyncio
+async def test_receiver_remains_pending_across_idle_reconciliation(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from strategies.grid.execution import stream
+
+    receives = 0
+    seen = asyncio.Event()
+    resumed = asyncio.Event()
+    frame = stream.aiohttp.WSMessage(stream.aiohttp.WSMsgType.TEXT, "{}", None)
+
+    async def receive():
+        nonlocal receives
+        receives += 1
+        seen.set()
+        await resumed.wait()
+        return frame
+
+    wait_for = asyncio.wait_for
+
+    async def short_timeout(awaitable, timeout):
+        return await wait_for(awaitable, 0.01)
+
+    monkeypatch.setattr(stream.asyncio, "wait_for", short_timeout)
+    async with stream.receive_frames(SimpleNamespace(receive=receive)) as next_frame:
+        await seen.wait()
+        with pytest.raises(asyncio.TimeoutError):
+            await next_frame()
+        resumed.set()
+        assert await next_frame() is frame
+        assert receives == 1
+
+
+@pytest.mark.asyncio
 async def test_idle_control_frames_do_not_starve_listen_key_renewal(monkeypatch):
     import asyncio
     from unittest.mock import AsyncMock, MagicMock
@@ -39,7 +72,6 @@ async def test_idle_control_frames_do_not_starve_listen_key_renewal(monkeypatch)
     from types import SimpleNamespace
     monkeypatch.setattr(stream, 'time', SimpleNamespace(monotonic=lambda: now[0]))
     async def idle_frame_wait(awaitable, timeout):
-        awaitable.close()
         now[0] += timeout
         raise asyncio.TimeoutError
     monkeypatch.setattr(stream.asyncio, 'wait_for', idle_frame_wait)

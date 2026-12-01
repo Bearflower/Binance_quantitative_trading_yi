@@ -5,6 +5,7 @@ import json
 import re
 import logging
 import time
+from contextlib import asynccontextmanager
 from typing import Awaitable, Callable, Optional
 
 import aiohttp
@@ -13,6 +14,27 @@ from shared.binance_api import BinanceAPIError
 
 
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def receive_frames(socket):
+    # aiohttp consumes PING/PONG inside receive(). Keep that coroutine alive
+    # while REST reconciliation or a serialized account callback is pending.
+    pending = asyncio.create_task(socket.receive())
+
+    async def next_frame():
+        nonlocal pending
+        message = await asyncio.wait_for(asyncio.shield(pending), timeout=60)
+        if message.type not in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSE,
+                                aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.ERROR):
+            pending = asyncio.create_task(socket.receive())
+        return message
+
+    try:
+        yield next_frame
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
 
 
 def user_stream_url(mode: str, listen_key: str,
@@ -57,7 +79,7 @@ class UserStream:
                 url = user_stream_url(self.mode, key, self.testnet_base, pm=self.pm)
                 async with aiohttp.ClientSession() as session:
                     stage = 'websocket_handshake'
-                    async with session.ws_connect(url, heartbeat=45) as socket:
+                    async with session.ws_connect(url, heartbeat=45) as socket, receive_frames(socket) as next_frame:
                         stage = 'reconcile'
                         await self.on_reconnect()
                         self.ready = True
@@ -74,9 +96,7 @@ class UserStream:
                                 logger.info("grid user stream renewed")
                             try:
                                 stage = 'receive'
-                                # aiohttp restarts its per-frame deadline on a PONG.
-                                # Bound the entire wait so quiet accounts still renew.
-                                message = await asyncio.wait_for(socket.receive(), timeout=60)
+                                message = await next_frame()
                             except asyncio.TimeoutError:
                                 # Account streams can legitimately be idle. A
                                 # REST reconciliation establishes health.
@@ -94,6 +114,7 @@ class UserStream:
                                 await self.on_event(event)
                             elif message.type in (aiohttp.WSMsgType.CLOSED,
                                                   aiohttp.WSMsgType.CLOSE,
+                                                  aiohttp.WSMsgType.CLOSING,
                                                   aiohttp.WSMsgType.ERROR):
                                 stage = f"websocket_{message.type.name.lower()}"
                                 raise RuntimeError("user stream disconnected")
@@ -108,9 +129,11 @@ class UserStream:
                 self.disconnect_stage = stage
                 # Exception text and WebSocket close reasons may contain private data.
                 close_code = socket.close_code if socket is not None else None
-                logger.warning("grid user stream interrupted: stage=%s type=%s api_code=%s ws_close_code=%s",
+                socket_error = socket.exception() if socket is not None else None
+                logger.warning("grid user stream interrupted: stage=%s type=%s api_code=%s ws_close_code=%s ws_error_type=%s",
                                stage, type(exc).__name__, exc.code if isinstance(exc, BinanceAPIError) else None,
-                               close_code if isinstance(close_code, int) else None)
+                               close_code if isinstance(close_code, int) else None,
+                               type(socket_error).__name__ if isinstance(socket_error, BaseException) else None)
                 await self.on_disconnect()
                 await asyncio.sleep(5)
             else:

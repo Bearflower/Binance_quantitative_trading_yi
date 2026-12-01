@@ -4,6 +4,46 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+
+@pytest.mark.asyncio
+async def test_observer_defers_during_ip_limit_and_keeps_write_fence(monkeypatch):
+    from shared.binance_api import BinanceAPIError, BinanceClient
+    from shared.readonly_client import ReadOnlyViolationError
+    from strategies.grid.execution.exchange import GridExchange
+    from strategies.grid.execution.request_budget import GridObserverDeferred
+
+    transport = AsyncMock(side_effect=BinanceAPIError(-1003, "rate limit"))
+    monkeypatch.setattr(BinanceClient, "_request_once", transport)
+    exchange = GridExchange.readonly_from_env(dict(
+        GRID_SUBACCOUNT_MODE="classic", GRID_SUBACCOUNT_API_KEY="test",
+        GRID_SUBACCOUNT_API_SECRET="test"))
+    for _ in range(2):
+        with pytest.raises(GridObserverDeferred):
+            await exchange.client._request("GET", exchange.position_path)
+    transport.assert_awaited_once()
+    with pytest.raises(ReadOnlyViolationError):
+        await exchange.place_limit("BUY", Decimal(".1"), Decimal(1600), "eg-test")
+
+
+@pytest.mark.asyncio
+async def test_observer_resyncs_clock_once_on_timestamp_rejection(monkeypatch):
+    from shared.binance_api import BinanceAPIError, BinanceClient
+    from strategies.grid.execution.exchange import GridExchange
+
+    transport = AsyncMock(side_effect=[BinanceAPIError(-1021, "timestamp"),
+                                      {"serverTime": 10500}, {"ok": True}])
+    monkeypatch.setattr(BinanceClient, "_request_once", transport)
+    monkeypatch.setattr("strategies.grid.execution.request_budget.time.time", lambda: 10)
+    exchange = GridExchange.readonly_from_env(dict(
+        GRID_SUBACCOUNT_MODE="classic", GRID_SUBACCOUNT_API_KEY="test",
+        GRID_SUBACCOUNT_API_SECRET="test"))
+    assert await exchange.client._request("GET", exchange.position_path) == {"ok": True}
+    assert [call.args[1] for call in transport.await_args_list] == [
+        exchange.position_path, "/fapi/v1/time", exchange.position_path]
+    params = {"timestamp": 10000}
+    exchange.client._generate_signature(params)
+    assert params["timestamp"] == 10500
+
 from strategies.grid.execution.engine import GridEngine
 from strategies.grid.execution.store import DecisionStore, migrate
 
