@@ -1,17 +1,32 @@
-name: Publish reviewed K-line collector
+name: Complete grid source sync on current HRS base
 on: workflow_dispatch
 permissions:
   contents: read
   packages: write
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/codex/grid-hrs-completion-20261201'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - role: hrs
+            image: trading-hrs
+            base: ghcr.io/bearflower/trading-hrs@sha256:2a2a0cba73fa8cc1deace148d1f86b5592980cbe8757571ba3cfebb7bb63af82
+
+    env:
+      SOURCE_SHA: b9762b57bf4c16b16d34d71c701ca253d6389b19
     steps:
       - uses: actions/checkout@v4
-      - name: Stamp release
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - name: Prepare exact reviewed overlay
         run: |
-          printf 'GIT_SHA=%s\nDEPLOY_ID=%08X\n' "$GITHUB_SHA" "$(( (GITHUB_RUN_NUMBER << 8) | GITHUB_RUN_ATTEMPT ))" > VERSION
+          mkdir -p runtime-layer/overlay
+          cp --parents strategies/grid/execution/{dashboard_snapshot,exchange,notification_worker,pg_projection,request_budget,signal_receipt,stream}.py runtime-layer/overlay/
+          printf 'GIT_SHA=%s\nDEPLOY_ID=%08X\nBUILD_RUN_ID=%s\nBUILD_RUN_ATTEMPT=%s\n' "$SOURCE_SHA" "$(( (GITHUB_RUN_NUMBER << 8) | GITHUB_RUN_ATTEMPT ))" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > runtime-layer/overlay/VERSION
+          printf '%s\n' 'ARG BASE' 'FROM ${BASE}' 'COPY overlay/ /app/' > runtime-layer/Dockerfile
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -20,12 +35,17 @@ jobs:
       - uses: docker/build-push-action@v5
         id: build
         with:
-          context: .
-          file: services/kline_service/Dockerfile
+          context: runtime-layer
+          file: runtime-layer/Dockerfile
+          build-args: BASE=${{ matrix.service.base }}
+          labels: org.opencontainers.image.revision=${{ env.SOURCE_SHA }}
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/bearflower/trading-kline-service:sha-${{ github.sha }}-r${{ github.run_id }}-${{ github.run_attempt }}
+          tags: ghcr.io/bearflower/${{ matrix.service.image }}:grid-completion-${{ matrix.service.role }}-${{ env.SOURCE_SHA }}-r${{ github.run_id }}-${{ github.run_attempt }}
       - name: Record digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: echo "Collector image digest $DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          ROLE: ${{ matrix.service.role }}
+        run: |
+          echo "grid-$ROLE image digest $DIGEST"
+          echo "grid-$ROLE image digest $DIGEST" >> "$GITHUB_STEP_SUMMARY"
