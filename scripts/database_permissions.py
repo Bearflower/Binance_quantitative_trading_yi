@@ -338,6 +338,7 @@ END $apply$;
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode',choices=['audit','apply','sql'])
+    parser.add_argument('--env',choices=['prod'],help='显式选择生产数据库容器审计')
     parser.add_argument('--manifest',type=Path,default=DEFAULT_MANIFEST)
     parser.add_argument('--local',action='store_true',help='psql via libpq environment; otherwise docker exec')
     parser.add_argument('--container',default='trading_system-postgres')

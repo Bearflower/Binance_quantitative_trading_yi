@@ -62,7 +62,9 @@ async def setup(monkeypatch):
         await c.execute('''CREATE TABLE IF NOT EXISTS trading.entry_risk_reservation
             (client_order_id text PRIMARY KEY,account_id text,strategy_id text,state text,symbol text)''')
         await c.execute('ALTER TABLE trading.entry_risk_reservation ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now()')
-        for path in ('database/postgres/migrations/2026-11-17-hrs-risk-ledger-loss-gates.sql',
+        await c.execute('CREATE SCHEMA IF NOT EXISTS hrs')
+        for path in ('database/postgres/migrations/2026-11-17-hrs-decision-evidence.sql',
+                     'database/postgres/migrations/2026-11-17-hrs-risk-ledger-loss-gates.sql',
                      'database/postgres/migrations/2026-11-17-hrs-equity-service.sql',
                      'database/postgres/migrations/2026-11-17-hrs-allocation-event-audit.sql',
                      'database/postgres/migrations/2026-11-17-hrs-equity-reconciliation.sql',
@@ -1409,3 +1411,30 @@ async def test_accepted_nonflat_month_rollover_samples_then_publishes(rollover_s
                     assert gate['daily_latched'] is True and 'daily_loss_latched' in result['reasons']
     finally:
         async with pool.acquire() as c:await c.execute('DELETE FROM public.capital_allocation WHERE id=$1',inserted)
+
+
+@pytest.mark.asyncio
+async def test_temporary_gap_permit_clips_final_entry_gate_expiry(setup, monkeypatch):
+    from strategies.hrs import temporary_gap_waiver
+    service, account, pool, api, clock = setup
+    await service.refresh()
+    async with pool.acquire() as connection:
+        source = await connection.fetchval('SELECT payload FROM trading.hrs_equity_evidence WHERE account_id=$1 ORDER BY available_at DESC LIMIT 1', account)
+        evidence = json.loads(source) if isinstance(source,str) else source
+        evidence['as_of'] = datetime.fromisoformat(evidence['as_of'])
+        evidence['available_at'] = datetime.fromisoformat(evidence['available_at'])
+        from strategies.hrs.equity_service import _runtime_forecasts, load_forecasts_ref
+        publication=evidence['capture'].get('funding_publication',{})
+        if 'forecasts_ref' in publication:
+            publication['forecasts']=_runtime_forecasts(await load_forecasts_ref(
+                connection,publication['forecasts_ref'],account_id=account))
+        cutoff = evidence['as_of'] + timedelta(seconds=45)
+
+        async def permit(*args, **kwargs):
+            return dict(evidence['result'],ready=True,allowed=True), cutoff
+
+        monkeypatch.setattr(temporary_gap_waiver, 'apply_temporary_gap_waiver', permit)
+        async with connection.transaction():
+            result = await service._projection(connection, 1, evidence['result'], evidence)
+        assert result['valid_until'] == cutoff
+        assert await connection.fetchval('SELECT valid_until FROM trading.strategy_equity_gate WHERE account_id=$1',account) == cutoff

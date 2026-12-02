@@ -69,6 +69,20 @@ def select_deploy_mode(
     if not base or base == ZERO_SHA:
         raise DeployModeError("push base is missing or zero")
 
+    changes = list(changes)
+    temporary_marker = ".github/deploy-modes/hrs-temporary-gap-20261202"
+    if any(path == temporary_marker for _, path in changes):
+        allowed = {
+            temporary_marker, ".github/workflows/deploy.yml",
+            ".github/workflows/hrs-gap-waiver-release.yml", "scripts/select_deploy_mode.py",
+            "strategies/hrs/temporary_gap_waiver.py", "strategies/hrs/equity_service.py",
+            "ai_tuner/ops/hrs_gap_permit.py", "scripts/database_permissions.py",
+        }
+        if ([pair for pair in changes if pair[1].startswith(".github/deploy-modes/")] != [("A", temporary_marker)]
+                or any(path not in allowed and not path.startswith((
+                    "deployment/hrs-gap-waiver/", "tests/", "docs/")) for _, path in changes)):
+            raise DeployModeError("temporary waiver release has unrelated changes")
+        return "hrs-gap-waiver"
     marker_changes = [(status, path) for status, path in changes
                       if path.startswith(".github/deploy-modes/")]
     if len(marker_changes) > 1:
