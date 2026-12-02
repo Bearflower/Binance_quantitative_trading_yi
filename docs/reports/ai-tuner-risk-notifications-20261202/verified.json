@@ -1,0 +1,31 @@
+{
+  "source": "b28a70d4d593f7e305a0d05d283a45e4a73aa104",
+  "deploy_id": "00000201",
+  "run_id": "46839463960",
+  "services": [
+    {
+      "name": "ai-tuner",
+      "image": "ghcr.io/bearflower/trading-ai-tuner@sha256:86696a4d895dd3fd5183596bc29173087ec358da3ac51d9eeae1e7225520ef84",
+      "new_id": "ce9a099b42ef6273496b0ebd6b50dfdda6c0213c74e36f93bda25f6f51235fb4",
+      "started_at": "2026-12-02T08:17:34.953015484Z",
+      "files": {
+        "ai_tuner/monitor/evidence_jobs.py": "8986a62a58df114da14fbdd5ff299e8bde42d9487b69a626d119a65a22cacad8"
+      },
+      "md5": "c976aac1a9d0ecad41469ca6cfa8557e  /app/ai_tuner/monitor/evidence_jobs.py",
+      "version": "GIT_SHA=b28a70d4d593f7e305a0d05d283a45e4a73aa104\nDEPLOY_ID=00000201\nBUILD_RUN_ID=46839463960\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-02T08:15:31.869464625Z"
+    },
+    {
+      "name": "trading_system-hrs",
+      "image": "ghcr.io/bearflower/trading-hrs@sha256:a8fefeb66b202b671091c06834192a0ed5e599ddf3a7c82f21bbe9bf7d3b6998",
+      "new_id": "60ac33c6505e403474b80548901b5712471de72d363425a82ef18eb782e72042",
+      "started_at": "2026-12-02T08:18:12.943172986Z",
+      "files": {
+        "ai_tuner/monitor/evidence_jobs.py": "8986a62a58df114da14fbdd5ff299e8bde42d9487b69a626d119a65a22cacad8"
+      },
+      "md5": "c976aac1a9d0ecad41469ca6cfa8557e  /app/ai_tuner/monitor/evidence_jobs.py",
+      "version": "GIT_SHA=b28a70d4d593f7e305a0d05d283a45e4a73aa104\nDEPLOY_ID=00000201\nBUILD_RUN_ID=46839463960\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-02T08:15:35.517150358Z"
+    }
+  ]
+}
