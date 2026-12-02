@@ -73,7 +73,7 @@ jobs:
           MANUAL_MODE: ${{ inputs.deploy_mode || 'auto' }}
         run: |
           MODE=$(python3 scripts/select_deploy_mode.py --event-name "${{ github.event_name }}" --base "${{ github.event.before }}" --head "${{ github.sha }}" --manual-mode "$MANUAL_MODE")
-          if [ "$MODE" = "xau-review" ] || [ "$MODE" = "ledger-risk-remediation" ] || [ "$MODE" = "strategy-risk-successor" ] || [ "$MODE" = "strategy-risk-followup" ] || [ "$MODE" = "strategy-stop-followup" ] || [ "$MODE" = "income-attribution" ] || [ "$MODE" = "ai-tuner-trial" ] || [ "$MODE" = "grid-pm-oneway" ] || [ "$MODE" = "seven-code-gaps" ] || [ "$MODE" = "dashboard-performance" ] || [ "$MODE" = "grid-subaccount-dashboard" ]; then
+          if [ "$MODE" = "hrs-gap-waiver" ] || [ "$MODE" = "xau-review" ] || [ "$MODE" = "ledger-risk-remediation" ] || [ "$MODE" = "strategy-risk-successor" ] || [ "$MODE" = "strategy-risk-followup" ] || [ "$MODE" = "strategy-stop-followup" ] || [ "$MODE" = "income-attribution" ] || [ "$MODE" = "ai-tuner-trial" ] || [ "$MODE" = "grid-pm-oneway" ] || [ "$MODE" = "seven-code-gaps" ] || [ "$MODE" = "dashboard-performance" ] || [ "$MODE" = "grid-subaccount-dashboard" ]; then
             FUNDING_ACTION=keep
           else
             FUNDING_ACTION=$(python3 scripts/select_funding_deploy.py --event-name "${{ github.event_name }}" --base "${{ github.event.before }}" --head "${{ github.sha }}")
@@ -113,6 +113,7 @@ jobs:
   #   否则 → skip（秒级 exit 0）
   # ============================================
   build-all:
+    if: needs.detect.outputs.mode != 'hrs-gap-waiver'
     name: 🛠️ ${{ matrix.service.name }}
     needs: detect
     runs-on: ubuntu-latest
@@ -781,3 +782,12 @@ jobs:
           # 若 SSH 本身失败，脚本可能遗留，但它不含 token 且位于 root-only 目录。
           ssh 43.156.242.184 bash -s -- "$REMOTE_DEPLOY_SCRIPT" \
             < scripts/run_remote_deploy.sh
+
+  hrs-gap-waiver:
+    needs: detect
+    if: needs.detect.outputs.mode == 'hrs-gap-waiver'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/hrs-gap-waiver-release.yml
+    secrets: inherit

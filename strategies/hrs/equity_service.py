@@ -1077,6 +1077,9 @@ class HrsEquityService:
         return row['revision']
 
     async def _projection(self, connection, revision, result, evidence):
+        from .temporary_gap_waiver import apply_temporary_gap_waiver
+        result, waiver_expiry = await apply_temporary_gap_waiver(
+            connection, self.account, result, evidence, now=self._now())
         saved=evidence
         publication=evidence.get('capture',{}).get('funding_publication',{})
         if 'forecasts_ref' in publication:
@@ -1094,6 +1097,8 @@ class HrsEquityService:
             ON CONFLICT(account_id,evidence_sha256) DO NOTHING''', self.account, digest,
             evidence.get('segment_id'), as_of, available, encoded)
         expiry = as_of + timedelta(seconds=120) if result['ready'] else as_of
+        if waiver_expiry is not None:
+            expiry = min(expiry, waiver_expiry)
         if result['ready']:
             if result.get('history_status') == 'ACCEPTED_GAPS':
                 month = as_of.astimezone(SHANGHAI).replace(day=1,hour=0,minute=0,second=0,microsecond=0)

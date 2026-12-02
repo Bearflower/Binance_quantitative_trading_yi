@@ -180,3 +180,11 @@ def test_cli_rejects_unreachable_push_base(tmp_path):
 
     assert result.returncode != 0
     assert result.stdout.strip() != "full"
+
+
+def test_temporary_hrs_release_rejects_unrelated_strategy_changes():
+    from scripts.select_deploy_mode import select_deploy_mode, DeployModeError
+    marker = ('A', '.github/deploy-modes/hrs-temporary-gap-20261202')
+    assert select_deploy_mode('push', 'abc', [marker, ('A','strategies/hrs/temporary_gap_waiver.py')]) == 'hrs-gap-waiver'
+    with pytest.raises(DeployModeError):
+        select_deploy_mode('push', 'abc', [marker, ('M','strategies/grid/executor.py')])

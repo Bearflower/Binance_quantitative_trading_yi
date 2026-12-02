@@ -1,0 +1,15 @@
+{
+  "base_image": "ghcr.io/bearflower/trading-hrs@sha256:d31e323ec5c6f3dbbb94fd8cedc5234493fad6d1a8061560a3af6f1c28f51307",
+  "base_revision": "e347bce310a2fd8623792cdc05991da7d39362df",
+  "base_equity_service_sha256": "e174e5fc3960d19d9a0a11d9cfbd4c529350a8c1eadb1e7248be60f4a1e50bf6",
+  "permission_manifest_sha256": "6a599b93bf9a59d971574462246ec632a3eedb6f44eeb6354d30860b3ed22bd9",
+  "account_id": "default",
+  "segment_id": "hrs-d68a7c6a7302411287850e10ffb9e666",
+  "duration_days": 7,
+  "receipt_sha256": [
+    "9d562a7e700ab66ffeb0284a603e514bf801ded6b1e30503425f8fe80d69caae",
+    "934e9ef3a713f4cebb82bbe8e2a049484276bfb2099a0f2df355f0429113d279"
+  ],
+  "approval_ref": "用户于2026-12-02批准临时开放7天，并要求期间完成补证研究",
+  "digest_source_sha256": "2778ad9e3bc4c60d8c34812f9589bc8162f917c560b608a3831ef3a73c07bd08"
+}
