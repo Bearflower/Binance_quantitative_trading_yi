@@ -245,3 +245,61 @@ async def test_classic_shadow_reports_live_approval_separately(tmp_path, monkeyp
         assert '研究晋级待办' in message
     else:
         assert '实盘分配保持冻结' in message
+
+
+@pytest.mark.asyncio
+async def test_risk_alert_exposes_attribution_reason_and_symbol(tmp_path, monkeypatch):
+    obj = job(tmp_path)
+    risk = dict(status='BLOCKED_DATA', reasons=['current_income_attribution_pending'],
+                income_attribution=dict(reason='post_cutoff_fill', symbol='XRPUSDT',
+                                        pending=['post_cutoff_fill']))
+    monkeypatch.setattr(m, 'collect_account_risk', AsyncMock(return_value=risk))
+    await obj.sample_risk()
+    message = obj.messenger.send_alert.await_args.args[1]
+    assert 'post_cutoff_fill' in message and 'XRPUSDT' in message
+    assert '新成交' in message and '下次采样' in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('ready', ['VERIFIED', m.READY])
+async def test_risk_recovery_is_delivered_once_and_failed_delivery_is_retried(tmp_path, monkeypatch, ready):
+    obj = job(tmp_path)
+    collect = AsyncMock(return_value=dict(status=ready, reasons=[]))
+    monkeypatch.setattr(m, 'collect_account_risk', collect)
+    await obj.sample_risk()
+    obj.messenger.send_alert.assert_not_awaited()  # no initial recovery without an alert
+    collect.return_value = dict(status='BLOCKED_DATA', reasons=['current_income_attribution_pending'])
+    await obj.sample_risk()
+    collect.return_value = dict(status=ready, reasons=[], max_drawdown_ratio='0.0094', limit_ratio='0.05')
+    obj.messenger.send_alert.side_effect = [False, True, True]
+    await obj.sample_risk()
+    await obj.sample_risk()
+    await obj.sample_risk()
+    assert obj.messenger.send_alert.await_count == 3  # error, failed recovery, delivered recovery
+    assert '恢复' in obj.messenger.send_alert.await_args.args[0]
+    assert '不改变' in obj.messenger.send_alert.await_args.args[1]  # no implied allocation activation
+
+
+@pytest.mark.asyncio
+async def test_attribution_reason_change_is_not_hidden_by_generic_gate(tmp_path, monkeypatch):
+    obj = job(tmp_path)
+    collect = AsyncMock()
+    monkeypatch.setattr(m, 'collect_account_risk', collect)
+    for reason in ['post_cutoff_fill', 'post_cutoff_fill', 'classic_native_watermark_stale']:
+        collect.return_value = dict(status='BLOCKED_DATA', reasons=['current_income_attribution_pending'],
+                                   income_attribution=dict(reason=reason, symbol='XRPUSDT', pending=[reason]))
+        await obj.sample_risk()
+    assert obj.messenger.send_alert.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_structured_attribution_rejection_exposes_only_reason_and_symbol(tmp_path, monkeypatch):
+    obj = job(tmp_path)
+    monkeypatch.setattr(m, 'collect_account_risk', AsyncMock(return_value=dict(
+        status='BLOCKED_DATA', reasons=['current_income_attribution_pending'],
+        income_attribution=dict(pending=[dict(reason='unknown_order_owner', symbol='ETHUSDT',
+                                             evidence={'secret': 'private-proof'})]))))
+    await obj.sample_risk()
+    message = obj.messenger.send_alert.await_args.args[1]
+    assert 'unknown_order_owner' in message and 'ETHUSDT' in message
+    assert 'private-proof' not in message

@@ -123,19 +123,48 @@ class EvidenceJobs:
             summary['exchange_account_initial_margin_usd'] = account_initial_margin(
                 result.get('evidence'), result.get('as_of_ms'))
         atomic_report(self.state_dir / 'account-risk-latest.json', summary)
-        signature = json.dumps([summary['status'], sorted({str(r).split(':')[0]
-                                 for r in summary.get('reasons', [])})], sort_keys=True)
+        attribution = summary.get('income_attribution') or {}
+        details = sorted({str(r).split(':')[0] for r in attribution.get('pending', [])
+                          if isinstance(r, str)})
+        rejected = [r for r in attribution.get('pending', []) if isinstance(r, dict)]
+        details = sorted(set(details) | {str(r['reason']) for r in rejected if r.get('reason')})
+        symbols = sorted({str(r['symbol']) for r in rejected if r.get('symbol')}
+                         | ({str(attribution['symbol'])} if attribution.get('symbol') else set()))
+        if attribution.get('reason'):
+            details = sorted(set(details) | {str(attribution['reason'])})
+        signature_parts = [summary['status'], sorted({str(r).split(':')[0]
+                           for r in summary.get('reasons', [])})]
+        # Keep volatile timestamps/proofs out of the durable delivery identity.
+        if details:
+            signature_parts.append([details, symbols])
+        signature = json.dumps(signature_parts, sort_keys=True)
         state = NotificationState(self.state_dir / 'account-risk-notified.json')
         if summary['status'] not in ('VERIFIED', READY) and state.changed(signature):
+            detail_text = (f"归因明细: {', '.join(details)}；交易对: {', '.join(symbols) or '未指定'}\n"
+                           if details else '')
+            followup = ('截止水位后出现新成交，本轮证据待追平；下次采样自动重验，持续阻断需复审。'
+                        if details == ['post_cutoff_fill'] else '本轮证据未就绪，持续阻断需复审。')
             delivered = await self.messenger.send_alert(
                 '【AI Tuner 主账户回撤预算】',
                 f"账户模式 {'经典合约' if self.classic else 'PM'}，网格另评\n结论: {summary['status']}\n"
                 f"最大采样回撤: {summary.get('max_drawdown_ratio')}；预算: {summary.get('limit_ratio')}\n"
                 f"证据问题: {', '.join(summary.get('reasons', []))}\n"
-                '只读考核；自动分配继续冻结，需复审处理。', level='error')
+                f'{detail_text}{followup}\n'
+                '只读考核；本次通知不改变自动分配审批或其他门禁。', level='error')
             if delivered:
                 state.mark_delivered(signature, datetime.now(BEIJING))
         elif summary['status'] in ('VERIFIED', READY) and state.changed(signature):
+            previous_signature = state._read().get('signature')
+            if previous_signature:
+                previous_status = json.loads(previous_signature)[0]
+                if previous_status not in ('VERIFIED', READY):
+                    delivered = await self.messenger.send_alert(
+                        '【AI Tuner 主账户回撤预算恢复】',
+                        f"结论: {summary['status']}；此前证据阻断已解除\n"
+                        f"最大采样回撤: {summary.get('max_drawdown_ratio')}；预算: {summary.get('limit_ratio')}\n"
+                        '只读考核；不改变自动分配审批或其他门禁。', level='info')
+                    if not delivered:
+                        return summary
             state.mark_delivered(signature, datetime.now(BEIJING))
         return summary
 
