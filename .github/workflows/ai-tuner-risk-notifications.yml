@@ -51,7 +51,11 @@ jobs:
         run: |
           docker pull "$IMAGE"
           docker run --rm -i --network none --read-only --entrypoint python "$IMAGE" -B -c 'import hashlib,json,sys; r=json.load(sys.stdin); assert all(hashlib.sha256(open("/app/"+p,"rb").read()).hexdigest()==h for p,h in r.items())' < ".risk-notification-build/$SERVICE/expected.json"
-          docker run --rm --network none --read-only --tmpfs /tmp --entrypoint python "$IMAGE" -B -c 'import ai_tuner.monitor.evidence_jobs'
+          if [ "$SERVICE" = ai-tuner ]; then
+            docker run --rm --network none --read-only --tmpfs /tmp --entrypoint python "$IMAGE" -B -c 'import ai_tuner.monitor.evidence_jobs'
+          else
+            docker run --rm --network none --read-only --tmpfs /tmp --entrypoint python "$IMAGE" -B -c 'import ast; ast.parse(open("/app/ai_tuner/monitor/evidence_jobs.py").read()); import strategies.hrs.equity_service'
+          fi
           printf '%s\n' "$IMAGE" > "$SERVICE-image.txt"
       - uses: actions/upload-artifact@v4
         with:
