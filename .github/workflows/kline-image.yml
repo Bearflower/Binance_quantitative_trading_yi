@@ -5,7 +5,7 @@ permissions:
   packages: write
 jobs:
   publish:
-    if: github.ref == 'refs/heads/codex/grid-stop-visibility-build-20261130'
+    if: github.ref == 'refs/heads/codex/grid-startup-build-20261202'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -13,9 +13,9 @@ jobs:
         service:
           - role: executor
             image: trading-grid
-            base: ghcr.io/bearflower/trading-grid@sha256:ac068fdb771007b0f89b96937d19f50f658e0c76e005a053de677064e189c34b
+            base: ghcr.io/bearflower/trading-grid@sha256:f88fdde235be0c1ddfc3e11104042b43b67c40a9e456ac9a4f729fd6aaea899b
     env:
-      SOURCE_SHA: 5166b50869a821a6e7fe0c816fb03a2a61872f8d
+      SOURCE_SHA: d5ed366a4c96f45f1f71a156836b5387e65a23cd
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,7 +23,7 @@ jobs:
       - name: Prepare exact reviewed overlay
         run: |
           mkdir -p runtime-layer/overlay
-          cp --parents strategies/grid/execution/engine.py strategies/grid/execution/exchange.py runtime-layer/overlay/
+          cp --parents strategies/grid/execution/engine.py runtime-layer/overlay/
           printf 'GIT_SHA=%s\nDEPLOY_ID=%08X\n' "$SOURCE_SHA" "$(( (GITHUB_RUN_NUMBER << 8) | GITHUB_RUN_ATTEMPT ))" > runtime-layer/overlay/VERSION
           printf '%s\n' 'ARG BASE' 'FROM ${BASE}' 'COPY overlay/ /app/' > runtime-layer/Dockerfile
       - uses: docker/login-action@v3
