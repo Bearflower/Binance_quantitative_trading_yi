@@ -1,0 +1,67 @@
+{
+  "assessment": {
+    "account_id": "default",
+    "strategy_id": "btc_eth_aggressive",
+    "policy_revision": 5,
+    "status": "BLOCKED_DATA",
+    "reasons": [
+      "entry_activity_unverified"
+    ],
+    "entry_activity_reasons": [
+      "missing_protocol_cutover"
+    ],
+    "net_usdt": "-0.43665738",
+    "report_id": "00852ae7e9c24eefbd4023a76c35ebd0418d63b100953e20e82c91d3c63d5e60",
+    "signals": {
+      "real_signals": 18,
+      "executed_signals": 1,
+      "unresolved_signals": 17,
+      "executed_without_order_id": 0,
+      "infeasible_entry_signals": 0,
+      "shadow_signals": 0
+    },
+    "as_of": "2026-12-02T09:34:04.925239+00:00",
+    "review_criteria": null
+  },
+  "original_report_sha256": "894b1a1170faffe86b89d796f493f8ce4ec8a077de589601b5f4ec8d2224c191",
+  "original_reasons": [
+    "account_drawdown_unverified",
+    "entry_activity_unverified",
+    "holdings_margin_unverified"
+  ],
+  "account_mode": "classic",
+  "income_report_id": "00852ae7e9c24eefbd4023a76c35ebd0418d63b100953e20e82c91d3c63d5e60",
+  "entry_activity": {
+    "account_id": "default",
+    "start_ms": 1796054400000,
+    "end_ms": 1796140800000,
+    "owned_entry_fills": 1,
+    "verified_filled_entry_orders": 1,
+    "verified_unsubmitted_symbols": [],
+    "coverage_complete": false,
+    "source_id": "entry-activity:sha256:2e9f115229fc4ff057df455549bb3179788aea64d81b04d46132f08aa0c802df",
+    "reasons": [
+      "missing_protocol_cutover"
+    ]
+  },
+  "margin": {
+    "status": "VERIFIED",
+    "source": "signed:/fapi/v2/account",
+    "owned_position_initial_margin_usdt": "11.61330905",
+    "account_um_position_initial_margin_usdt": "11.61330905",
+    "account_um_open_order_initial_margin_usdt": "0",
+    "owned_position_initial_margin_by_symbol_usdt": {
+      "ETHUSDT": "5.43571968",
+      "SOLUSDT": "4.35480000",
+      "XRPUSDT": "1.82278937"
+    },
+    "as_of_ms": 1796203981487,
+    "account_detail_sha256": "c582ded5f884a26938c612a6be3c5615758433f5a6d8fcc9cc2bcecb9a7a9692"
+  },
+  "account_risk_status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+  "source_errors": [],
+  "database_read_only": true,
+  "original_report_unchanged": true,
+  "policy_mutated": false,
+  "notifications_sent": false
+}

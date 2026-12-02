@@ -7,8 +7,10 @@ import os
 from pathlib import Path
 from decimal import Decimal
 import yaml
+import asyncpg
 
 from shared.database import DatabaseManager
+from shared.utils import resolve_env_var
 from scripts.export_execution_facts import _build_client_from_env
 from shared.accounting.history_tolerance import read_history_acceptance
 from ai_tuner.monitor.evidence_jobs import EvidenceJobs
@@ -31,15 +33,15 @@ async def main():
     client, code = _build_client_from_env(read_only=True)
     assert code == 0 and client.use_unified_account is False
     client.entry_activity_account_id = account
-    db = DatabaseManager(host=os.environ.get('DATABASE_HOST', 'postgres'),
-        port=int(os.environ.get('DATABASE_PORT', '5432')),
-        database=os.environ.get('DATABASE_NAME', 'trading_platform'),
-        user=os.environ.get('DATABASE_USER', 'trading_user'),
-        password=os.environ['DATABASE_PASSWORD'], min_pool_size=1, max_pool_size=1)
+    db_config = {k: resolve_env_var(str(v)) or v for k, v in config['database'].items()}
+    settings = {k: db_config[k] for k in ('host', 'database', 'user', 'password')}
+    settings['port'] = int(db_config['port'])
+    db = DatabaseManager(**settings, min_pool_size=1, max_pool_size=1)
     try:
-        await db.connect()
+        db.pool = await asyncpg.create_pool(**settings, min_size=1, max_size=1,
+            server_settings={'default_transaction_read_only': 'on'})
         async with db.pool.acquire() as conn:
-            await conn.execute('SET default_transaction_read_only=on')
+            assert await conn.fetchval('SHOW default_transaction_read_only') == 'on'
         evidence = await collect_snapshot(db, client, account, strategy, start, end,
             activity_reader=read_activity_evidence, protective_exit_reader=read_protective_exits,
             ordinary_execution_reader=read_ordinary_executions,
