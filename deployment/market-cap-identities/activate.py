@@ -39,6 +39,16 @@ def validate_runtime(container,body):
     validate_staged_runtime(normalized,body)
 
 
+def candidate_body(old,image_id,source,spec):
+    body=build_container_body(old,image_id,source,source_removals=spec.get('source_removals',()))
+    # Reject a remaining parent/file mount before starting any candidate.
+    targets=[bind.split(':')[1] for bind in body['HostConfig'].get('Binds') or []]
+    targets.extend(m.get('Target','') for m in body['HostConfig'].get('Mounts') or [])
+    require(not any(target and (('/app/'+path)==target or ('/app/'+path).startswith(target.rstrip('/')+'/'))
+                    for target in targets for path in spec['files']),'配置仍被未核验的挂载覆盖')
+    return body
+
+
 def main():
     source,hrs_image,run_number,run_id,attempt=sys.argv[1:]
     require(bool(re.fullmatch('[a-f0-9]{40}',source)),'发布 SHA 无效')
@@ -80,7 +90,7 @@ def main():
                 version=run('docker','run','--rm','--network','none','--entrypoint','cat',image,'/app/VERSION')
                 require('GIT_SHA='+source in version and 'DEPLOY_ID='+deploy_id in version,'版本文件不匹配')
                 expected={p:hashlib.sha256((BUNDLE/p).read_bytes()).hexdigest() for p in spec['files']}
-                body=build_container_body(old,metadata['Id'],source)
+                body=candidate_body(old,metadata['Id'],source,spec)
                 ident=create_container(name+'-patrol-ready-'+source[:8],body)
                 row=dict(spec=spec,old=old,new_id=ident,body=body,expected=expected,version=version,image=image)
                 rows.append(row)

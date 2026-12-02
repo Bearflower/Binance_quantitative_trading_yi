@@ -26,7 +26,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r strategies/hrs/requirements.txt pytest pytest-asyncio pydantic pydantic-settings python-dotenv apscheduler
-      - run: python -m pytest -q tests/test_shared/test_market_cap_daily_six.py tests/test_shared/test_market_cap_hub.py tests/test_shared/test_market_cap_identity_remaining.py tests/test_shared/test_market_cap_identity_natural_gaps.py tests/test_shared/test_market_cap_identity_eight_gaps.py tests/test_shared/test_market_cap_provenance.py strategies/hrs/tests/test_market_cap_scan_order.py tests/test_database_permissions tests/test_scripts/test_patrol_release_runtime.py
+      - run: python -m pytest -q tests/test_shared/test_market_cap_daily_six.py tests/test_shared/test_market_cap_hub.py tests/test_shared/test_market_cap_identity_remaining.py tests/test_shared/test_market_cap_identity_natural_gaps.py tests/test_shared/test_market_cap_identity_eight_gaps.py tests/test_shared/test_market_cap_provenance.py strategies/hrs/tests/test_market_cap_scan_order.py tests/test_database_permissions tests/test_scripts/test_patrol_release_runtime.py tests/test_scripts/test_market_cap_release_mount.py
       - run: python -m compileall -q deployment/market-cap-identities strategies/grid/execution/position_recovery.py strategies/grid/execution/store.py strategies/hrs/temporary_gap_waiver.py
   build:
     needs: verify

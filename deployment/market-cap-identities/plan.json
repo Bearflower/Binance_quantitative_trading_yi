@@ -15,7 +15,14 @@
       "base_image": "ghcr.io/bearflower/trading-hrs@sha256:eb7e39e20b7550c7d9b9e83f3e3bc7fa5371268888d2b62696c165341b81d2df",
       "files": {
         "services/market_cap/assets.json": "4d502451e5a709419293fa8a9fe2b10210f6507778cddb21f3c305bfd8fa6625"
-      }
+      },
+      "source_removals": [
+        {
+          "container": "trading_system-market-cap",
+          "source": "/root/trading_system/.releases/inspection-market-cap-188476d0c679e94464a7c8d15f9b9de3c3256761/services/market_cap/assets.json",
+          "target": "/app/services/market_cap/assets.json"
+        }
+      ]
     }
   ]
 }
