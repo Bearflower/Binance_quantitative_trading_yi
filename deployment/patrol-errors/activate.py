@@ -1,6 +1,7 @@
 """核验并替换 HRS 服务，保留原实例及完整回退记录。"""
 from __future__ import annotations
 import contextlib
+import copy
 import fcntl
 import hashlib
 import json
@@ -27,6 +28,15 @@ def require(condition,message):
 def sources(container,paths):
     result=run('docker','exec',container,'sha256sum',*['/app/'+p for p in paths])
     return {path.removeprefix('/app/'):digest for digest,path in (line.split() for line in result.splitlines())}
+
+
+def validate_runtime(container,body):
+    # Docker 启动后可能把未禁用 OOM killer 的 false 回读为 null。
+    normalized=copy.deepcopy(container)
+    host=normalized['HostConfig']
+    if 'OomKillDisable' in host and host['OomKillDisable'] is None:
+        host['OomKillDisable']=False
+    validate_staged_runtime(normalized,body)
 
 
 def main():
@@ -74,7 +84,7 @@ def main():
                 ident=create_container(name+'-patrol-ready-'+source[:8],body)
                 row=dict(spec=spec,old=old,new_id=ident,body=body,expected=expected,version=version,image=image)
                 rows.append(row)
-                validate_staged_runtime(inspect(ident),body)
+                validate_runtime(inspect(ident),body)
                 offline=run('docker','run','--rm','--network','none','--entrypoint','sha256sum',image,*['/app/'+p for p in expected])
                 require({p.removeprefix('/app/'):h for h,p in (line.split() for line in offline.splitlines())}==expected,'构建文件摘要错误')
             audit('permission-activation.json')
@@ -96,7 +106,7 @@ def main():
                         healthy=True;break
                     time.sleep(3)
                 require(healthy,'新实例健康检查超时')
-                validate_staged_runtime(inspect(new),row['body'])
+                validate_runtime(inspect(new),row['body'])
                 require(sources(name,row['expected'])==row['expected'],'运行文件摘要不匹配')
                 output=subprocess.run(['docker','logs','--since',current['State']['StartedAt'],new],
                     text=True,capture_output=True,timeout=30,check=True)
