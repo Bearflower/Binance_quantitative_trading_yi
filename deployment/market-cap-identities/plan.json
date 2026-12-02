@@ -1,0 +1,21 @@
+{
+  "permission_manifest_sha256": "6a599b93bf9a59d971574462246ec632a3eedb6f44eeb6354d30860b3ed22bd9",
+  "services": [
+    {
+      "name": "hrs",
+      "container": "trading_system-hrs",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:55739b10b1c8bf863ed630949245f454d82e1770575d5c2f824287f6c0961ec3",
+      "files": {
+        "services/market_cap/assets.json": "70826a46b6766146a365790d49f2741e59dbb8c79c722a8e87baed3874c326b4"
+      }
+    },
+    {
+      "name": "market-cap",
+      "container": "trading_system-market-cap",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:eb7e39e20b7550c7d9b9e83f3e3bc7fa5371268888d2b62696c165341b81d2df",
+      "files": {
+        "services/market_cap/assets.json": "4d502451e5a709419293fa8a9fe2b10210f6507778cddb21f3c305bfd8fa6625"
+      }
+    }
+  ]
+}

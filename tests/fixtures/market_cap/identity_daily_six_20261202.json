@@ -1,0 +1,766 @@
+{
+  "binance_alpha": {
+    "url": "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list",
+    "request_params": {},
+    "http_status": 200,
+    "available_at": "2026-12-02T07:37:36.954827+00:00",
+    "body_sha256": "7a05e0b1561f460287e863ce6b9af89329df68ddce2d75deb69a51ce3faadddf",
+    "data": [
+      {
+        "tokenId": "6D0515625323F5A24038F402158BDFBB",
+        "chainId": "56",
+        "chainIconUrl": "https://bin.bnbstatic.com/image/admin_mgs_image_upload/20250228/d0216ce4-a3e9-4bda-8937-4a6aa943ccf2.png",
+        "chainName": "BSC",
+        "contractAddress": "0xb2d97c4ed2d0ef452654f5cab3da3735b5e6f3ab",
+        "name": "FIGHT",
+        "symbol": "FIGHT",
+        "iconUrl": "https://bin.bnbstatic.com/images/web3-data/public/token/logos/1c611acfd090467689dbd8bd20d25831.png",
+        "price": "0.025710657002263607923115799051308689",
+        "percentChange24h": "79.66",
+        "volume24h": "87888888.4076832057580739943",
+        "marketCap": "78008624.11618619",
+        "fdv": "257106570.02263607",
+        "liquidity": "1540366.9277335783530141781678231345238",
+        "totalSupply": "10000000000",
+        "circulatingSupply": "3034096877",
+        "holders": "25269",
+        "decimals": 18,
+        "listingCex": false,
+        "hotTag": false,
+        "cexCoinName": "",
+        "canTransfer": false,
+        "denomination": 1,
+        "offline": false,
+        "tradeDecimal": 8,
+        "alphaId": "ALPHA_604",
+        "offsell": false,
+        "priceHigh24h": "0.029363154525213404511486917449458121",
+        "priceLow24h": "0.012475360090990444450275021241357789",
+        "count24h": "207483",
+        "onlineTge": false,
+        "onlineAirdrop": true,
+        "score": 111,
+        "cexOffDisplay": false,
+        "stockState": false,
+        "listingTime": 1769079600000,
+        "mulPoint": 1,
+        "bnExclusiveState": false,
+        "rwaInfo": null,
+        "cexStates": 0,
+        "fullyDelisted": false
+      },
+      {
+        "tokenId": "06F42A8E5110896D1735EA998756AF2E",
+        "chainId": "56",
+        "chainIconUrl": "https://bin.bnbstatic.com/image/admin_mgs_image_upload/20250228/d0216ce4-a3e9-4bda-8937-4a6aa943ccf2.png",
+        "chainName": "BSC",
+        "contractAddress": "0x6261963ebe9ff014aad10ecc3b0238d4d04e8353",
+        "name": "Hana Network",
+        "symbol": "HANA",
+        "iconUrl": "https://bin.bnbstatic.com/images/web3-data/public/token/logos/2a2c7eeb3de14b41860e3ba54db4c9fd.png",
+        "price": "0.015815071974859688259433861350892316",
+        "percentChange24h": "-5.43",
+        "volume24h": "15015732.73423700045546193101",
+        "marketCap": "13876122.73925909",
+        "fdv": "15815071.97485968",
+        "liquidity": "1006782.34571100324858099046302131504293",
+        "totalSupply": "1000000000",
+        "circulatingSupply": "877398646.134344",
+        "holders": "7138",
+        "decimals": 18,
+        "listingCex": false,
+        "hotTag": false,
+        "cexCoinName": "",
+        "canTransfer": false,
+        "denomination": 1,
+        "offline": false,
+        "tradeDecimal": 8,
+        "alphaId": "ALPHA_394",
+        "offsell": false,
+        "priceHigh24h": "0.02519379318413434396598051633787216",
+        "priceLow24h": "0.013760119015810092468032015228746751",
+        "count24h": "70937",
+        "onlineTge": false,
+        "onlineAirdrop": true,
+        "score": 101,
+        "cexOffDisplay": false,
+        "stockState": false,
+        "listingTime": 1758884400000,
+        "mulPoint": 1,
+        "bnExclusiveState": false,
+        "rwaInfo": null,
+        "cexStates": 0,
+        "fullyDelisted": false
+      },
+      {
+        "tokenId": "F73513EACAB13B19946ECEA8A78A20CB",
+        "chainId": "56",
+        "chainIconUrl": "https://bin.bnbstatic.com/image/admin_mgs_image_upload/20250228/d0216ce4-a3e9-4bda-8937-4a6aa943ccf2.png",
+        "chainName": "BSC",
+        "contractAddress": "0xda7ad9dea9397cffddae2f8a052b82f1484252b3",
+        "name": "River",
+        "symbol": "RIVER",
+        "iconUrl": "https://bin.bnbstatic.com/images/web3-data/public/token/logos/5efa7963058e496283030a5f20fbc67a.png",
+        "price": "0.712190497366399208418239164607177899",
+        "percentChange24h": "-39.95",
+        "volume24h": "8299542.71342510583976038994",
+        "marketCap": "29399619.70920149",
+        "fdv": "71219049.73663992",
+        "liquidity": "755351.45984743521610088144642781957197",
+        "totalSupply": "100000000",
+        "circulatingSupply": "41280556",
+        "holders": "49664",
+        "decimals": 18,
+        "listingCex": false,
+        "hotTag": false,
+        "cexCoinName": "",
+        "canTransfer": false,
+        "denomination": 1,
+        "offline": false,
+        "tradeDecimal": 8,
+        "alphaId": "ALPHA_381",
+        "offsell": false,
+        "priceHigh24h": "1.237025338995596440992846322289796935",
+        "priceLow24h": "0.703299425346046336275503418692593777",
+        "count24h": "127169",
+        "onlineTge": true,
+        "onlineAirdrop": false,
+        "score": 101,
+        "cexOffDisplay": false,
+        "stockState": false,
+        "listingTime": 1758531600000,
+        "mulPoint": 1,
+        "bnExclusiveState": false,
+        "rwaInfo": null,
+        "cexStates": 0,
+        "fullyDelisted": false
+      },
+      {
+        "tokenId": "5516026E69C959337E917C85B9AB8314",
+        "chainId": "56",
+        "chainIconUrl": "https://bin.bnbstatic.com/image/admin_mgs_image_upload/20250228/d0216ce4-a3e9-4bda-8937-4a6aa943ccf2.png",
+        "chainName": "BSC",
+        "contractAddress": "0xba38b3c706f7a515ff7c8db04daa0a134ec46d2b",
+        "name": "USELESS COIN",
+        "symbol": "USELESS",
+        "iconUrl": "https://bin.bnbstatic.com/images/web3-data/public/token/logos/2c5fcb7e02f9442896fe62acbe886e21.png",
+        "price": "0.092602124777819603739639666389652947",
+        "percentChange24h": "4.91",
+        "volume24h": "71452.88672576096367649552",
+        "marketCap": "92517962.0704754",
+        "fdv": "92602124.7778196",
+        "liquidity": "471045.16705452121933471027797480395077",
+        "totalSupply": "1000000000",
+        "circulatingSupply": "999091136.326017",
+        "holders": "3393",
+        "decimals": 6,
+        "listingCex": false,
+        "hotTag": false,
+        "cexCoinName": "",
+        "canTransfer": false,
+        "denomination": 1,
+        "offline": false,
+        "tradeDecimal": 8,
+        "alphaId": "ALPHA_295",
+        "offsell": false,
+        "priceHigh24h": "0.097544441106962285017420932736989265",
+        "priceLow24h": "0.086117220027658012589269780598518794",
+        "count24h": "637",
+        "onlineTge": false,
+        "onlineAirdrop": false,
+        "score": 11,
+        "cexOffDisplay": false,
+        "stockState": false,
+        "listingTime": 1753671600000,
+        "mulPoint": 1,
+        "bnExclusiveState": false,
+        "rwaInfo": null,
+        "cexStates": 0,
+        "fullyDelisted": false
+      }
+    ]
+  },
+  "binance_coin_metadata": {
+    "url": "https://api.binance.com/sapi/v1/capital/config/getall",
+    "data": [
+      {
+        "coin": "WLFI",
+        "name": "World Liberty Financial",
+        "networks": [
+          {
+            "coin": "WLFI",
+            "network": "BSC",
+            "name": "BNB Smart Chain (BEP20)",
+            "contractAddress": "0x47474747477b199288bf72a1d702f7fe0fb1deea",
+            "contractAddressUrl": "https://bscscan.com/token/"
+          },
+          {
+            "coin": "WLFI",
+            "network": "ETH",
+            "name": "Ethereum (ERC20)",
+            "contractAddress": "0xda5e1988097297dcdc1f90d4dfe7909e847cbef6",
+            "contractAddressUrl": "https://etherscan.io/token/"
+          },
+          {
+            "coin": "WLFI",
+            "network": "SOL",
+            "name": "Solana",
+            "contractAddress": "WLFinEv6ypjkczcS83FZqFpgFZYwQXutRbxGe7oC16g",
+            "contractAddressUrl": "ttps://solscan.io/token/"
+          }
+        ]
+      },
+      {
+        "coin": "BERA",
+        "name": "BERACHAIN",
+        "networks": [
+          {
+            "coin": "BERA",
+            "network": "BERA",
+            "name": "BERA",
+            "contractAddress": null,
+            "contractAddressUrl": "https://berascan.com/token/"
+          }
+        ]
+      }
+    ]
+  },
+  "coingecko": {
+    "world-liberty-financial": {
+      "id": "world-liberty-financial",
+      "symbol": "wlfi",
+      "name": "World Liberty Financial",
+      "asset_platform_id": "ethereum",
+      "platforms": {
+        "ethereum": "0xda5e1988097297dcdc1f90d4dfe7909e847cbef6",
+        "solana": "WLFinEv6ypjkczcS83FZqFpgFZYwQXutRbxGe7oC16g",
+        "binance-smart-chain": "0x47474747477b199288bf72a1d702f7fe0fb1deea"
+      },
+      "genesis_date": null,
+      "last_updated": "2026-12-02T07:24:51.000Z",
+      "links": {
+        "homepage": [
+          "https://www.worldlibertyfinancial.com/"
+        ],
+        "blockchain_site": [
+          "https://etherscan.io/token/0xdA5e1988097297dCdc1f90D4dFE7909e847CBeF6",
+          "https://intel.arkm.com/explorer/token/world-liberty-financial ",
+          "https://solscan.io/token/WLFinEv6ypjkczcS83FZqFpgFZYwQXutRbxGe7oC16g",
+          "https://bscscan.com/token/0x47474747477b199288bf72a1d702f7fe0fb1deea",
+          "https://ethplorer.io/address/0xda5e1988097297dcdc1f90d4dfe7909e847cbef6",
+          "https://binplorer.com/address/0x47474747477b199288bf72a1d702f7fe0fb1deea",
+          "https://intel.arkm.com/explorer/token/world-liberty-financial"
+        ],
+        "announcement_url": [],
+        "twitter_screen_name": "worldlibertyfi"
+      },
+      "usd": 0.0143908,
+      "market_cap": 383846057,
+      "binance_tickers": [
+        {
+          "base": "WLFI",
+          "target": "USDT",
+          "market": {
+            "name": "Binance",
+            "identifier": "binance",
+            "has_trading_incentive": false
+          },
+          "last": 0.0144,
+          "volume": 2041857507.1,
+          "converted_last": {
+            "btc": 2.40618e-07,
+            "eth": 8.66e-06,
+            "usd": 0.01438654
+          },
+          "converted_volume": {
+            "btc": 491.308,
+            "eth": 17676,
+            "usd": 29375268
+          },
+          "trust_score": null,
+          "bid_ask_spread_percentage": 0.689655,
+          "timestamp": "2026-12-02T07:23:53+00:00",
+          "last_traded_at": "2026-12-02T07:23:53+00:00",
+          "last_fetch_at": "2026-12-02T07:23:50+00:00",
+          "is_anomaly": false,
+          "is_stale": false,
+          "trade_url": "https://www.binance.com/en/trade/WLFI_USDT",
+          "token_info_url": null,
+          "coin_id": "world-liberty-financial",
+          "target_coin_id": "tether",
+          "coin_mcap_usd": 383846057.2310023
+        },
+        {
+          "base": "WLFI",
+          "target": "TRY",
+          "market": {
+            "name": "Binance",
+            "identifier": "binance",
+            "has_trading_incentive": false
+          },
+          "last": 0.731,
+          "volume": 690459346.2,
+          "converted_last": {
+            "btc": 2.40724e-07,
+            "eth": 8.66e-06,
+            "usd": 0.01438463
+          },
+          "converted_volume": {
+            "btc": 166.21,
+            "eth": 5976,
+            "usd": 9931999
+          },
+          "trust_score": null,
+          "bid_ask_spread_percentage": 0.271739,
+          "timestamp": "2026-12-02T07:23:53+00:00",
+          "last_traded_at": "2026-12-02T07:23:53+00:00",
+          "last_fetch_at": "2026-12-02T07:23:50+00:00",
+          "is_anomaly": false,
+          "is_stale": false,
+          "trade_url": "https://www.binance.com/en/trade/WLFI_TRY",
+          "token_info_url": null,
+          "coin_id": "world-liberty-financial",
+          "coin_mcap_usd": 383846057.2310023
+        },
+        {
+          "base": "WLFI",
+          "target": "USDC",
+          "market": {
+            "name": "Binance",
+            "identifier": "binance",
+            "has_trading_incentive": false
+          },
+          "last": 0.0143,
+          "volume": 461557811.9,
+          "converted_last": {
+            "btc": 2.38947e-07,
+            "eth": 8.6e-06,
+            "usd": 0.01428664
+          },
+          "converted_volume": {
+            "btc": 110.288,
+            "eth": 3968,
+            "usd": 6594108
+          },
+          "trust_score": null,
+          "bid_ask_spread_percentage": 0.689655,
+          "timestamp": "2026-12-02T07:23:53+00:00",
+          "last_traded_at": "2026-12-02T07:23:53+00:00",
+          "last_fetch_at": "2026-12-02T07:23:50+00:00",
+          "is_anomaly": false,
+          "is_stale": false,
+          "trade_url": "https://www.binance.com/en/trade/WLFI_USDC",
+          "token_info_url": null,
+          "coin_id": "world-liberty-financial",
+          "target_coin_id": "usd-coin",
+          "coin_mcap_usd": 383846057.2310023
+        },
+        {
+          "base": "WLFI",
+          "target": "USD1",
+          "market": {
+            "name": "Binance",
+            "identifier": "binance",
+            "has_trading_incentive": false
+          },
+          "last": 0.0144,
+          "volume": 15539914.3,
+          "converted_last": {
+            "btc": 2.40705e-07,
+            "eth": 8.66e-06,
+            "usd": 0.01438467
+          },
+          "converted_volume": {
+            "btc": 3.740537,
+            "eth": 134.51,
+            "usd": 223537
+          },
+          "trust_score": null,
+          "bid_ask_spread_percentage": 0.689655,
+          "timestamp": "2026-12-02T07:23:53+00:00",
+          "last_traded_at": "2026-12-02T07:23:53+00:00",
+          "last_fetch_at": "2026-12-02T07:23:50+00:00",
+          "is_anomaly": false,
+          "is_stale": false,
+          "trade_url": "https://www.binance.com/en/trade/WLFI_USD1",
+          "token_info_url": null,
+          "coin_id": "world-liberty-financial",
+          "target_coin_id": "usd1-wlfi",
+          "coin_mcap_usd": 383846057.2310023
+        },
+        {
+          "base": "WLFI",
+          "target": "USDT",
+          "market": {
+            "name": "Binance US",
+            "identifier": "binance_us",
+            "has_trading_incentive": false
+          },
+          "last": 0.0144,
+          "volume": 322170.1069444444,
+          "converted_last": {
+            "btc": 2.40618e-07,
+            "eth": 8.66e-06,
+            "usd": 0.01438654
+          },
+          "converted_volume": {
+            "btc": 0.07752005,
+            "eth": 2.788998,
+            "usd": 4634.91
+          },
+          "trust_score": null,
+          "bid_ask_spread_percentage": 0.689655,
+          "timestamp": "2026-12-02T06:22:30+00:00",
+          "last_traded_at": "2026-12-02T06:22:30+00:00",
+          "last_fetch_at": "2026-12-02T07:23:50+00:00",
+          "is_anomaly": false,
+          "is_stale": false,
+          "trade_url": "https://www.binance.us/trade/pro/WLFI_USDT",
+          "token_info_url": null,
+          "coin_id": "world-liberty-financial",
+          "target_coin_id": "tether",
+          "coin_mcap_usd": 383846057.2310023
+        },
+        {
+          "base": "WLFI",
+          "target": "EUR",
+          "market": {
+            "name": "Binance",
+            "identifier": "binance",
+            "has_trading_incentive": false
+          },
+          "last": 0.013,
+          "volume": 275229.5,
+          "converted_last": {
+            "btc": 2.3674e-07,
+            "eth": 8.51e-06,
+            "usd": 0.01414653
+          },
+          "converted_volume": {
+            "btc": 0.06515772,
+            "eth": 2.342887,
+            "usd": 3893.54
+          },
+          "trust_score": null,
+          "bid_ask_spread_percentage": 1.492537,
+          "timestamp": "2026-12-02T06:50:47+00:00",
+          "last_traded_at": "2026-12-02T06:50:47+00:00",
+          "last_fetch_at": "2026-12-02T07:23:50+00:00",
+          "is_anomaly": true,
+          "is_stale": false,
+          "trade_url": "https://www.binance.com/en/trade/WLFI_EUR",
+          "token_info_url": null,
+          "coin_id": "world-liberty-financial",
+          "coin_mcap_usd": 383846057.2310023
+        },
+        {
+          "base": "WLFI",
+          "target": "U",
+          "market": {
+            "name": "Binance",
+            "identifier": "binance",
+            "has_trading_incentive": false
+          },
+          "last": 0.0145,
+          "volume": 57089.3,
+          "converted_last": {
+            "btc": 2.42348e-07,
+            "eth": 8.71e-06,
+            "usd": 0.01448283
+          },
+          "converted_volume": {
+            "btc": 0.01383545,
+            "eth": 0.49752465,
+            "usd": 826.81
+          },
+          "trust_score": null,
+          "bid_ask_spread_percentage": 1.37931,
+          "timestamp": "2026-12-02T07:19:42+00:00",
+          "last_traded_at": "2026-12-02T07:19:42+00:00",
+          "last_fetch_at": "2026-12-02T07:23:50+00:00",
+          "is_anomaly": true,
+          "is_stale": false,
+          "trade_url": "https://www.binance.com/en/trade/WLFI_U",
+          "token_info_url": null,
+          "coin_id": "world-liberty-financial",
+          "target_coin_id": "united-stables",
+          "coin_mcap_usd": 383846057.2310023
+        }
+      ],
+      "source_url": "https://api.coingecko.com/api/v3/coins/world-liberty-financial?localization=false&tickers=true&market_data=true&community_data=false&developer_data=false&sparkline=false"
+    },
+    "fight-2": {
+      "id": "fight-2",
+      "symbol": "fight",
+      "name": "FIGHT",
+      "asset_platform_id": "solana",
+      "platforms": {
+        "solana": "8f62NyJGo7He5uWeveTA2JJQf4xzf8aqxkmzxRQ3mxfU",
+        "binance-smart-chain": "0xb2d97c4ed2d0ef452654f5cab3da3735b5e6f3ab"
+      },
+      "genesis_date": null,
+      "last_updated": "2026-12-02T07:31:52.000Z",
+      "links": {
+        "homepage": [
+          "https://www.fight.foundation/"
+        ],
+        "blockchain_site": [
+          "https://solscan.io/token/8f62NyJGo7He5uWeveTA2JJQf4xzf8aqxkmzxRQ3mxfU",
+          "https://intel.arkm.com/explorer/token/fight-2",
+          "https://bscscan.com/token/0xB2D97C4ed2d0Ef452654F5CAB3da3735B5e6F3ab",
+          "https://binplorer.com/address/0xB2D97C4ed2d0Ef452654F5CAB3da3735B5e6F3ab"
+        ],
+        "announcement_url": [],
+        "twitter_screen_name": "JoinFightID"
+      },
+      "usd": 0.02546374,
+      "market_cap": 52200670,
+      "binance_tickers": [],
+      "source_url": "https://api.coingecko.com/api/v3/coins/fight-2?localization=false&tickers=true&market_data=true&community_data=false&developer_data=false&sparkline=false"
+    },
+    "useless-3": {
+      "id": "useless-3",
+      "symbol": "useless",
+      "name": "Useless Coin",
+      "asset_platform_id": "solana",
+      "platforms": {
+        "solana": "Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk",
+        "binance-smart-chain": "0xba38b3c706f7a515ff7c8db04daa0a134ec46d2b"
+      },
+      "genesis_date": null,
+      "last_updated": "2026-12-02T07:24:51.000Z",
+      "links": {
+        "homepage": [
+          "https://letsbonk.fun/token/Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk"
+        ],
+        "blockchain_site": [
+          "https://solscan.io/token/Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk",
+          "https://intel.arkm.com/explorer/token/useless-3",
+          "https://bscscan.com/token/0xbA38B3C706f7A515Ff7C8Db04Daa0A134eC46D2b",
+          "https://binplorer.com/address/0xbA38B3C706f7A515Ff7C8Db04Daa0A134eC46D2b"
+        ],
+        "announcement_url": [],
+        "twitter_screen_name": ""
+      },
+      "usd": 0.092094,
+      "market_cap": 92088684,
+      "binance_tickers": [
+        {
+          "base": "USELESS",
+          "target": "USDT",
+          "market": {
+            "name": "Binance US",
+            "identifier": "binance_us",
+            "has_trading_incentive": false
+          },
+          "last": 0.0921,
+          "volume": 182.6,
+          "converted_last": {
+            "btc": 1.54e-06,
+            "eth": 5.537e-05,
+            "usd": 0.092014
+          },
+          "converted_volume": {
+            "btc": 0.00028101,
+            "eth": 0.01011023,
+            "usd": 16.8
+          },
+          "trust_score": null,
+          "bid_ask_spread_percentage": 1.074114,
+          "timestamp": "2026-12-02T07:16:34+00:00",
+          "last_traded_at": "2026-12-02T07:16:34+00:00",
+          "last_fetch_at": "2026-12-02T07:23:50+00:00",
+          "is_anomaly": false,
+          "is_stale": false,
+          "trade_url": "https://www.binance.us/trade/pro/USELESS_USDT",
+          "token_info_url": null,
+          "coin_id": "useless-3",
+          "target_coin_id": "tether",
+          "coin_mcap_usd": 92088684.22354206
+        }
+      ],
+      "source_url": "https://api.coingecko.com/api/v3/coins/useless-3?localization=false&tickers=true&market_data=true&community_data=false&developer_data=false&sparkline=false"
+    },
+    "hana-network": {
+      "id": "hana-network",
+      "symbol": "hana",
+      "name": "Hana Network",
+      "asset_platform_id": "binance-smart-chain",
+      "platforms": {
+        "binance-smart-chain": "0x6261963ebe9ff014aad10ecc3b0238d4d04e8353"
+      },
+      "genesis_date": null,
+      "last_updated": "2026-12-02T07:24:51.000Z",
+      "links": {
+        "homepage": [
+          "https://hanafuda.hana.network/"
+        ],
+        "blockchain_site": [
+          "https://bscscan.com/token/0x6261963ebe9ff014aad10ecc3b0238d4d04e8353",
+          "https://binplorer.com/address/0x6261963ebe9ff014aad10ecc3b0238d4d04e8353"
+        ],
+        "announcement_url": [],
+        "twitter_screen_name": "HanaNetwork"
+      },
+      "usd": 0.01576254,
+      "market_cap": 3783010,
+      "binance_tickers": [],
+      "source_url": "https://api.coingecko.com/api/v3/coins/hana-network?localization=false&tickers=true&market_data=true&community_data=false&developer_data=false&sparkline=false"
+    },
+    "berachain-bera": {
+      "id": "berachain-bera",
+      "symbol": "bera",
+      "name": "Berachain",
+      "asset_platform_id": null,
+      "platforms": {
+        "": ""
+      },
+      "genesis_date": null,
+      "last_updated": "2026-12-02T07:24:51.000Z",
+      "links": {
+        "homepage": [
+          "https://berachain.com/"
+        ],
+        "blockchain_site": [],
+        "announcement_url": [],
+        "twitter_screen_name": "berachain"
+      },
+      "usd": 0.081037,
+      "market_cap": 29749555,
+      "binance_tickers": [
+        {
+          "base": "BERA",
+          "target": "USDT",
+          "market": {
+            "name": "Binance",
+            "identifier": "binance",
+            "has_trading_incentive": false
+          },
+          "last": 0.081,
+          "volume": 70751751.862,
+          "converted_last": {
+            "btc": 1.35e-06,
+            "eth": 4.87e-05,
+            "usd": 0.080924
+          },
+          "converted_volume": {
+            "btc": 95.761,
+            "eth": 3445,
+            "usd": 5725536
+          },
+          "trust_score": null,
+          "bid_ask_spread_percentage": 0.246305,
+          "timestamp": "2026-12-02T07:23:53+00:00",
+          "last_traded_at": "2026-12-02T07:23:53+00:00",
+          "last_fetch_at": "2026-12-02T07:23:50+00:00",
+          "is_anomaly": false,
+          "is_stale": false,
+          "trade_url": "https://www.binance.com/en/trade/BERA_USDT",
+          "token_info_url": null,
+          "coin_id": "berachain-bera",
+          "target_coin_id": "tether",
+          "coin_mcap_usd": 29749555.39661743
+        },
+        {
+          "base": "BERA",
+          "target": "TRY",
+          "market": {
+            "name": "Binance",
+            "identifier": "binance",
+            "has_trading_incentive": false
+          },
+          "last": 4.123,
+          "volume": 53358892.735,
+          "converted_last": {
+            "btc": 1.36e-06,
+            "eth": 4.882e-05,
+            "usd": 0.081132
+          },
+          "converted_volume": {
+            "btc": 72.447,
+            "eth": 2605,
+            "usd": 4329137
+          },
+          "trust_score": null,
+          "bid_ask_spread_percentage": 0.169738,
+          "timestamp": "2026-12-02T07:23:53+00:00",
+          "last_traded_at": "2026-12-02T07:23:53+00:00",
+          "last_fetch_at": "2026-12-02T07:23:50+00:00",
+          "is_anomaly": false,
+          "is_stale": false,
+          "trade_url": "https://www.binance.com/en/trade/BERA_TRY",
+          "token_info_url": null,
+          "coin_id": "berachain-bera",
+          "coin_mcap_usd": 29749555.39661743
+        },
+        {
+          "base": "BERA",
+          "target": "USDC",
+          "market": {
+            "name": "Binance",
+            "identifier": "binance",
+            "has_trading_incentive": false
+          },
+          "last": 0.0807,
+          "volume": 1199037.681,
+          "converted_last": {
+            "btc": 1.35e-06,
+            "eth": 4.851e-05,
+            "usd": 0.080625
+          },
+          "converted_volume": {
+            "btc": 1.616861,
+            "eth": 58.171,
+            "usd": 96672
+          },
+          "trust_score": null,
+          "bid_ask_spread_percentage": 0.246305,
+          "timestamp": "2026-12-02T07:17:08+00:00",
+          "last_traded_at": "2026-12-02T07:17:08+00:00",
+          "last_fetch_at": "2026-12-02T07:23:50+00:00",
+          "is_anomaly": false,
+          "is_stale": false,
+          "trade_url": "https://www.binance.com/en/trade/BERA_USDC",
+          "token_info_url": null,
+          "coin_id": "berachain-bera",
+          "target_coin_id": "usd-coin",
+          "coin_mcap_usd": 29749555.39661743
+        }
+      ],
+      "source_url": "https://api.coingecko.com/api/v3/coins/berachain-bera?localization=false&tickers=true&market_data=true&community_data=false&developer_data=false&sparkline=false"
+    },
+    "river": {
+      "id": "river",
+      "symbol": "river",
+      "name": "River",
+      "asset_platform_id": "ethereum",
+      "platforms": {
+        "ethereum": "0xda7ad9dea9397cffddae2f8a052b82f1484252b3",
+        "base": "0xda7ad9dea9397cffddae2f8a052b82f1484252b3",
+        "binance-smart-chain": "0xda7ad9dea9397cffddae2f8a052b82f1484252b3"
+      },
+      "genesis_date": null,
+      "last_updated": "2026-12-02T07:31:52.000Z",
+      "links": {
+        "homepage": [
+          "https://river.inc/"
+        ],
+        "blockchain_site": [
+          "https://etherscan.io/token/0xdA7AD9dea9397cffdDAE2F8a052B82f1484252B3",
+          "https://intel.arkm.com/explorer/token/river ",
+          "https://ethplorer.io/address/0xdA7AD9dea9397cffdDAE2F8a052B82f1484252B3",
+          "https://bscscan.com/token/0xdA7AD9dea9397cffdDAE2F8a052B82f1484252B3",
+          "https://binplorer.com/address/0xdA7AD9dea9397cffdDAE2F8a052B82f1484252B3",
+          "https://basescan.org/token/0xdA7AD9dea9397cffdDAE2F8a052B82f1484252B3",
+          "https://intel.arkm.com/explorer/token/river"
+        ],
+        "announcement_url": [],
+        "twitter_screen_name": "RiverdotInc"
+      },
+      "usd": 0.712974,
+      "market_cap": 29431976,
+      "binance_tickers": [],
+      "source_url": "https://api.coingecko.com/api/v3/coins/river?localization=false&tickers=true&market_data=true&community_data=false&developer_data=false&sparkline=false"
+    }
+  }
+}

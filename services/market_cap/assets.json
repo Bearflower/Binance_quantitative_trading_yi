@@ -1942,5 +1942,240 @@
       "cg_body_sha256": "1a1c5ca0da88d4ebabae57c8e5cc41548619a9ca45835c2028738fdb795058ea",
       "cmc_body_sha256": "861ef1ca5a4286f51b8ea5e17f71edd73851d9938f7f306c357b45fc8fea5c52"
     }
+  },
+  "BERAUSDT": {
+    "symbol": "BERA",
+    "cg_id": "berachain-bera",
+    "cmc_id": null,
+    "name": "Berachain",
+    "verified_at": "2026-12-02",
+    "evidence": [
+      "https://www.binance.com/en/trade/BERA_USDT",
+      "https://www.coingecko.com/en/coins/berachain-bera",
+      "https://api.coingecko.com/api/v3/coins/berachain-bera?localization=false&tickers=true&market_data=true&community_data=false&developer_data=false&sparkline=false",
+      "tests/fixtures/market_cap/identity_daily_six_20261202.json"
+    ],
+    "cmc_enabled": false,
+    "verification": {
+      "method": "exchange_underlying_and_provider_project_identity",
+      "platforms": {
+        "": ""
+      },
+      "secondary_status": "not_verified"
+    },
+    "contracts": {},
+    "identity_notes": "Binance asset/project and provider identity verified; BERA is native Berachain.",
+    "fallback_disabled_reason": "CoinMarketCap identity, supply and fresh quote parity have not been verified."
+  },
+  "WLFIUSDT": {
+    "symbol": "WLFI",
+    "cg_id": "world-liberty-financial",
+    "cmc_id": null,
+    "name": "World Liberty Financial",
+    "verified_at": "2026-12-02",
+    "evidence": [
+      "https://api.binance.com/sapi/v1/capital/config/getall",
+      "https://www.coingecko.com/en/coins/world-liberty-financial",
+      "https://api.coingecko.com/api/v3/coins/world-liberty-financial?localization=false&tickers=true&market_data=true&community_data=false&developer_data=false&sparkline=false",
+      "tests/fixtures/market_cap/identity_daily_six_20261202.json"
+    ],
+    "cmc_enabled": false,
+    "verification": {
+      "method": "exchange_underlying_and_provider_project_identity",
+      "platforms": {
+        "ethereum": "0xda5e1988097297dcdc1f90d4dfe7909e847cbef6",
+        "solana": "WLFinEv6ypjkczcS83FZqFpgFZYwQXutRbxGe7oC16g",
+        "binance-smart-chain": "0x47474747477b199288bf72a1d702f7fe0fb1deea"
+      },
+      "secondary_status": "not_verified"
+    },
+    "contracts": {
+      "ethereum": "0xda5e1988097297dcdc1f90d4dfe7909e847cbef6",
+      "solana": "WLFinEv6ypjkczcS83FZqFpgFZYwQXutRbxGe7oC16g",
+      "binance-smart-chain": "0x47474747477b199288bf72a1d702f7fe0fb1deea"
+    },
+    "identity_notes": "Binance chain contract matches CoinGecko platforms; ticker alone is not identity.",
+    "fallback_disabled_reason": "CoinMarketCap identity, supply and fresh quote parity have not been verified."
+  },
+  "HANAUSDT": {
+    "symbol": "HANA",
+    "cg_id": "hana-network",
+    "cmc_id": null,
+    "name": "Hana Network",
+    "verified_at": "2026-12-02",
+    "evidence": [
+      "https://www.binance.com/en-TR/support/announcement/detail/640fdd971c204a1fa61f1f85a3e595b5",
+      "https://www.coingecko.com/en/coins/hana-network",
+      "https://api.coingecko.com/api/v3/coins/hana-network?localization=false&tickers=true&market_data=true&community_data=false&developer_data=false&sparkline=false",
+      "tests/fixtures/market_cap/identity_daily_six_20261202.json",
+      "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list"
+    ],
+    "cmc_enabled": false,
+    "verification": {
+      "method": "exchange_underlying_and_provider_project_identity",
+      "platforms": {
+        "binance-smart-chain": "0x6261963ebe9ff014aad10ecc3b0238d4d04e8353"
+      },
+      "secondary_status": "not_verified"
+    },
+    "contracts": {
+      "binance-smart-chain": "0x6261963ebe9ff014aad10ecc3b0238d4d04e8353"
+    },
+    "identity_notes": "Binance chain contract matches CoinGecko platforms; ticker alone is not identity.",
+    "fallback_disabled_reason": "CoinMarketCap identity, supply and fresh quote parity have not been verified."
+  },
+  "USELESSUSDT": {
+    "symbol": "USELESS",
+    "cg_id": "useless-3",
+    "cmc_id": null,
+    "name": "Useless Coin",
+    "verified_at": "2026-12-02",
+    "evidence": [
+      "https://www.binance.com/en/support/announcement/detail/76c269080e8247fea630b60c7449532e",
+      "https://www.coingecko.com/en/coins/useless-3",
+      "https://api.coingecko.com/api/v3/coins/useless-3?localization=false&tickers=true&market_data=true&community_data=false&developer_data=false&sparkline=false",
+      "tests/fixtures/market_cap/identity_daily_six_20261202.json",
+      "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list"
+    ],
+    "cmc_enabled": false,
+    "verification": {
+      "method": "exchange_underlying_and_provider_project_identity",
+      "platforms": {
+        "solana": "Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk",
+        "binance-smart-chain": "0xba38b3c706f7a515ff7c8db04daa0a134ec46d2b"
+      },
+      "secondary_status": "not_verified"
+    },
+    "contracts": {
+      "solana": "Dz9mQ9NzkBcCsuGPFJ3r1bS4wgqKMHBPiVuniW8Mbonk",
+      "binance-smart-chain": "0xba38b3c706f7a515ff7c8db04daa0a134ec46d2b"
+    },
+    "identity_notes": "Binance chain contract matches CoinGecko platforms; ticker alone is not identity.",
+    "fallback_disabled_reason": "CoinMarketCap identity, supply and fresh quote parity have not been verified."
+  },
+  "FIGHTUSDT": {
+    "symbol": "FIGHT",
+    "cg_id": "fight-2",
+    "cmc_id": null,
+    "name": "FIGHT",
+    "verified_at": "2026-12-02",
+    "evidence": [
+      "https://www.binance.com/en/square/post/35603260237026",
+      "https://www.coingecko.com/en/coins/fight-2",
+      "https://api.coingecko.com/api/v3/coins/fight-2?localization=false&tickers=true&market_data=true&community_data=false&developer_data=false&sparkline=false",
+      "tests/fixtures/market_cap/identity_daily_six_20261202.json",
+      "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list"
+    ],
+    "cmc_enabled": false,
+    "verification": {
+      "method": "exchange_underlying_and_provider_project_identity",
+      "platforms": {
+        "solana": "8f62NyJGo7He5uWeveTA2JJQf4xzf8aqxkmzxRQ3mxfU",
+        "binance-smart-chain": "0xb2d97c4ed2d0ef452654f5cab3da3735b5e6f3ab"
+      },
+      "secondary_status": "not_verified"
+    },
+    "contracts": {
+      "solana": "8f62NyJGo7He5uWeveTA2JJQf4xzf8aqxkmzxRQ3mxfU",
+      "binance-smart-chain": "0xb2d97c4ed2d0ef452654f5cab3da3735b5e6f3ab"
+    },
+    "identity_notes": "Binance chain contract matches CoinGecko platforms; ticker alone is not identity.",
+    "fallback_disabled_reason": "CoinMarketCap identity, supply and fresh quote parity have not been verified."
+  },
+  "RIVERUSDT": {
+    "symbol": "RIVER",
+    "cg_id": "river",
+    "cmc_id": null,
+    "name": "River",
+    "verified_at": "2026-12-02",
+    "evidence": [
+      "https://www.binance.com/en/support/announcement/detail/b7c479f8dfa64156a34e8bcefc241732",
+      "https://www.coingecko.com/en/coins/river",
+      "https://api.coingecko.com/api/v3/coins/river?localization=false&tickers=true&market_data=true&community_data=false&developer_data=false&sparkline=false",
+      "tests/fixtures/market_cap/identity_daily_six_20261202.json",
+      "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list"
+    ],
+    "cmc_enabled": false,
+    "verification": {
+      "method": "exchange_underlying_and_provider_project_identity",
+      "platforms": {
+        "ethereum": "0xda7ad9dea9397cffddae2f8a052b82f1484252b3",
+        "base": "0xda7ad9dea9397cffddae2f8a052b82f1484252b3",
+        "binance-smart-chain": "0xda7ad9dea9397cffddae2f8a052b82f1484252b3"
+      },
+      "secondary_status": "not_verified"
+    },
+    "contracts": {
+      "ethereum": "0xda7ad9dea9397cffddae2f8a052b82f1484252b3",
+      "base": "0xda7ad9dea9397cffddae2f8a052b82f1484252b3",
+      "binance-smart-chain": "0xda7ad9dea9397cffddae2f8a052b82f1484252b3"
+    },
+    "identity_notes": "Binance chain contract matches CoinGecko platforms; ticker alone is not identity.",
+    "fallback_disabled_reason": "CoinMarketCap identity, supply and fresh quote parity have not been verified."
+  },
+  "QNTUSDT": {
+    "symbol": "QNT",
+    "cg_id": "quant-network",
+    "cmc_id": null,
+    "name": "Quant",
+    "verified_at": "2026-11-24",
+    "evidence": [
+      "https://www.binance.com/en/support/announcement/detail/f9df5bba5e1c4f1e9289240d0f9344e2",
+      "https://www.coingecko.com/en/coins/quant"
+    ],
+    "cmc_enabled": false,
+    "fallback_disabled_reason": "A paired CoinMarketCap quote has not been qualified."
+  },
+  "XPLUSDT": {
+    "symbol": "XPL",
+    "cg_id": "plasma",
+    "cmc_id": null,
+    "name": "Plasma",
+    "verified_at": "2026-11-24",
+    "evidence": [
+      "https://www.binance.com/en/support/announcement/detail/14f17e59b77049d9be23e8dea3f184a8",
+      "https://www.coingecko.com/en/coins/plasma"
+    ],
+    "cmc_enabled": false,
+    "fallback_disabled_reason": "A paired CoinMarketCap quote has not been qualified."
+  },
+  "SAHARAUSDT": {
+    "symbol": "SAHARA",
+    "cg_id": "sahara-ai",
+    "cmc_id": null,
+    "name": "Sahara AI",
+    "verified_at": "2026-11-25",
+    "evidence": [
+      "https://www.binance.com/en/support/announcement/detail/3417fdb6e4cc498bbcb21f612ae9bd9b",
+      "https://www.coingecko.com/en/coins/sahara-ai"
+    ],
+    "cmc_enabled": false,
+    "fallback_disabled_reason": "A paired CoinMarketCap quote has not been qualified."
+  },
+  "MONUSDT": {
+    "symbol": "MON",
+    "cg_id": "monad",
+    "cmc_id": null,
+    "name": "Monad",
+    "verified_at": "2026-11-25",
+    "evidence": [
+      "https://www.binance.com/en/support/announcement/detail/746d4c61e34e467b9d6b1fae02300360",
+      "https://www.coingecko.com/en/coins/monad"
+    ],
+    "cmc_enabled": false,
+    "fallback_disabled_reason": "A paired CoinMarketCap quote has not been qualified."
+  },
+  "ONUSDT": {
+    "symbol": "ON",
+    "cg_id": "orochi-network",
+    "cmc_id": null,
+    "name": "Orochi Network",
+    "verified_at": "2026-11-25",
+    "evidence": [
+      "https://www.binance.com/en/support/announcement/detail/cb2091cbc3da4259972827293f8ed33d",
+      "https://www.coingecko.com/en/coins/orochi-network"
+    ],
+    "cmc_enabled": false,
+    "fallback_disabled_reason": "A paired CoinMarketCap quote has not been qualified."
   }
 }

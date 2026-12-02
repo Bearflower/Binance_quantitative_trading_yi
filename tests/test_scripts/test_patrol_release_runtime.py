@@ -4,14 +4,17 @@ import importlib.util
 from pathlib import Path
 import pytest
 
-path=Path(__file__).resolve().parents[2]/'deployment/patrol-errors/activate.py'
-spec=importlib.util.spec_from_file_location('patrol_activate',path)
-module=importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+@pytest.fixture(params=['patrol-errors', 'market-cap-identities'])
+def module(request):
+    path=Path(__file__).resolve().parents[2]/'deployment'/request.param/'activate.py'
+    spec=importlib.util.spec_from_file_location('release_activate',path)
+    result=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
 
 
 @pytest.mark.parametrize('value',[False,None])
-def test_default_oom_killer_representation_is_equivalent(value):
+def test_default_oom_killer_representation_is_equivalent(value,module):
     body={'Image':'sha256:test','HostConfig':{'OomKillDisable':False},
           'NetworkingConfig':{'EndpointsConfig':{}}}
     current={'Config':{'Image':'sha256:test'},'HostConfig':{'OomKillDisable':value},
@@ -22,7 +25,7 @@ def test_default_oom_killer_representation_is_equivalent(value):
 
 
 @pytest.mark.parametrize('change',['oom_disabled','memory','config'])
-def test_runtime_security_and_config_drift_still_blocks(change):
+def test_runtime_security_and_config_drift_still_blocks(change,module):
     body={'Image':'sha256:test','HostConfig':{'OomKillDisable':False},
           'NetworkingConfig':{'EndpointsConfig':{}}}
     current={'Config':{'Image':'sha256:test'},'HostConfig':{'OomKillDisable':False},
