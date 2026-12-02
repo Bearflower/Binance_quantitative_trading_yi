@@ -11,7 +11,8 @@ def read_progress(now):
     sql = """BEGIN READ ONLY;
     SELECT json_build_object('payload',payload,'available_at',available_at)
     FROM hrs.hrs_decision_evidence
-    WHERE evidence_id='hrs-temporary-gap-user-20261202';
+    WHERE kind='temporary_gap_risk_authorization' AND payload->>'account_id'='default'
+    ORDER BY available_at DESC,evidence_id DESC LIMIT 1;
     COMMIT;"""
     raw = subprocess.run(['docker','exec','-i','trading_system-postgres','psql','-X','-qAt',
                           '-v','ON_ERROR_STOP=1','-U','trading_migration_admin','-d','trading_platform'],

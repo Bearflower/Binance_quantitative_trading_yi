@@ -383,7 +383,7 @@ def gap_receipt_active(receipt,cutoff,as_of):
     return any(cutoff<=datetime.fromisoformat(bound['as_of'])<=as_of for bound in receipt.get('conservative_bounds',()))
 
 
-def revalue_gap_bounds(receipt,ledger,samples,fills,orders,opening):
+def revalue_gap_bounds(receipt,ledger,samples,fills,orders,opening,*,match_trade_cash=True):
     """Revalue original marks against current certified economics; never reuse old NAV."""
     by_time={point.as_of:point for point in samples}
     for gap in receipt['mark_gaps']:
@@ -408,5 +408,5 @@ def revalue_gap_bounds(receipt,ledger,samples,fills,orders,opening):
         from .accepted_live_gap import live_gap_envelopes
         return [bound for gap in receipt['mark_gaps'] for bound in live_gap_envelopes(
             receipt['account_id'],ledger,gap,fills,orders,opening,
-            by_time[datetime.fromisoformat(gap['left'])].units)]
+            by_time[datetime.fromisoformat(gap['left'])].units,match_trade_cash=match_trade_cash)]
     return gap_nav_envelopes(dict(account=receipt['account_id'],gaps=receipt['mark_gaps'],profile=receipt.get('kind')),ledger,samples,fills,orders,opening)

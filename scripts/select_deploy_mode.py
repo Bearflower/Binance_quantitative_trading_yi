@@ -76,6 +76,8 @@ def select_deploy_mode(
             temporary_marker, ".github/workflows/deploy.yml",
             ".github/workflows/hrs-gap-waiver-release.yml", "scripts/select_deploy_mode.py",
             "strategies/hrs/temporary_gap_waiver.py", "strategies/hrs/equity_service.py",
+            "strategies/hrs/accepted_live_gap.py", "strategies/hrs/equity_history_gap.py",
+            "ai_tuner/hrs_evidence_export.py",
             "ai_tuner/ops/hrs_gap_permit.py", "scripts/database_permissions.py",
         }
         if ([pair for pair in changes if pair[1].startswith(".github/deploy-modes/")] not in ([("A", temporary_marker)], [("M", temporary_marker)])
