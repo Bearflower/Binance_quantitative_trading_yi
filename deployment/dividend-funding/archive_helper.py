@@ -39,7 +39,7 @@ def main():
             h=stack.enter_context(path.open('a'));fcntl.flock(h,fcntl.LOCK_EX|fcntl.LOCK_NB)
         manifest=ROOT/'database/postgres/permissions.json'
         require(hashlib.sha256(manifest.read_bytes()).hexdigest()==plan['permission_manifest_sha256'],'permission contract drift')
-        audit=json.loads(run('python3',str(BUNDLE/'scripts/database_permissions.py'),'audit','--manifest',str(manifest)))
+        audit=json.loads(run('python3',str(BUNDLE/'scripts/database_permissions.py'),'audit','--env','prod','--manifest',str(manifest)))
         write_private(state/'permission-before.json',audit);require(audit.get('ok') is True and not audit.get('issues'),'permissions failed')
         old=inspect(spec['container']);require(old['Id']==spec['base_container_id'] and old['Image']==spec['base_image_id'] and old['State']['Running'],'collector predecessor drift')
         run('docker','pull',args.image,timeout=300);metadata=json.loads(run('docker','image','inspect',args.image))[0]
@@ -67,7 +67,7 @@ def main():
         # collector; register it with the existing inventory implementation.
         sys.path.insert(0,str(BUNDLE/'deployment/dividend-funding'))
         from activate import register_retired
-        register_retired(state,[(live,spec['container'])])
+        register_retired(state,[(live,spec['container'])],task_result=dict(success=True,error_count=0,logs_sha256=hashlib.sha256(output.encode()).hexdigest()))
         print(json.dumps(result))
 
 if __name__=='__main__':main()

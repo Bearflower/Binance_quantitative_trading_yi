@@ -27,12 +27,12 @@ def policy(row):
 
 def grid_probe(state,name):
     code='import asyncio,json,os; from scripts.grid_release_guard import inspect_grid; print(json.dumps(asyncio.run(inspect_grid(os.environ))))'
-    value=json.loads(run('docker','exec','trading_system-grid-executor','python','-B','-c',code,timeout=180))
+    value=json.loads(run('docker','exec','trading_system-grid-executor','python','-B','-c',code,timeout=180).splitlines()[-1])
     require(value.get('read_only') and value.get('live_journal_untouched') and value.get('snapshot_stable') and value.get('heartbeat_fresh'),'grid read-only proof incomplete')
     write_private(state/name,value)
 
 
-def register_retired(state,rows):
+def register_retired(state,rows,task_result=None):
     sys.path.insert(0,'/root/inspection')
     from inspection_container_inventory import lifecycle_entry,partition
     registry=ROOT/'.ops/container_retirements.json'
@@ -40,7 +40,7 @@ def register_retired(state,rows):
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         value=json.loads(registry.read_text());write_private(state/'retirement-before.json',value)
         for old,successor in rows:
-            value['entries'].append(lifecycle_entry(old,successor=successor,lifecycle='retired',reason='分红费用完整财务修复，已核验后继或回退',evidence=str(state/'verified.json')))
+            value['entries'].append(lifecycle_entry(old,successor=successor,lifecycle=('completed_task' if task_result is not None else 'standby' if old['State']['Status']=='created' else 'retired'),result=task_result,reason='分红费用完整财务修复，已核验后继或回退',evidence=str(state/('result.json' if task_result is not None else 'verified.json'))))
         ids=run('docker','ps','-aq').split()
         _,_,issues=partition(json.loads(run('docker','inspect',*ids)),value)
         require(not issues,'retired inventory verification failed')
@@ -71,7 +71,7 @@ def main():
         manifest=ROOT/'database/postgres/permissions.json'
         require(hashlib.sha256(manifest.read_bytes()).hexdigest()==plan['permission_manifest_sha256'],'permission contract drift')
         def audit(stage):
-            result=json.loads(run('python3',str(BUNDLE/'scripts/database_permissions.py'),'audit','--manifest',str(manifest)))
+            result=json.loads(run('python3',str(BUNDLE/'scripts/database_permissions.py'),'audit','--env','prod','--manifest',str(manifest)))
             require(result.get('ok') is True and not result.get('issues'),'permission audit failed')
             write_private(state/(stage+'.json'),result)
         audit('permission-before')
@@ -115,7 +115,7 @@ def main():
                     live=inspect(new)
                     require(live['State']['Running'] and not live['State']['OOMKilled'] and live['RestartCount']==0,'candidate stopped/restarted/OOM')
                     health=live['State'].get('Health',{}).get('Status')
-                    if health=='healthy' or health is None and time.monotonic()>deadline-220:healthy=True;break
+                    if health=='healthy':healthy=True;break
                     time.sleep(3)
                 require(healthy,'candidate health timeout')
                 validate_runtime(live,row['body']);require(hashes(name,row['expected'])==row['expected'],'runtime code mismatch')
@@ -142,8 +142,8 @@ def main():
             write_private(state/'rollback.json',{'failures':failures})
             # Unstarted staged candidates already have restart=no; retain all
             # instances and evidence, with no broad cleanup.
-            if not failures and activated:
-                register_retired(state,[(inspect(r['new_id']),r['name']) for r in activated])
+            if not failures and rows:
+                register_retired(state,[(inspect(r['new_id']),r['name']) for r in rows])
             raise
         register_retired(state,[(inspect(r['old']['Id']),r['name']) for r in rows])
         write_private(state/'verified.json',dict(source=source,deploy_id=deploy_id,run_id=args.run_id,

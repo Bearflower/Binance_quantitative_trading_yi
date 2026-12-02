@@ -72,3 +72,13 @@ def test_archive_helper_keeps_existing_credentials_and_originals_readonly():
     assert body['HostConfig']['RestartPolicy']['Name']=='no' and body['HostConfig']['PortBindings']=={}
     assert body['HostConfig']['Binds'][-1]=='/private/originals:/run/pm-archive-proof:ro'
     assert '--apply' not in body['Cmd'] and body['NetworkingConfig']['EndpointsConfig']['trading']['Aliases']==[]
+
+
+def test_grid_probe_reads_final_proof_after_normal_client_startup_log(tmp_path,monkeypatch):
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('dividend_activate',ROOT/'deployment/dividend-funding/activate.py')
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    proof=dict(read_only=True,live_journal_untouched=True,snapshot_stable=True,heartbeat_fresh=True)
+    monkeypatch.setattr(module,'run',lambda *a,**kw:'normal client initialization\n'+json.dumps(proof))
+    module.grid_probe(tmp_path,'proof.json')
+    assert json.loads((tmp_path/'proof.json').read_text())==proof
