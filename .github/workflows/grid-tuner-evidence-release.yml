@@ -16,10 +16,10 @@ jobs:
         include:
           - role: tuner
             image: trading-ai-tuner
-            base: ghcr.io/bearflower/trading-ai-tuner@sha256:6f64dd3d06ba75f9fa017a30b26d4cf86c7ebeb73a554ae085e06f29363816de
+            base: ghcr.io/bearflower/trading-ai-tuner@sha256:86696a4d895dd3fd5183596bc29173087ec358da3ac51d9eeae1e7225520ef84
           - role: hrs
             image: trading-hrs
-            base: ghcr.io/bearflower/trading-hrs@sha256:7bf99389e8b0a7364413665e3854df882b515db8e6feb23c3596ee447279f1c4
+            base: ghcr.io/bearflower/trading-hrs@sha256:a8fefeb66b202b671091c06834192a0ed5e599ddf3a7c82f21bbe9bf7d3b6998
     steps:
       - uses: actions/checkout@v4
       - name: Prepare reviewed source overlay
