@@ -188,3 +188,13 @@ def test_temporary_hrs_release_rejects_unrelated_strategy_changes():
     assert select_deploy_mode('push', 'abc', [marker, ('A','strategies/hrs/temporary_gap_waiver.py')]) == 'hrs-gap-waiver'
     with pytest.raises(DeployModeError):
         select_deploy_mode('push', 'abc', [marker, ('M','strategies/grid/executor.py')])
+
+
+def test_temporary_hrs_packaging_retry_has_source_module():
+    from scripts.select_deploy_mode import select_deploy_mode
+    marker = ('M', '.github/deploy-modes/hrs-temporary-gap-20261202')
+    assert select_deploy_mode('push','abc',[marker]) == 'hrs-gap-waiver'
+    from pathlib import Path
+    workflow=Path('.github/workflows/hrs-gap-waiver-release.yml').read_text()
+    tar_line=next(line for line in workflow.splitlines() if 'tar -czf /tmp/permit-release.tar.gz' in line)
+    assert 'strategies/hrs/temporary_gap_waiver.py' in tar_line
