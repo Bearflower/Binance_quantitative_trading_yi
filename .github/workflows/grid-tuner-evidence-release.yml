@@ -55,8 +55,13 @@ jobs:
           expected=$(sha256sum ai_tuner/adapters/grid_adapter.py | cut -d' ' -f1)
           actual=$(docker run --rm --network none --entrypoint sha256sum "$IMAGE" /app/ai_tuner/adapters/grid_adapter.py | cut -d' ' -f1)
           test "$actual" = "$expected"
-          docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /app/logs:rw,mode=1777 \
-            --entrypoint python "$IMAGE" -B -c 'from ai_tuner.adapters.grid_adapter import GridAdapter, GridEvidenceError'
+          if [ '${{ matrix.role }}' = tuner ]; then
+            docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /app/logs:rw,mode=1777 \
+              --entrypoint python "$IMAGE" -B -c 'from ai_tuner.adapters.grid_adapter import GridAdapter, GridEvidenceError'
+          else
+            docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /app/logs:rw,mode=1777 \
+              --entrypoint python "$IMAGE" -B -c 'import ast; ast.parse(open("/app/ai_tuner/adapters/grid_adapter.py").read()); import strategies.hrs.equity_service'
+          fi
           printf '%s\n' "$IMAGE" > image-${{ matrix.role }}.txt
       - uses: actions/upload-artifact@v4
         with:
