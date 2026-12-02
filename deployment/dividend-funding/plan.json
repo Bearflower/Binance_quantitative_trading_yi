@@ -2,7 +2,7 @@
   "schema": 1,
   "base_revision": "3b106f3a02a405f15129c1b18e86c75febf46b22",
   "ledger_version": "exchange-income-v2",
-  "permission_manifest_sha256": "377f59cd8e0fc52facedc68f275ca191eaf703bc42594dda70ca4f21ad7e2373",
+  "permission_manifest_sha256": "0b4c666937ff4080e4c16dfd0274e4d1f7418bf6b749c33b725193cfab245ecb",
   "archive_manifest_sha256": "1552555839d165d557dd5197f08e6fa43dd4ba8f6b05268edbc1d13e5563216a",
   "images": [
     {

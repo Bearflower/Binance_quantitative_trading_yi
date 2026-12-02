@@ -1173,7 +1173,8 @@
       "required": true,
       "migration_sources": [
         "database/postgres/init-scripts/19-derived-income-attribution.sql",
-        "database/postgres/migrations/2026-11-09-derived-income-attribution.sql"
+        "database/postgres/migrations/2026-11-09-derived-income-attribution.sql",
+        "database/postgres/migrations/2026-12-02-dividend-funding-attribution.sql"
       ]
     },
     {
@@ -1598,7 +1599,12 @@
         "trading_user": "legacy_table",
         "hrs_acceptance_reader": "read"
       },
-      "required": true
+      "required": true,
+      "migration_sources": [
+        "database/postgres/init-scripts/16-reviewed-income-attribution.sql",
+        "database/postgres/migrations/2026-10-30-account-and-income-attribution.sql",
+        "database/postgres/migrations/2026-12-02-dividend-funding-attribution.sql"
+      ]
     },
     {
       "schema": "trading",

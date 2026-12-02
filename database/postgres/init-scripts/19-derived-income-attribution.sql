@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS trading.derived_income_attribution (
     algorithm_version INTEGER NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (account_id, income_type, tran_id),
-    CHECK (income_type IN ('REALIZED_PNL', 'COMMISSION', 'FUNDING_FEE')),
+    CHECK (income_type IN ('REALIZED_PNL', 'COMMISSION', 'FUNDING_FEE', 'SPECIAL_FUNDING_FEE')),
     CHECK (asset = 'USDT'),
     CHECK (method IN ('exact_order', 'verified_position_interval')),
     CHECK (algorithm_version > 0)
