@@ -210,3 +210,8 @@
 - [x] 最新后继版本运行集已完成 9,696 项统一完整回归、23/23 发布及真实联调；见[后继整合验收](../reports/successor-unified-production-acceptance-2026-11-28.md)。
 - [ ] 历史数据与长期证明保持原缺口；12 月 1 日自然分配结果届时验收，不提前关闭。
 - 决策：[生产验收与阶段归档边界](./decisions/Binance_quantitative_trading-20261128-release-acceptance-archive-boundary.md)；[当日变更](./changelog/2026-11-28.md)。
+
+## 2026-12-02 巡检剩余错误修复增量
+
+- 新增已解决、待审查问题。[段级临时授权拦住普通拒绝投影落库](issues/Binance_quantitative_trading-20261202-gap-waiver-blocks-denial-publication.md)
+- [本次验收](../reports/patrol-errors-2026-12-02.md)确认稳定巡检 0 异常。晨间 CPU 降峰效果仍待次日采样。
