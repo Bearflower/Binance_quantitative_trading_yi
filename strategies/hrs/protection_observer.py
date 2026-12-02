@@ -3,6 +3,8 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
+import re
 
 import structlog
 
@@ -19,9 +21,70 @@ def parent_endpoint(ack, account):
     epoch = order_epoch(stamp(ack['event_time']), account_cutover_ms(account))
     return CLASSIC_ENDPOINT if epoch == 'classic' else ENDPOINT
 MAX_SOURCE_BYTES = 4 * 1024 * 1024
+MAX_CONFIGURED_SOURCE_BYTES = 8 * 1024 * 1024
+MAX_SOURCE_STRUCTURE_TOKENS = 250_000
+MAX_SOURCE_DEPTH = 64
 INTERVAL_SECONDS = 300
 GET_TIMEOUT_SECONDS = 20
 TERMINAL = frozenset({'FINISHED', 'CANCELED', 'CANCELLED', 'EXPIRED', 'REJECTED'})
+
+
+def source_limit():
+    raw = os.getenv('HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES')
+    if raw is None:
+        return MAX_SOURCE_BYTES
+    if not re.fullmatch(r'[1-9][0-9]*', raw):
+        raise ValueError('protection_observation_source_budget_configuration')
+    limit = int(raw)
+    if not MAX_SOURCE_BYTES <= limit <= MAX_CONFIGURED_SOURCE_BYTES:
+        raise ValueError('protection_observation_source_budget_configuration')
+    return limit
+
+
+def _check_structure(raw):
+    """Bound JSON decoding before allocating many tiny nested objects."""
+    count = depth = position = 0
+    token = re.compile(r'["{}\[\],:]')
+    while match := token.search(raw, position):
+        position = match.end()
+        value = match.group()
+        if value == '"':
+            while True:
+                end = raw.find('"', position)
+                if end < 0:
+                    return  # The JSON decoder still rejects malformed strings.
+                slash = end - 1
+                while slash >= position and raw[slash] == '\\':
+                    slash -= 1
+                position = end + 1
+                if (end - 1 - slash) % 2 == 0:
+                    break
+        else:
+            count += 1
+            if value in '{[':
+                depth += 1
+            elif value in '}]':
+                depth -= 1
+            if count > MAX_SOURCE_STRUCTURE_TOKENS or depth > MAX_SOURCE_DEPTH:
+                raise ValueError('protection_observation_source_structure_budget')
+
+
+def _check_decoded_structure(payload):
+    stack, count = [(payload, 0)], 0
+    while stack:
+        value, depth = stack.pop()
+        count += 1
+        if count > MAX_SOURCE_STRUCTURE_TOKENS or depth > MAX_SOURCE_DEPTH:
+            raise ValueError('protection_observation_source_structure_budget')
+        if isinstance(value, dict):
+            count += len(value)
+            if count + len(value) > MAX_SOURCE_STRUCTURE_TOKENS:
+                raise ValueError('protection_observation_source_structure_budget')
+            stack.extend((child, depth + 1) for child in value.values())
+        elif isinstance(value, (list, tuple)):
+            if count + len(value) > MAX_SOURCE_STRUCTURE_TOKENS:
+                raise ValueError('protection_observation_source_structure_budget')
+            stack.extend((child, depth + 1) for child in value)
 
 
 def utc_now():
@@ -45,11 +108,18 @@ def verified_row(source, cutoff):
     row = dict(source)
     raw = row['payload']
     size = row.get('source_payload_bytes')
-    if (type(size) is int and not 0 <= size <= MAX_SOURCE_BYTES
-            or isinstance(raw, str) and len(raw) > MAX_SOURCE_BYTES):
+    limit = source_limit()
+    if (size is not None and (type(size) is not int or not 0 <= size <= limit)
+            or isinstance(raw, str) and len(raw.encode('utf-8')) > limit):
         raise ValueError('protection_observation_source_budget')
+    if isinstance(raw, str):
+        _check_structure(raw)
     payload = json.loads(raw) if isinstance(raw, str) else raw
-    if not isinstance(payload, dict) or canonical_payload(payload)[1] != row['payload_sha256']:
+    _check_decoded_structure(payload)
+    encoded, digest = canonical_payload(payload)
+    if len(encoded.encode('utf-8')) > limit:
+        raise ValueError('protection_observation_source_budget')
+    if not isinstance(payload, dict) or digest != row['payload_sha256']:
         raise ValueError('protection_observation_source_hash_unproven')
     event, available = stamp(row['event_time']), stamp(row['available_at'])
     if not event <= available <= stamp(cutoff):
@@ -124,9 +194,18 @@ def validate_observation(row, ack, start, account, cutoff, *, child_required=Tru
     return child, status
 
 
-_SELECT = f'''SELECT evidence_id,run_id,kind,symbol,event_time,available_at,recorded_at,payload_sha256,
-    CASE WHEN octet_length(payload::text)<={MAX_SOURCE_BYTES} THEN payload ELSE NULL END AS payload,
+_SELECT_TEMPLATE = '''SELECT evidence_id,run_id,kind,symbol,event_time,available_at,recorded_at,payload_sha256,
+    CASE WHEN octet_length(payload::text)<={limit} THEN payload ELSE NULL END AS payload,
     octet_length(payload::text) AS source_payload_bytes FROM hrs.hrs_decision_evidence '''
+
+
+def source_select():
+    return _SELECT_TEMPLATE.format(limit=source_limit())
+
+
+# Compatibility for read-only maintenance tools; runtime polls validate config
+# lazily so an invalid optional-observer budget cannot break module import.
+_SELECT = _SELECT_TEMPLATE.format(limit=MAX_SOURCE_BYTES)
 
 
 class ProtectionObserver:
@@ -137,7 +216,7 @@ class ProtectionObserver:
         self._after = None
 
     async def _rows(self, connection, where, *args, cutoff, advance=False, strict=False):
-        async for raw in connection.cursor(_SELECT + where, *args, prefetch=1):
+        async for raw in connection.cursor(source_select() + where, *args, prefetch=1):
             if advance:
                 self._after = (stamp(raw['event_time']), raw['evidence_id'])
             try:

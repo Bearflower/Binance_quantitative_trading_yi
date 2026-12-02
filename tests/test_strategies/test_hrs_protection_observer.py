@@ -278,7 +278,8 @@ async def test_worker_defect_is_optional_and_gate_disabled_path_keeps_existing_r
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv('HRS_TEST_POSTGRES_DSN'), reason='isolated PostgreSQL required')
-async def test_real_postgres_observer_only_appends_observation_and_leaves_sources_unchanged(initialized_report_schema):
+@pytest.mark.parametrize('parent_padding',[0,4*1024*1024+200000])
+async def test_real_postgres_observer_only_appends_observation_and_leaves_sources_unchanged(initialized_report_schema,monkeypatch,parent_padding):
     import asyncpg
     from strategies.hrs.protection_observer import ProtectionObserver
     pool = await asyncpg.create_pool(os.environ['HRS_TEST_POSTGRES_DSN'], min_size=1, max_size=2)
@@ -296,6 +297,9 @@ async def test_real_postgres_observer_only_appends_observation_and_leaves_source
     captures, ack = original_sources()
     start = next(r for r in captures if r['kind'] == 'scan_start')
     start['payload']['financial_context']['entry_policy']['account_id'] = account
+    if parent_padding:
+        monkeypatch.setenv('HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES',str(8*1024*1024))
+        start['payload']['legacy_equity_archive']='x'*parent_padding
     for row, offset in ((start, 5), (ack, 4)):
         row.update(run_id=run, event_time=now-timedelta(seconds=offset), available_at=now-timedelta(seconds=offset))
         reseal(row)
@@ -498,3 +502,105 @@ async def test_bad_scan_source_cannot_discard_a_valid_candidate_or_starve_later_
     assert worker.recorder.record.await_count >= 1
     assert all(call.args[2]['ack_evidence_id'] == good['evidence_id']
                for call in worker.recorder.record.await_args_list)
+
+
+def test_configured_parent_budget_accepts_a_verified_legacy_snapshot_without_losing_original_hash(monkeypatch):
+    from strategies.hrs import protection_observer as module
+    monkeypatch.setenv('HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES',str(8*1024*1024))
+    captures,ack=original_sources()
+    start=next(row for row in captures if row['kind']=='scan_start')
+    start['payload']['legacy_equity_archive']='x'*(4*1024*1024+200000)
+    reseal(start)
+    start['source_payload_bytes']=len(json.dumps(start['payload']).encode())
+    checked=module.verified_row(start,NOW)
+    assert module.source_hash(checked)==start['payload_sha256']
+    _, verified_start, parent=module.ack_identity(ack,checked,ACCOUNT,NOW)
+    assert parent==81 and module.source_hash(verified_start)==start['payload_sha256']
+    assert str(8*1024*1024) in module.source_select()
+
+
+@pytest.mark.parametrize('limit',['-1','0','True','4194303','8388609','1.5','unbounded'])
+def test_invalid_configured_parent_budget_is_rejected(monkeypatch,limit):
+    from strategies.hrs import protection_observer as module
+    monkeypatch.setenv('HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES',limit)
+    _,ack=original_sources()
+    with pytest.raises(ValueError,match='source_budget'):
+        module.verified_row(ack,NOW)
+
+
+def test_default_parent_budget_remains_four_mib(monkeypatch):
+    from strategies.hrs import protection_observer as module
+    monkeypatch.delenv('HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES',raising=False)
+    captures,_=original_sources()
+    row=next(x for x in captures if x['kind']=='scan_start')
+    row['payload']['large']='x'*(4*1024*1024)
+    reseal(row)
+    with pytest.raises(ValueError,match='source_budget'):
+        module.verified_row(row,NOW)
+
+
+def test_configured_parent_budget_still_verifies_the_entire_original_body(monkeypatch):
+    from strategies.hrs import protection_observer as module
+    monkeypatch.setenv('HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES',str(8*1024*1024))
+    captures,_=original_sources()
+    row=next(x for x in captures if x['kind']=='scan_start')
+    row['payload']['archive']='x'*(4*1024*1024+200000)
+    reseal(row)
+    row['payload']['archive']+='tampered'
+    with pytest.raises(ValueError,match='source_hash'):
+        module.verified_row(row,NOW)
+
+
+def test_dense_parent_is_rejected_before_json_decode(monkeypatch):
+    from strategies.hrs import protection_observer as module
+    monkeypatch.setenv('HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES',str(8*1024*1024))
+    _,row=original_sources()
+    row['payload']='{"dense":['+'{},'*130000+'{}]}'
+    monkeypatch.setattr(module.json,'loads',Mock(side_effect=AssertionError('must reject before decode')))
+    with pytest.raises(ValueError,match='source_(structure|budget)'):
+        module.verified_row(row,NOW)
+
+
+def test_deep_parent_is_rejected_with_a_bounded_validation_error(monkeypatch):
+    from strategies.hrs import protection_observer as module
+    monkeypatch.setenv('HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES',str(8*1024*1024))
+    _,row=original_sources()
+    nested={}
+    for _ in range(120):nested={'nested':nested}
+    row['payload']=nested
+    with pytest.raises(ValueError,match='source_(structure|budget)'):
+        module.verified_row(row,NOW)
+
+
+def test_deep_json_text_is_rejected_before_decoding(monkeypatch):
+    from strategies.hrs import protection_observer as module
+    monkeypatch.setenv('HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES',str(8*1024*1024))
+    _,row=original_sources()
+    row['payload']='{"nested":'*120+'{}'+'}'*120
+    monkeypatch.setattr(module.json,'loads',Mock(side_effect=AssertionError('must reject before decode')))
+    with pytest.raises(ValueError,match='source_structure_budget'):
+        module.verified_row(row,NOW)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not os.getenv('HRS_TEST_POSTGRES_DSN'),reason='isolated PostgreSQL required')
+async def test_postgres_rejects_an_over_eight_mib_source_before_transmitting_json(initialized_report_schema,monkeypatch):
+    import asyncpg,uuid
+    from strategies.hrs import protection_observer as module
+    monkeypatch.setenv('HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES',str(8*1024*1024))
+    identity='oversize-observer-'+uuid.uuid4().hex
+    payload={'padding':'x'*(8*1024*1024)}
+    encoded,digest=canonical_payload(payload)
+    connection=await asyncpg.connect(os.environ['HRS_TEST_POSTGRES_DSN'])
+    try:
+        await connection.execute('''INSERT INTO hrs.hrs_decision_evidence
+            (evidence_id,run_id,kind,event_time,available_at,payload_sha256,payload)
+            VALUES($1,$1,'scan_start',$2,$2,$3,$4::jsonb)''',identity,NOW,digest,encoded)
+        row=await connection.fetchrow(module.source_select()+'WHERE evidence_id=$1',identity)
+        assert row['payload'] is None and row['source_payload_bytes']>8*1024*1024
+        monkeypatch.setattr(module.json,'loads',Mock(side_effect=AssertionError('no oversized JSON decode')))
+        with pytest.raises(ValueError,match='source_budget'):
+            module.verified_row(row,NOW)
+    finally:
+        await connection.execute('DELETE FROM hrs.hrs_decision_evidence WHERE evidence_id=$1',identity)
+        await connection.close()

@@ -583,6 +583,49 @@ def _floor_budget_provenance(lifecycle, payload, decision, records, budget_at, a
         raise ValueError('minimum_order_budget_provenance_unproven') from exc
 
 
+def _entry_orders(lifecycle, records, account_id):
+    """Read an entry identity without rewriting its original execution result."""
+    first_order = lifecycle['order_ids'][0]
+    entries = []
+    for kind, payload, at in records:
+        if kind == 'order_execution_result':
+            outcome = payload.get('outcome')
+            order = outcome.get('order') if isinstance(outcome, dict) else None
+        elif kind == 'exchange_entry_reconciliation':
+            order = payload.get('order')
+            try:
+                if (payload.get('version') != 'hrs_exchange_entry_v1'
+                        or payload.get('account_id') != account_id or not isinstance(order, dict)
+                        or order.get('status') != 'FILLED'
+                        or not (order.get('reduceOnly') is False or order.get('reduceOnly') == 'false')
+                        or isinstance(order.get('orderId'), bool)
+                        or not isinstance(order.get('clientOrderId'), str)
+                        or not order['clientOrderId'].strip()):
+                    continue
+                legs = lifecycle['fill_legs']
+                entry_legs = []
+                for leg in legs:
+                    if leg['side'] != legs[0]['side']:
+                        break
+                    entry_legs.append(leg)
+                last = max(_time(leg['at']) for leg in entry_legs)
+                last_ms = int(last.timestamp()) * 1000 + last.microsecond // 1000
+                if (order.get('side') != legs[0]['side']
+                        or any(str(leg['order_id']) != first_order for leg in entry_legs)
+                        or _number(order['executedQty']) != sum((_number(leg['quantity']) for leg in entry_legs), Decimal(0))
+                        or type(order.get('updateTime')) is not int or order['updateTime'] != last_ms
+                        or last > at):
+                    continue
+            except (KeyError, ValueError, TypeError, IndexError, ArithmeticError):
+                continue
+        else:
+            continue
+        if (isinstance(order, dict) and str(order.get('orderId')) == first_order
+                and order.get('symbol') == lifecycle['symbol']):
+            entries.append(order)
+    return entries
+
+
 def _engineering_checks(lifecycle, evidence, through, account_id, *, budget_source_archives=()):
     """Join source identities; request fields never fill missing exchange fields."""
     checks = {'budget': {'status': 'NOT_CAPTURED'},
@@ -615,22 +658,23 @@ def _engineering_checks(lifecycle, evidence, through, account_id, *, budget_sour
             at, available = _time(raw['event_time']), _time(raw['available_at'])
             if canonical_payload(p)[1] != raw.get('payload_sha256') or not at <= available <= through:
                 raise ValueError('capture_integrity_unproven')
+            if raw.get('kind') == 'exchange_entry_reconciliation' and raw.get('recorded_at') is None:
+                raise ValueError('capture_integrity_unproven')
             if order_epoch(at,account_cutover_ms(account_id)) != order_epoch(_time(lifecycle['opened_at']),account_cutover_ms(account_id)):
                 continue
             envelope={key:raw.get(key) for key in ('evidence_id','run_id','kind','symbol','payload_sha256','recorded_at')}
             envelope.update(event_time=at,available_at=available)
-            if envelope['recorded_at'] is not None:envelope['recorded_at']=_time(envelope['recorded_at'])
+            if envelope['recorded_at'] is not None:
+                envelope['recorded_at']=_time(envelope['recorded_at'])
+                if not available <= envelope['recorded_at'] <= through:
+                    raise ValueError('capture_integrity_unproven')
             records.append((raw['kind'], dict(p,_capture_run_id=raw.get('run_id'),_capture_envelope=envelope), at))
         except (ValueError, TypeError, KeyError):
             invalid = True
     if invalid:
         return {key: {'status': 'PENDING', 'reason': 'capture_integrity_unproven'} for key in checks}
     first_order = lifecycle['order_ids'][0]
-    entries = [p['outcome']['order'] for kind, p, _ in records
-        if kind == 'order_execution_result' and isinstance(p.get('outcome'), dict)
-        and isinstance(p['outcome'].get('order'), dict)
-        and str(p['outcome']['order'].get('orderId')) == first_order
-        and p['outcome']['order'].get('symbol') == lifecycle['symbol']]
+    entries = _entry_orders(lifecycle, records, account_id)
     clients = {row.get('clientOrderId') for row in entries if row.get('clientOrderId')}
     if len(clients) != 1:
         return checks
@@ -642,6 +686,15 @@ def _engineering_checks(lifecycle, evidence, through, account_id, *, budget_sour
         return checks
     p, at = budgets[0]
     d = p['decision']
+    execution_failures = [record for kind, record, when in records
+        if kind == 'order_execution_result' and record['_capture_run_id'] == p['_capture_run_id']
+        and record.get('operation') == ('execute_long' if lifecycle['fill_legs'][0]['side'] == 'BUY' else 'execute_short')
+        and _time(lifecycle['opened_at']) <= when <= _time(lifecycle['closed_at'])
+        and isinstance(record.get('outcome'), dict)
+        and record['outcome'].get('protection_complete') is False
+        and (record['outcome'].get('order') is None
+             or isinstance(record['outcome']['order'], dict)
+             and str(record['outcome']['order'].get('orderId')) == first_order)]
     if d.get('risk_allocation') is None:
         checks['budget'] = dict(status='PENDING', reason='risk_allocation_not_captured')
         return checks
@@ -757,9 +810,12 @@ def _engineering_checks(lifecycle, evidence, through, account_id, *, budget_sour
             else:
                 proven[role].pop('actual_fill_order_id', None)
     checks['protection_quantity_and_price'] = dict(
-        status='RECONCILED' if set(proven) == set(required) else 'PENDING',
+        status='RECONCILED' if set(proven) == set(required) else ('FAILED' if len(execution_failures) == 1 else 'PENDING'),
         required_roles=sorted(required), actual_acknowledgments=proven,
         missing_actual_acknowledgments=sorted(set(required)-set(proven)))
+    if checks['protection_quantity_and_price']['status'] == 'FAILED':
+        checks['protection_quantity_and_price'].update(reason='execution_reported_protection_incomplete',
+            source_evidence_id=execution_failures[0]['_capture_envelope']['evidence_id'])
     fill_roles, consumed, unknown = {}, defaultdict(Decimal), []
     for leg in lifecycle['fill_legs'][len(entry_legs):]:
         roles = [role for role, proof in proven.items() if proof.get('actual_fill_order_id') == leg['order_id']]
@@ -785,7 +841,7 @@ LIFECYCLE_EVIDENCE_SQL = """
 WITH children AS MATERIALIZED (
     SELECT run_id,evidence_id FROM hrs.hrs_decision_evidence
     WHERE event_time >= $1 AND available_at <= $2
-      AND (kind IN ('entry_budget_reserved','order_execution_result','protection_order_ack','protection_order_observation')
+      AND (kind IN ('entry_budget_reserved','order_execution_result','exchange_entry_reconciliation','protection_order_ack','protection_order_observation')
            OR (kind='entry_stage_inputs' AND payload->>'stage' IN ('reservation_success','reservation_inventory')))
 )
 SELECT evidence_id,run_id,kind,symbol,event_time,available_at,payload_sha256,payload,recorded_at
@@ -1071,7 +1127,7 @@ def _compact_record(raw):
             compact = {'financial_context': {'entry_policy': financial.get('entry_policy', {})}}
     elif row.get('kind') == 'scan_end':
         compact = {'status': payload.get('status')}
-    elif row.get('kind') in ('entry_stage_inputs', 'protection_order_ack', 'protection_order_observation'):
+    elif row.get('kind') in ('entry_stage_inputs', 'exchange_entry_reconciliation', 'protection_order_ack', 'protection_order_observation'):
         # This original hash is bound into the committed financial receipt.
         compact = payload
     elif row.get('kind') in ('kline_repair', 'execution_batch'):
@@ -1114,6 +1170,10 @@ async def _read_budget_sources(connection, financial, evidence, account_id, thro
             payload = _object(raw['payload'])
             if canonical_payload(payload)[1] != raw['payload_sha256'] or not _time(raw['event_time']) <= _time(raw['available_at']) <= through:
                 continue
+            if raw.get('kind') == 'exchange_entry_reconciliation' and raw.get('recorded_at') is None:
+                continue
+            if raw.get('recorded_at') is not None and not _time(raw['available_at']) <= _time(raw['recorded_at']) <= through:
+                continue
             valid.append((raw,payload))
         except (ValueError,KeyError,TypeError):
             continue
@@ -1124,14 +1184,12 @@ async def _read_budget_sources(connection, financial, evidence, account_id, thro
             continue
         clients = set()
         for row, payload in valid:
-            if row['kind'] != 'order_execution_result' or row.get('symbol') != sample['symbol']:
+            if row['kind'] not in ('order_execution_result', 'exchange_entry_reconciliation') or row.get('symbol') != sample['symbol']:
                 continue
             if cutover is not None and order_epoch(_time(row['event_time']), cutover) != order_epoch(_time(sample['opened_at']), cutover):
                 continue
-            outcome = payload.get('outcome')
-            order = outcome.get('order') if isinstance(outcome, dict) else None
-            if isinstance(order, dict) and str(order.get('orderId')) == sample['order_ids'][0]:
-                clients.add(order.get('clientOrderId'))
+            entries = _entry_orders(sample, [(row['kind'], payload, _time(row['event_time']))], account_id)
+            clients.update(order.get('clientOrderId') for order in entries)
         if len(clients)!=1 or not next(iter(clients)):
             continue
         client = next(iter(clients))

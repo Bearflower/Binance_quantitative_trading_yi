@@ -332,7 +332,7 @@ async def test_budget_parent_sources_use_bounded_cursor_without_compacting_hash_
     from strategies.hrs import acceptance_report as reporter
     from strategies.hrs.risk_budget import FLOOR
     client, digest = 'client', 'a' * 64
-    captures = [event('0', 'order_execution_result', START, {'outcome': {'order': {'orderId': 1, 'clientOrderId': client}}}, 'S0USDT'),
+    captures = [event('0', 'order_execution_result', START, {'outcome': {'order': {'orderId': 1, 'clientOrderId': client, 'symbol': 'S0USDT'}}}, 'S0USDT'),
                 event('0', 'entry_budget_reserved', START, {'decision': {'client_order_id': client, 'budget_version': FLOOR}}, 'S0USDT'),
                 event('0', 'entry_stage_inputs', START, {'stage': 'reservation_success', 'client_order_id': client, 'budget_context': {'evidence_sha256': digest}}, 'S0USDT')]
     parent = {'payload': json.dumps({'capture': {'local': {}}, 'history': ['original']}), 'evidence_sha256': digest}
@@ -860,8 +860,8 @@ async def test_real_postgres_full_financial_contract_and_integrity_latch(initial
                         int(inception.timestamp()*1000), int(NOW.timestamp()*1000)+1)
                 for row in captures:
                     await c.execute('''INSERT INTO hrs.hrs_decision_evidence
-                        (evidence_id,run_id,kind,symbol,event_time,available_at,payload_sha256,payload)
-                        VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb)''', row['evidence_id'], account,
+                        (evidence_id,run_id,kind,symbol,event_time,available_at,payload_sha256,payload,recorded_at)
+                        VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$6)''', row['evidence_id'], account,
                         row['kind'], row['symbol'], row['event_time'], row['available_at'], row['payload_sha256'], json.dumps(row['payload']))
             await c.execute('SET default_transaction_read_only=on')
         report = await build_report(SimpleNamespace(pool=pool), account_id=account, as_of=NOW)
