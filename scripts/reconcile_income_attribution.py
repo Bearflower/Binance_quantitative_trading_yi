@@ -21,7 +21,7 @@ import time
 
 from shared.binance_account_mode import configured_pm, verify_cutover_ledger
 from shared.accounting.derived_attribution import derive_income
-from shared.accounting.economic_ledger import INCOME_TYPES, coverage_gaps, income_windows
+from shared.accounting.economic_ledger import INCOME_TYPES, FUNDING_TYPES, coverage_gaps, income_windows
 from shared.accounting.account_cutover import (FILL_SOURCES, INCOME_SOURCES, account_cutover_ms, coverage_watermark, observed_symbol_windows, order_epoch)
 from shared.accounting.historical_funding import recover_from_checkpoint
 from shared.accounting.order_evidence import resolve_order_owner
@@ -34,7 +34,7 @@ from scripts.report_economic_ledger import month_window_ms
 _INCOME_SQL = """SELECT account_id, symbol, tran_id, income_type, income, asset,
 trade_id, event_time_utc FROM trading.execution_fact_income WHERE account_id=$1
 AND event_time_utc >= $2 AND event_time_utc < $3
-AND income_type IN ('REALIZED_PNL','COMMISSION','FUNDING_FEE')"""
+AND income_type IN ('REALIZED_PNL','COMMISSION','FUNDING_FEE','SPECIAL_FUNDING_FEE')"""
 _FILL_SQL = """SELECT account_id, symbol, trade_id, order_id, side, qty,
 commission, commission_asset, realized_pnl, trade_time_utc
 FROM trading.execution_fact_fill WHERE account_id=$1 AND symbol=ANY($2::text[])
@@ -332,7 +332,7 @@ async def historical_funding(connection, account, end):
     from shared.accounting.historical_funding import recover
     events = await connection.fetch("""
         SELECT i.* FROM trading.execution_fact_income i
-        WHERE i.account_id=$1 AND i.event_time_utc<$2 AND i.income_type='FUNDING_FEE'
+        WHERE i.account_id=$1 AND i.event_time_utc<$2 AND i.income_type IN ('FUNDING_FEE','SPECIAL_FUNDING_FEE')
           AND i.asset='USDT'
           AND NOT EXISTS (SELECT 1 FROM trading.reviewed_income_attribution r
               WHERE (r.account_id,r.income_type,r.tran_id)=(i.account_id,i.income_type,i.tran_id))
@@ -382,7 +382,7 @@ async def historical_funding(connection, account, end):
                 if row:
                     result.append(row)
                     continue
-        pending.append(dict(symbol=symbol, tran_id=str(event['tran_id']), reason=reason,
+        pending.append(dict(symbol=symbol, income_type=event['income_type'], tran_id=str(event['tran_id']), reason=reason,
                             event_time=stamp.isoformat(), anchor=anchor['flat_at'].isoformat() if anchor else None))
     return result, pending
 
@@ -531,7 +531,7 @@ async def _run(month, account_id, apply, requested_end_ms=None):
         resolved = set(known) | {_key(row) for row in historical + manual + existing}
         for event in incomes:
             symbol = event["symbol"]
-            if (event["income_type"] != "FUNDING_FEE" or _key(event) in resolved
+            if (event["income_type"] not in FUNDING_TYPES or _key(event) in resolved
                     or not position_qty.get(symbol) or symbol in replay_baselines):
                 continue
             scoped = [f for f in fills if f["symbol"] == symbol]
@@ -542,16 +542,16 @@ async def _run(month, account_id, apply, requested_end_ms=None):
                 historical.append(row)
                 resolved.add(_key(row))
         recovered_ids = {_key(row) for row in historical}
-        pending = [r for r in pending if (account_id, "FUNDING_FEE", r["tran_id"]) not in recovered_ids]
+        pending = [r for r in pending if (account_id, r["income_type"], r["tran_id"]) not in recovered_ids]
         for row in historical:
             previous = known.get(_key(row))
             if previous is None:
                 plan["derived_rows"].append(row)
             elif previous["strategy"] != row["strategy"]:
                 plan["conflicts"].append({"tran_id": str(row["tran_id"]), "reason": "replay_owner_conflict"})
-        solved = {str(row["tran_id"]) for row in historical}
+        solved = {_key(row) for row in historical}
         plan["rejected"] = [r for r in plan["rejected"] if not (
-            r["income_type"] == "FUNDING_FEE" and r["tran_id"] in solved)]
+            r["income_type"] in FUNDING_TYPES and _key(r) in solved)]
         plan["baseline_rows"] = new_baselines
         result = {**window, "account_id": account_id, "month": month,
                   "start_ms": start_ms, "end_ms": end_ms,

@@ -44,7 +44,7 @@ jobs:
           psql -d stop_tests -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA trading;'
           psql -d stop_tests -v ON_ERROR_STOP=1 -f database/postgres/init-scripts/16-aggressive-stop-bindings.sql
       - run: python -m pytest -q strategies/hrs/tests
-      - run: python -m pytest -q tests/test_accounting tests/test_grid_execution tests/test_scripts/test_dividend_release.py tests/test_database_permissions
+      - run: python -m pytest -q tests/test_accounting tests/test_grid_execution tests/test_scripts/test_dividend_release.py tests/test_database_permissions ai_tuner/tests/test_classic_account_risk.py
       - run: python -m compileall -q scripts/dividend_release.py scripts/restore_pm_archive.py deployment/dividend-funding shared/accounting strategies/hrs
       - id: matrix
         run: echo "value=$(python scripts/dividend_release.py matrix)" >> "$GITHUB_OUTPUT"

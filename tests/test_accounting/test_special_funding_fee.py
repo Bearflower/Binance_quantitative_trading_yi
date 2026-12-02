@@ -65,3 +65,40 @@ async def test_monthly_reader_fetches_dividend_funding_with_other_economic_event
     db=SimpleNamespace(fetch_all=AsyncMock(return_value=[]))
     await read_monthly_economic_report(db,'main',START,END)
     assert 'SPECIAL_FUNDING_FEE' in db.fetch_all.call_args_list[0].args[-1]
+
+
+def test_reconciliation_reads_dividend_events_instead_of_dropping_them():
+    from scripts.reconcile_income_attribution import _INCOME_SQL
+    assert 'SPECIAL_FUNDING_FEE' in _INCOME_SQL
+
+
+def test_dashboard_symbol_funding_includes_dividend_cost(monkeypatch):
+    from dashboard.backend.services.exchange_ledger import ExchangeLedgerDashboardMixin
+    service=ExchangeLedgerDashboardMixin()
+    monkeypatch.setattr(service,'_ledger_metadata',lambda _: {})
+    report=dict(events=[dict(asset='USDT',strategy='btc_eth',symbol='TRADFIUSDT',income_type='SPECIAL_FUNDING_FEE',amount='-.12345678')],strategy_attribution_complete=True)
+    row=service._symbol_projections(report,'btc_eth')[0]
+    assert row['funding']==row['total_pnl']=='-0.12345678'
+
+
+@pytest.mark.asyncio
+async def test_classic_risk_reads_dividend_as_economic_cost():
+    from ai_tuner.monitor.classic_account_risk import native_income_window,ECONOMIC_TYPES
+    at=1795482001024
+    native=dict(incomeType='SPECIAL_FUNDING_FEE',income='-.12345678',asset='USDT',time=at,tranId=303)
+    client=SimpleNamespace(_request=AsyncMock(return_value=[native]))
+    assert await native_income_window(client,at-1000,at+1000)==[native]
+    assert native['incomeType'] in ECONOMIC_TYPES
+
+
+def test_existing_sampling_exception_scope_stays_exact_and_bounded():
+    from ai_tuner.monitor.sampling_gap_acceptance import sampling_exceptions
+    from datetime import timedelta
+    boundary=datetime(2026,11,30,tzinfo=timezone.utc)
+    start=int(boundary.timestamp()*1000)
+    p=SimpleNamespace(accepted_through=boundary,payload={})
+    assert sampling_exceptions(p)==()
+    p.payload=dict(effective_at=(boundary+timedelta(hours=1)).isoformat(),classic_sampling_gap_exceptions=[dict(start_ms=start,end_ms=start+600000)])
+    assert sampling_exceptions(p)==((start,start+600000),)
+    p.payload['classic_sampling_gap_exceptions'][0]['end_ms']=start+3600001
+    with pytest.raises(ValueError,match='sampling_exception_scope_invalid'):sampling_exceptions(p)

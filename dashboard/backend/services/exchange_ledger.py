@@ -10,7 +10,7 @@ import logging
 
 from shared.accounting.published_report import read_published_report
 from shared.accounting import annual_income_archive
-from shared.accounting.economic_ledger import INCOME_TYPES
+from shared.accounting.economic_ledger import INCOME_TYPES, FUNDING_TYPES
 from shared.accounting.dashboard_performance import (
     realized_income_metrics, unavailable_lifecycle_stats, unavailable_realized_metrics,
     verified_lifecycle_stats,
@@ -306,7 +306,7 @@ class ExchangeLedgerDashboardMixin:
                      observed_pnl=str(sum(amounts.values())),
                      gross_pnl=str(amounts['REALIZED_PNL']) if complete else None,
                      commission=str(amounts['COMMISSION']) if complete else None,
-                     funding=str(amounts['FUNDING_FEE']) if complete else None,
+                     funding=str(sum((amounts[k] for k in FUNDING_TYPES), Decimal(0))) if complete else None,
                      order_count=None, fill_count=None, wins=None, losses=None,
                      closed_count=None, win_rate=None,
                      data_quality='complete' if complete else 'attribution_incomplete',

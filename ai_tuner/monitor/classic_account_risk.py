@@ -12,13 +12,15 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from shared.readonly_client import ReadOnlyBinanceClient
+from shared.accounting.economic_ledger import INCOME_TYPES
 from shared.accounting.history_tolerance import known_equity_points
 from shared.accounting.equity_bridge import signed_spot_uid_sha256
 from shared.binance_account_mode import verify_trading_mode
+from ai_tuner.monitor.sampling_gap_acceptance import sampling_exceptions
 
 METHOD = 'classic_fixed_capital_cashflow_adjusted_drawdown_v1'
 READY = 'VERIFIED_WITH_ACCEPTED_HISTORY'
-ECONOMIC_TYPES = frozenset(('REALIZED_PNL', 'COMMISSION', 'FUNDING_FEE'))
+ECONOMIC_TYPES = frozenset(INCOME_TYPES)
 TRANSFER_TYPES = frozenset(('TRANSFER', 'INTERNAL_TRANSFER'))
 MAX_GAP_MS = 300000
 MAX_AGE_MS = 120000
@@ -45,6 +47,7 @@ def payload(row):
 def assess_classic_risk(policy, observation, previous=None, pm_breaches=()):
     """No missing past observation becomes a zero return or a new baseline."""
     o = observation
+    approved_gaps = sampling_exceptions(policy)
     base = number(policy.classic_open_equity)
     limit = number(policy.risk_limit_ratio)
     if base <= 0 or limit != Decimal('.05') or policy.payload.get('classic_risk_method') != METHOD:
@@ -102,13 +105,18 @@ def assess_classic_risk(policy, observation, previous=None, pm_breaches=()):
         if wallet != base + income + transfer or equity != wallet + number(o['unrealized_pnl_usdt']):
             gaps.append('classic_wallet_conservation_failed')
         last = max(accepted_end, previous['as_of_ms'] if previous else accepted_end)
-        if at < last or at-last > MAX_GAP_MS:
+        if at < last or (at-last > MAX_GAP_MS and (last, at) not in approved_gaps):
             gaps.append('classic_sampling_gap')
             result['unresolved_sampling_gap_through_ms'] = at
+        result['sampling_gap_boundary_version'] = 1
         unresolved = (previous or {}).get('unresolved_sampling_gap_through_ms')
-        if unresolved and unresolved > accepted_end:
+        if (unresolved and unresolved > accepted_end
+                and unresolved not in {end for _, end in approved_gaps}):
             gaps.append('classic_sampling_gap')
-            result['unresolved_sampling_gap_through_ms'] = max(at, unresolved)
+            result['unresolved_sampling_gap_through_ms'] = max(result.get('unresolved_sampling_gap_through_ms', 0), unresolved)
+        if approved_gaps:
+            result['sampling_gap_exception_receipt_sha256'] = policy.receipt_sha256
+            result['accepted_sampling_gap_intervals'] = [dict(start_ms=a, end_ms=b) for a, b in approved_gaps]
         result['financial_evidence_verified'] = not any(g != 'classic_sampling_gap' for g in gaps)
         if result['financial_evidence_verified']:
             adjusted = equity-transfer
@@ -192,6 +200,26 @@ def apply_attribution_gate(result, attribution):
     return result
 
 
+async def restore_sampling_gap_boundary(conn, prior):
+    """从不可变采样时间还原旧版本逐分钟延长的缺口截止，无法核实则保留原门禁。"""
+    if not prior or prior.get('sampling_gap_boundary_version') == 1:
+        return prior
+    end = prior.get('unresolved_sampling_gap_through_ms')
+    start = prior.get('accepted_history_through_ms')
+    if type(start) is not int or type(end) is not int or not start < end == prior.get('as_of_ms'):
+        return prior
+    actual = await conn.fetchval(
+        """WITH points AS (
+             SELECT sample_time_ms, lag(sample_time_ms,1,$2::bigint) OVER (ORDER BY sample_time_ms) AS prev
+             FROM trading.classic_account_risk_point
+             WHERE account_id=$1 AND sample_time_ms > $2 AND sample_time_ms <= $3
+           ) SELECT max(sample_time_ms) FROM points WHERE sample_time_ms-prev > $4""",
+        prior['account_id'], start, end, MAX_GAP_MS)
+    if actual is None:
+        return prior
+    return dict(prior, unresolved_sampling_gap_through_ms=actual)
+
+
 async def collect_classic_risk(db, client, account='default', *, attribution=None):
     """Collect only GET facts; append risk state atomically, preserving PM storage."""
     from shared.accounting.history_tolerance import read_history_acceptance
@@ -212,6 +240,7 @@ async def collect_classic_risk(db, client, account='default', *, attribution=Non
             await conn.execute("SET LOCAL lock_timeout='5s'")
             await conn.execute('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', 'classic-account-risk-v1:'+account)
             prior = payload(await conn.fetchrow('SELECT payload FROM trading.classic_account_risk_point WHERE account_id=$1 ORDER BY sample_time_ms DESC LIMIT 1', account))
+            prior = await restore_sampling_gap_boundary(conn, prior)
             breaches = [payload(row) for row in await conn.fetch('SELECT payload FROM trading.account_risk_breach WHERE account_id=$1', account)]
             now_policy = await read_history_acceptance(conn, account)
             if now_policy is None or now_policy.receipt_sha256 != policy.receipt_sha256:

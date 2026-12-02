@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "base_revision": "2886f62083b920890049434061bed296d72b10e8",
+  "base_revision": "3b106f3a02a405f15129c1b18e86c75febf46b22",
   "ledger_version": "exchange-income-v2",
   "permission_manifest_sha256": "377f59cd8e0fc52facedc68f275ca191eaf703bc42594dda70ca4f21ad7e2373",
   "archive_manifest_sha256": "1552555839d165d557dd5197f08e6fa43dd4ba8f6b05268edbc1d13e5563216a",
@@ -92,8 +92,8 @@
     {
       "name": "hrs",
       "repository": "ghcr.io/bearflower/trading-hrs",
-      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:547da519cd644c467cb2379aea0185da977c1c64eabf5c91fa83cc5db0129ba2",
-      "base_image_id": "sha256:547da519cd644c467cb2379aea0185da977c1c64eabf5c91fa83cc5db0129ba2",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:8aba4e6b1ba84432e3c3ce316bcae8005ff8b5f86da9f1937c9a6a2acd81588c",
+      "base_image_id": "sha256:8aba4e6b1ba84432e3c3ce316bcae8005ff8b5f86da9f1937c9a6a2acd81588c",
       "files": {
         "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
         "dashboard/backend/api/routes_docker.py": "2958e05f2c8f9edfd9ffb4cd7dc8c2afa5efc57f7b158693ff23735a88c63781",
@@ -108,7 +108,10 @@
         "strategies/hrs/equity_evidence.py": "038dd323aadb19a265260ae5b741e4a56f11adffd99ac69b348bf3788ffe7e6e",
         "strategies/hrs/history_tolerance.py": "62812fb6a54e139e1b01e5f9c2424440fab34c0fea73e331e29f538f4d17e835",
         "shared/accounting/pm_archive_proof.py": null,
-        "scripts/restore_pm_archive.py": null
+        "scripts/restore_pm_archive.py": null,
+        "dashboard/backend/services/exchange_ledger.py": "fda1802ed22c70a88f154c2218800877bca7a0a9aecaad2048677540b82ed9b4",
+        "ai_tuner/monitor/classic_account_risk.py": "969021dc2f4afdc60d0b53e23511fc7fba518bf3599adf175e30d95ae7699ae2",
+        "ai_tuner/monitor/sampling_gap_acceptance.py": "2953cbd1b2ed7937f4dda390c6fb0c631763f2ec7afde62775f57681263373b9"
       }
     },
     {
@@ -130,14 +133,17 @@
         "strategies/hrs/equity_evidence.py": "038dd323aadb19a265260ae5b741e4a56f11adffd99ac69b348bf3788ffe7e6e",
         "strategies/hrs/history_tolerance.py": "62812fb6a54e139e1b01e5f9c2424440fab34c0fea73e331e29f538f4d17e835",
         "shared/accounting/pm_archive_proof.py": null,
-        "scripts/restore_pm_archive.py": null
+        "scripts/restore_pm_archive.py": null,
+        "dashboard/backend/services/exchange_ledger.py": "fda1802ed22c70a88f154c2218800877bca7a0a9aecaad2048677540b82ed9b4",
+        "ai_tuner/monitor/classic_account_risk.py": "969021dc2f4afdc60d0b53e23511fc7fba518bf3599adf175e30d95ae7699ae2",
+        "ai_tuner/monitor/sampling_gap_acceptance.py": "2953cbd1b2ed7937f4dda390c6fb0c631763f2ec7afde62775f57681263373b9"
       }
     },
     {
       "name": "ai-tuner",
       "repository": "ghcr.io/bearflower/trading-ai-tuner",
-      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:99a0abcb1b61f6af58a8266b80ee601a99901be182d325b4adade50052f05ab3",
-      "base_image_id": "sha256:99a0abcb1b61f6af58a8266b80ee601a99901be182d325b4adade50052f05ab3",
+      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:d1855a4ed6c265f1e7b27ba654451b6a51679baf728b1be1282bdb0878e43453",
+      "base_image_id": "sha256:d1855a4ed6c265f1e7b27ba654451b6a51679baf728b1be1282bdb0878e43453",
       "files": {
         "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
         "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
@@ -149,7 +155,9 @@
         "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
         "strategies/hrs/equity_evidence.py": "038dd323aadb19a265260ae5b741e4a56f11adffd99ac69b348bf3788ffe7e6e",
         "strategies/hrs/history_tolerance.py": "62812fb6a54e139e1b01e5f9c2424440fab34c0fea73e331e29f538f4d17e835",
-        "shared/accounting/pm_archive_proof.py": null
+        "shared/accounting/pm_archive_proof.py": null,
+        "ai_tuner/monitor/classic_account_risk.py": "969021dc2f4afdc60d0b53e23511fc7fba518bf3599adf175e30d95ae7699ae2",
+        "ai_tuner/monitor/sampling_gap_acceptance.py": "2953cbd1b2ed7937f4dda390c6fb0c631763f2ec7afde62775f57681263373b9"
       }
     },
     {
@@ -168,7 +176,9 @@
         "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
         "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
         "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
-        "shared/accounting/pm_archive_proof.py": null
+        "shared/accounting/pm_archive_proof.py": null,
+        "ai_tuner/monitor/classic_account_risk.py": "91847d938ced5c8f0b389d68881566cb5ec0ed6d516a107d063017b247b1e2ea",
+        "ai_tuner/monitor/sampling_gap_acceptance.py": null
       }
     },
     {
@@ -187,7 +197,9 @@
         "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
         "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
         "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
-        "shared/accounting/pm_archive_proof.py": null
+        "shared/accounting/pm_archive_proof.py": null,
+        "ai_tuner/monitor/classic_account_risk.py": "91847d938ced5c8f0b389d68881566cb5ec0ed6d516a107d063017b247b1e2ea",
+        "ai_tuner/monitor/sampling_gap_acceptance.py": null
       }
     },
     {
@@ -209,7 +221,10 @@
         "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
         "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
         "shared/accounting/pm_archive_proof.py": null,
-        "scripts/restore_pm_archive.py": null
+        "scripts/restore_pm_archive.py": null,
+        "dashboard/backend/services/exchange_ledger.py": "fda1802ed22c70a88f154c2218800877bca7a0a9aecaad2048677540b82ed9b4",
+        "ai_tuner/monitor/classic_account_risk.py": "91847d938ced5c8f0b389d68881566cb5ec0ed6d516a107d063017b247b1e2ea",
+        "ai_tuner/monitor/sampling_gap_acceptance.py": null
       }
     },
     {
@@ -231,7 +246,10 @@
         "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
         "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
         "shared/accounting/pm_archive_proof.py": null,
-        "scripts/restore_pm_archive.py": null
+        "scripts/restore_pm_archive.py": null,
+        "dashboard/backend/services/exchange_ledger.py": "fda1802ed22c70a88f154c2218800877bca7a0a9aecaad2048677540b82ed9b4",
+        "ai_tuner/monitor/classic_account_risk.py": "91847d938ced5c8f0b389d68881566cb5ec0ed6d516a107d063017b247b1e2ea",
+        "ai_tuner/monitor/sampling_gap_acceptance.py": null
       }
     },
     {
@@ -253,7 +271,10 @@
         "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
         "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
         "shared/accounting/pm_archive_proof.py": null,
-        "scripts/restore_pm_archive.py": null
+        "scripts/restore_pm_archive.py": null,
+        "dashboard/backend/services/exchange_ledger.py": "fda1802ed22c70a88f154c2218800877bca7a0a9aecaad2048677540b82ed9b4",
+        "ai_tuner/monitor/classic_account_risk.py": "91847d938ced5c8f0b389d68881566cb5ec0ed6d516a107d063017b247b1e2ea",
+        "ai_tuner/monitor/sampling_gap_acceptance.py": null
       }
     }
   ],
@@ -291,8 +312,8 @@
     {
       "container": "trading_system-hrs",
       "build": "hrs",
-      "base_container_id": "6ae71252abeab12aae278e8cb938d1dd050460a6b3122ca8f0961800e568ccea",
-      "base_image_id": "sha256:547da519cd644c467cb2379aea0185da977c1c64eabf5c91fa83cc5db0129ba2"
+      "base_container_id": "914e319bad6a1d8a5ec580a39e51199e96d9d84eab1a20403c5e846f015a2f2a",
+      "base_image_id": "sha256:8aba4e6b1ba84432e3c3ce316bcae8005ff8b5f86da9f1937c9a6a2acd81588c"
     },
     {
       "container": "trading_system-market-cap",
@@ -303,8 +324,8 @@
     {
       "container": "ai-tuner",
       "build": "ai-tuner",
-      "base_container_id": "6a7312a4981c0a45d2017dd15d58318a1a71f68439aeded4c4acf6c90bfbbeb0",
-      "base_image_id": "sha256:99a0abcb1b61f6af58a8266b80ee601a99901be182d325b4adade50052f05ab3"
+      "base_container_id": "d578be95280fb0fc0f988a9205d16444528f6d169720d4f01c6e9e38146cdc54",
+      "base_image_id": "sha256:d1855a4ed6c265f1e7b27ba654451b6a51679baf728b1be1282bdb0878e43453"
     },
     {
       "container": "ai-tuner-snapshot",

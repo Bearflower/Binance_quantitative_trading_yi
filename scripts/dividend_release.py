@@ -14,7 +14,7 @@ from scripts.deploy_full_regression import build_container_body, inspect, run
 
 ROOT=Path(__file__).resolve().parents[1]
 TARGETS={'trading_system-'+s for s in ('btc_eth','btc_eth_aggressive','new_coin','grid','grid-executor','hrs','market-cap','execution-facts','hrs-acceptance')}|{'ai-tuner','ai-tuner-snapshot','ai-tuner-funding-schedule','dashboard-api'}
-FILES={'shared/accounting/'+p+'.py' for p in ('account_cutover','economic_ledger','published_report','report_reader','derived_attribution','dashboard_performance','pm_archive_proof')}|{'strategies/hrs/'+p+'.py' for p in ('acceptance_report','equity_evidence','history_tolerance')}|{'scripts/'+p+'.py' for p in ('collect_execution_facts','reconcile_income_attribution','restore_pm_archive')}|{'dashboard/backend/api/routes_docker.py'}
+FILES={'shared/accounting/'+p+'.py' for p in ('account_cutover','economic_ledger','published_report','report_reader','derived_attribution','dashboard_performance','pm_archive_proof')}|{'strategies/hrs/'+p+'.py' for p in ('acceptance_report','equity_evidence','history_tolerance')}|{'scripts/'+p+'.py' for p in ('collect_execution_facts','reconcile_income_attribution','restore_pm_archive')}|{'dashboard/backend/api/routes_docker.py','dashboard/backend/services/exchange_ledger.py','ai_tuner/monitor/classic_account_risk.py','ai_tuner/monitor/sampling_gap_acceptance.py'}
 REPOS={'ghcr.io/bearflower/trading-'+s for s in ('btc-eth','btc-eth-aggr','new-coin','grid','hrs','ai-tuner','dashboard-api')}
 
 
