@@ -85,7 +85,7 @@ jobs:
           chmod 600 ~/.ssh/id_rsa
           printf '%s\n' '43.156.242.184 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFNCPR4nqDmkewu2141YjcAEiP/PD+cBEXMZKWDcAlSu' > ~/.ssh/known_hosts
           stage="/root/trading_system/.deploy_tmp/hrs-gap-waiver-$GITHUB_SHA"
-          tar -czf /tmp/permit-release.tar.gz scripts deployment/hrs-gap-waiver ai_tuner/ops/hrs_gap_permit.py
+          tar -czf /tmp/permit-release.tar.gz scripts deployment/hrs-gap-waiver ai_tuner/ops/hrs_gap_permit.py strategies/hrs/temporary_gap_waiver.py
           ssh root@43.156.242.184 "install -d -m 700 '$stage'"
           scp /tmp/permit-release.tar.gz "root@43.156.242.184:$stage/release.tar.gz"
           ssh root@43.156.242.184 "tar -xzf '$stage/release.tar.gz' -C '$stage'"

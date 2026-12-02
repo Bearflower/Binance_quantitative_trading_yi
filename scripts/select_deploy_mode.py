@@ -78,7 +78,7 @@ def select_deploy_mode(
             "strategies/hrs/temporary_gap_waiver.py", "strategies/hrs/equity_service.py",
             "ai_tuner/ops/hrs_gap_permit.py", "scripts/database_permissions.py",
         }
-        if ([pair for pair in changes if pair[1].startswith(".github/deploy-modes/")] != [("A", temporary_marker)]
+        if ([pair for pair in changes if pair[1].startswith(".github/deploy-modes/")] not in ([("A", temporary_marker)], [("M", temporary_marker)])
                 or any(path not in allowed and not path.startswith((
                     "deployment/hrs-gap-waiver/", "tests/", "docs/")) for _, path in changes)):
             raise DeployModeError("temporary waiver release has unrelated changes")
