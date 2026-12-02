@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from .fills import TradeUpdate
 from .risk import RiskStatus
-from .store import FILL_HANDLING_LOCK, POSITION_MISMATCH_LOCK
+from .store import FILL_HANDLING_LOCK, POSITION_MISMATCH_LOCK, SETTLED_TECHNICAL_LOCKS
 
 
 logger = logging.getLogger(__name__)
@@ -39,6 +39,21 @@ class PositionLockRecovery:
     def can_recover(self, state):
         if state["state"] != "LOCKED":
             return False
+        origin = self.store.conn.execute(
+            "SELECT value FROM schema_meta WHERE key='grid_lock_origin'").fetchone()
+        if origin:
+            root = json.loads(origin[0])
+            allowed_roots = SETTLED_TECHNICAL_LOCKS | {
+                POSITION_MISMATCH_LOCK, "position unavailable while exiting", FILL_HANDLING_LOCK}
+            if root["reason"] not in allowed_roots:
+                return False
+        if state["lock_reason"] in SETTLED_TECHNICAL_LOCKS:
+            if state["lock_reason"] in ("stop child reconciliation uncertain", "stop cancellation uncertain"):
+                epoch = self.store.latest_epoch()
+                if not epoch or not self.store.conn.execute(
+                        "SELECT 1 FROM protection WHERE epoch_id=? LIMIT 1", (epoch["id"],)).fetchone():
+                    return False
+            return True
         if state["lock_reason"] in (POSITION_MISMATCH_LOCK, "position unavailable while exiting"):
             return True
         if state["lock_reason"] != FILL_HANDLING_LOCK:
@@ -84,6 +99,12 @@ class PositionLockRecovery:
             return
         self._next_check_ms = now_ms + RECHECK_MS
         try:
+            recent = [json.loads(row[0]) for row in self.store.conn.execute(
+                "SELECT value FROM schema_meta WHERE key LIKE 'grid_recovery:%'")]
+            if sum(0 <= now_ms - row["recovered_at_ms"] <= 3600000 for row in recent) >= 2:
+                self.store.set_engine_state("LOCKED", "repeated technical recovery requires operator")
+                self.reset()
+                return
             epoch = self.store.latest_epoch()
             if not epoch or epoch["status"] != "CLOSED" or epoch["created_at_ms"] > state["updated_at_ms"]:
                 raise RecoveryEvidenceError("closed epoch unavailable")
@@ -91,7 +112,16 @@ class PositionLockRecovery:
             if not stream.ready:
                 self._first = None
                 return
-            fingerprint = (state["updated_at_ms"], state["lock_reason"], epoch["id"], evidence)
+            origin_identity = await self.exchange.journal_identity()
+            binding = self.store.conn.execute(
+                "SELECT value FROM schema_meta WHERE key='account_identity'").fetchone()
+            if binding is None or binding[0] != origin_identity:
+                raise UnownedRecoveryActivity("account identity differs during grid recovery")
+            if state["lock_reason"] in SETTLED_TECHNICAL_LOCKS:
+                await self._verify_terminal_protections(epoch)
+            journal_digest = self.store.recovery_journal_digest()
+            fingerprint = (state["updated_at_ms"], state["lock_reason"], epoch["id"], evidence,
+                           origin_identity, journal_digest)
             if self._first != fingerprint:
                 self._first = fingerprint
                 logger.info("grid lock recovery first check passed: epoch=%s trades=%s", epoch["id"], len(evidence))
@@ -99,7 +129,7 @@ class PositionLockRecovery:
             recovered_at_ms = int(time.time() * 1000)
             if self.store.finish_position_recovery(
                     state["updated_at_ms"], epoch["id"], len(evidence), recovered_at_ms,
-                    reason=state["lock_reason"]):
+                    reason=state["lock_reason"], journal_digest=journal_digest):
                 logger.info("grid position lock recovered: epoch=%s trades=%s signal_cutoff_ms=%s reason=%s",
                             epoch["id"], len(evidence), recovered_at_ms, state["lock_reason"])
             self._first = None
@@ -116,6 +146,26 @@ class PositionLockRecovery:
         self._first = None
         self._next_check_ms = now_ms + RETRY_MS
         logger.warning("grid position lock recovery waiting: reason=%s", reason)
+
+    async def _verify_terminal_protections(self, epoch):
+        rows = self.store.conn.execute(
+            "SELECT * FROM protection WHERE epoch_id=?", (epoch["id"],)).fetchall()
+        for intent in rows:
+            actual = await self.exchange.query_stop(intent["client_algo_id"])
+            if (not actual or actual.get("symbol") != "ETHUSDT"
+                    or actual.get("clientAlgoId") != intent["client_algo_id"]
+                    or str(actual.get("algoId")) != str(intent["exchange_algo_id"])
+                    or actual.get("side") != intent["side"]):
+                raise RecoveryEvidenceError("protection identity unavailable")
+            child_id = str(actual.get("actualOrderId") or "")
+            if child_id:
+                child = self.store.conn.execute(
+                    "SELECT status FROM order_intent WHERE epoch_id=? AND role='STOP' AND exchange_order_id=?",
+                    (epoch["id"], child_id)).fetchone()
+                if child is None or child["status"] not in ("FILLED", "CANCELED", "EXPIRED"):
+                    raise RecoveryEvidenceError("stop child remains unresolved")
+            elif actual.get("algoStatus") not in ("CANCELED", "EXPIRED", "REJECTED"):
+                raise RecoveryEvidenceError("protection terminal status unavailable")
 
     async def _verify_flat(self, epoch, now_ms):
         if self.store.active_epoch_id() is not None or self.store.active_orders() or self.store.active_protections():

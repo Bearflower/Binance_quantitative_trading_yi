@@ -49,10 +49,9 @@ class GridEngine:
         self.trailing = None
 
     def _lock(self, reason: str) -> bool:
-        # Cleanup reconciliation must neither downgrade an existing manual
-        # lock to a recoverable reason nor reset this lock's original time.
-        if reason != POSITION_MISMATCH_LOCK or self.store.engine_state()["state"] != "LOCKED":
-            self.store.set_engine_state("LOCKED", reason)
+        # The store persists each distinct cause and prevents cleanup from
+        # replacing the original lock or its recovery timestamp.
+        self.store.set_engine_state("LOCKED", reason)
         return False
 
     def _pending_stop_cleanup(self, cleanup, client_id, error=None):

@@ -38,6 +38,8 @@ def replay(tmp_path, monkeypatch):
     path = tmp_path / 'journal.sqlite3'
     migrate(path)
     store = DecisionStore(path)
+    store.conn.execute("INSERT INTO schema_meta VALUES('account_identity','pm')")
+    exchange.journal_identity = AsyncMock(return_value="pm")
     settings = ExecutionSettings(
         mode='live', max_margin_usdt=D(240), max_notional_usdt=D(2400),
         max_open_orders=13, expected_leverage=5,
@@ -378,7 +380,9 @@ async def test_settled_late_exit_fill_lock_requires_exact_evidence(replay, block
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('reason', ['position does not match journal fills', 'position unavailable while exiting'])
+@pytest.mark.parametrize('reason', ['position does not match journal fills', 'position unavailable while exiting',
+                                  'exchange reconciliation failed', 'cancel result unknown during exit',
+                                  'position changed during grid start'])
 async def test_closed_mismatch_auto_unlocks_and_waits_for_a_new_signal(replay, reason):
     store, exchange, service, signal, *_ = replay
     closed_mismatch(replay, reason)

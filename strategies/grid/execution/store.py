@@ -21,6 +21,15 @@ SCHEMA_VERSION = 5
 
 POSITION_MISMATCH_LOCK = "position does not match journal fills"
 FILL_HANDLING_LOCK = "fill handling uncertain"
+SETTLED_TECHNICAL_LOCKS = frozenset((
+    "exchange reconciliation failed", "cancel result unknown during exit",
+    "stop child reconciliation uncertain", "stop cancellation uncertain",
+    "position changed during grid start",
+))
+CLEANUP_LOCKS = frozenset((
+    "locked epoch requires reconciliation", "locked epoch cleanup uncertain",
+    "locked position unavailable", "locked position protection uncertain",
+))
 
 
 def _connect(path: Path) -> sqlite3.Connection:
@@ -474,17 +483,57 @@ class DecisionStore:
         current = self.engine_state()
         if current["state"] == "LOCKED" and state != "LOCKED":
             raise RuntimeError("locked state requires explicit operator unlock")
-        self.conn.execute("""UPDATE engine_state SET state=?,lock_reason=?,updated_at_ms=?
-            WHERE id=1""", (state, reason, int(time.time() * 1000)))
+        now = int(time.time() * 1000)
+        self.conn.execute("SAVEPOINT engine_state_change")
+        try:
+            if state == "LOCKED":
+                if current["state"] != "LOCKED":
+                    origin = dict(reason=reason, at_ms=now, epoch_id=self.active_epoch_id())
+                    self.conn.execute("INSERT OR REPLACE INTO schema_meta VALUES('grid_lock_origin',?)",
+                                      (json.dumps(origin),))
+                else:
+                    origin_row = self.conn.execute(
+                        "SELECT value FROM schema_meta WHERE key='grid_lock_origin'").fetchone()
+                    origin = json.loads(origin_row[0]) if origin_row else dict(
+                        reason=current["lock_reason"], at_ms=current["updated_at_ms"])
+                step = json.dumps(dict(reason=reason, at_ms=now, origin=origin))
+                key = "grid_lock_step:%s:%s" % (
+                    origin["at_ms"], hashlib.sha256(str(reason).encode()).hexdigest()[:16])
+                self.conn.execute("INSERT OR IGNORE INTO schema_meta VALUES(?,?)", (key, step))
+                if current["state"] == "LOCKED" and (
+                        reason == current["lock_reason"] or reason in CLEANUP_LOCKS
+                        or reason == POSITION_MISMATCH_LOCK):
+                    self.conn.execute("RELEASE engine_state_change")
+                    return
+            self.conn.execute("""UPDATE engine_state SET state=?,lock_reason=?,updated_at_ms=?
+                WHERE id=1""", (state, reason, now))
+            self.conn.execute("RELEASE engine_state_change")
+        except BaseException:
+            self.conn.execute("ROLLBACK TO engine_state_change")
+            self.conn.execute("RELEASE engine_state_change")
+            raise
 
     def latest_epoch(self) -> Optional[dict]:
         row = self.conn.execute("SELECT * FROM grid_epoch ORDER BY id DESC LIMIT 1").fetchone()
         return dict(row) if row else None
 
+    def recovery_journal_digest(self):
+        """Bind independent checks to the same persisted account and facts."""
+        facts = dict(orders=self.all_orders(), fills=self.all_fills(),
+                     protections=[dict(row) for row in self.conn.execute(
+                         "SELECT * FROM protection ORDER BY client_algo_id")],
+                     epoch=self.latest_epoch(),
+                     identity=[tuple(row) for row in self.conn.execute(
+                         "SELECT key,value FROM schema_meta WHERE key IN "
+                         "('account_identity','grid_lock_origin') ORDER BY key")])
+        return hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()
+
     def finish_position_recovery(self, locked_at_ms: int, epoch_id: int, checked_trades: int,
-                                 recovered_at_ms: int, *, reason=POSITION_MISMATCH_LOCK) -> bool:
+                                 recovered_at_ms: int, *, reason=POSITION_MISMATCH_LOCK,
+                                 journal_digest=None) -> bool:
         """Commit the scoped unlock and the fresh-signal barrier together."""
-        if reason not in (POSITION_MISMATCH_LOCK, FILL_HANDLING_LOCK, "position unavailable while exiting"):
+        if reason not in SETTLED_TECHNICAL_LOCKS | {
+                POSITION_MISMATCH_LOCK, FILL_HANDLING_LOCK, "position unavailable while exiting"}:
             return False
         self.conn.execute("BEGIN IMMEDIATE")
         try:
@@ -496,8 +545,14 @@ class DecisionStore:
                 and epoch is not None and epoch["id"] == epoch_id and epoch["status"] == "CLOSED"
                 and self.active_epoch_id() is None and not self.active_orders()
                 and not self.active_protections()
+                and (journal_digest is None or self.recovery_journal_digest() == journal_digest)
             )
             if recovered:
+                recovery = dict(epoch_id=epoch_id, locked_at_ms=locked_at_ms,
+                                recovered_at_ms=recovered_at_ms, checked_trades=checked_trades,
+                                reason=reason, journal_digest=journal_digest)
+                self.conn.execute("INSERT INTO schema_meta VALUES(?,?)", (
+                    "grid_recovery:%s:%s" % (epoch_id, locked_at_ms), json.dumps(recovery)))
                 self.conn.execute("UPDATE engine_state SET state='FLAT',lock_reason=NULL,updated_at_ms=? WHERE id=1",
                                   (recovered_at_ms,))
                 self.conn.executemany("INSERT OR REPLACE INTO schema_meta VALUES(?,?)", (
