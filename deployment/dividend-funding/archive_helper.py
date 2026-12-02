@@ -7,7 +7,7 @@ embedded into the public image.
 import argparse,contextlib,fcntl,hashlib,json,re,sys,time
 from pathlib import Path
 BUNDLE=Path(__file__).resolve().parents[2];sys.path.insert(0,str(BUNDLE))
-from scripts.dividend_release import candidate_body,require,validate_plan
+from scripts.dividend_release import candidate_body,require,validate_plan,result_from_logs
 from scripts.deploy_full_regression import create_container,inspect,run,write_private
 ROOT=Path('/root/trading_system')
 
@@ -60,7 +60,7 @@ def main():
             run('docker','stop','-t','30',ident,timeout=60);raise RuntimeError('bounded archive verification timed out')
         output=run('docker','logs',ident,timeout=60);write_private(state/'stdout.json',{'stdout':output})
         require(live['State']['ExitCode']==0,'archive helper failed; originals/evidence retained')
-        result=json.loads(output.splitlines()[-1]);require(result['manifest_sha256']==plan['archive_manifest_sha256'],'helper result pin mismatch')
+        result=result_from_logs(output,dict(manifest_sha256=plan['archive_manifest_sha256'],source='verified_historical_fapi',dry_run=not args.apply))
         require(inspect(spec['container'])['Id']==old['Id'],'live collector changed')
         write_private(state/'result.json',result)
         # The helper is a completed one-shot, not a replacement for the live

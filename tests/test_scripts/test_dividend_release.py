@@ -82,3 +82,11 @@ def test_grid_probe_reads_final_proof_after_normal_client_startup_log(tmp_path,m
     monkeypatch.setattr(module,'run',lambda *a,**kw:'normal client initialization\n'+json.dumps(proof))
     module.grid_probe(tmp_path,'proof.json')
     assert json.loads((tmp_path/'proof.json').read_text())==proof
+
+
+def test_archive_result_survives_database_shutdown_logs_and_rejects_ambiguity():
+    row=dict(manifest_sha256='a'*64,source='verified_historical_fapi',dry_run=True,new_income=1)
+    logs='client started\n'+json.dumps(row)+'\ndatabase connection closed'
+    assert release.result_from_logs(logs,dict(source='verified_historical_fapi',dry_run=True))==row
+    with pytest.raises(RuntimeError):release.result_from_logs(logs+'\n'+json.dumps(row),dict(source='verified_historical_fapi'))
+    with pytest.raises(RuntimeError):release.result_from_logs(logs,dict(dry_run=False))

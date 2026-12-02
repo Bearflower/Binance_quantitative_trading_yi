@@ -22,6 +22,17 @@ def require(ok,message):
     if not ok:raise RuntimeError(message)
 
 
+def result_from_logs(output, required):
+    """Select one typed result; normal startup/shutdown logs are not evidence."""
+    matches=[]
+    for line in output.splitlines():
+        try:value=json.loads(line)
+        except ValueError:continue
+        if isinstance(value,dict) and all(value.get(k)==v for k,v in required.items()):matches.append(value)
+    require(len(matches)==1,'missing or ambiguous structured result')
+    return matches[0]
+
+
 def validate_plan(plan):
     services=plan['services'];images=plan['images']
     require(len(services)==len(TARGETS) and {s['container'] for s in services}==TARGETS,'unexpected service scope')
