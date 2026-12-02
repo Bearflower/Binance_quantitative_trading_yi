@@ -20,16 +20,18 @@ import asyncio
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from shared.accounting.economic_ledger import INCOME_TYPES, INCOME_COMPONENTS
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from types import SimpleNamespace
 
 from shared.accounting.account_cutover import account_cutover_ms, order_epoch
 from shared.accounting.income_integrity import require_income_integrity
 from shared.accounting.report_reader import read_monthly_economic_report
-from .decision_capture import canonical_payload
+from .decision_capture import canonical_payload, _normalize
 from .equity_evidence import (
     attribute_funding_from_inventory, canonical, order_key, order_owners, owned_fill_positions, prove_positions,
 )
@@ -43,6 +45,10 @@ DEFAULT_OUTPUT = '/app/logs/hrs-acceptance.json'
 # Reporter has a 256 MiB container. Reject oversized sources before JSON decode;
 # these are availability limits, never permission to omit a source and qualify.
 MAX_SOURCE_PAYLOAD_BYTES = 4 * 1024 * 1024
+# 只有经过完整报告内存验证的配置才允许扩大单条读取预算。
+MAX_CONFIGURED_SOURCE_PAYLOAD_BYTES = 8 * 1024 * 1024
+# 字节限制不能约束小对象数量；解析前额外限制结构复杂度。
+MAX_SOURCE_STRUCTURE_TOKENS = 250_000
 MAX_RETAINED_EVIDENCE_BYTES = 8 * 1024 * 1024
 MAX_PARENT_PAYLOAD_BYTES = 8 * 1024 * 1024
 MAX_SOURCE_ROWS = 20000
@@ -77,10 +83,37 @@ def _audit_time(value):
 
 
 def _object(value):
+    if isinstance(value, str):
+        _check_source_structure(value)
     result = json.loads(value) if isinstance(value, str) else value
     if not isinstance(result, dict):
         raise ValueError('object_unproven')
     return result
+
+
+def _check_source_structure(value):
+    """只计字符串外的结构符号，避免解码高密度 JSON 时先耗尽内存。"""
+    count = 0
+    position = 0
+    token = re.compile(r'["{\[,:]')
+    while match := token.search(value, position):
+        position = match.end()
+        if match.group() == '"':
+            # 用 C 层字符串查找跳过大段文本，避免逐字符 Python 扫描。
+            while True:
+                end = value.find('"', position)
+                if end < 0:
+                    return  # 语法有效性仍由后续 JSON 解码器判定。
+                slash = end - 1
+                while slash >= position and value[slash] == '\\':
+                    slash -= 1
+                position = end + 1
+                if (end - slash - 1) % 2 == 0:
+                    break
+        else:
+            count += 1
+            if count > MAX_SOURCE_STRUCTURE_TOKENS:
+                raise ReportEvidenceLimitExceeded('report_source_structure_budget_exceeded')
 
 
 def _number(value):
@@ -746,8 +779,67 @@ def _engineering_checks(lifecycle, evidence, through, account_id, *, budget_sour
     return checks
 
 
+# A scan context is a parent of a budget, execution or protection record.
+# The technical 24-hour reader separately verifies every scan in its window.
+LIFECYCLE_EVIDENCE_SQL = """
+WITH children AS MATERIALIZED (
+    SELECT run_id,evidence_id FROM hrs.hrs_decision_evidence
+    WHERE event_time >= $1 AND available_at <= $2
+      AND (kind IN ('entry_budget_reserved','order_execution_result','protection_order_ack','protection_order_observation')
+           OR (kind='entry_stage_inputs' AND payload->>'stage' IN ('reservation_success','reservation_inventory')))
+)
+SELECT evidence_id,run_id,kind,symbol,event_time,available_at,payload_sha256,payload,recorded_at
+FROM hrs.hrs_decision_evidence
+WHERE event_time >= $1 AND available_at <= $2
+  AND (evidence_id IN (SELECT evidence_id FROM children)
+       OR (kind='scan_start' AND run_id IN (SELECT run_id FROM children)))
+"""
+
+
+# Digests bind the original fill, both reviewed income identities and the source
+# file hashes in their receipts (handoff-report.json and rotated-proof-main.json).
+# This exception certifies the economic owner of two individual PM closing fills.
+_PM_FLATTEN_REVIEWS = {
+    ('ETHUSDT', 9067890604): '6b6791bbd4ce29123f615818508e29b12d6fe010bfabdef66b3a9c82d7189139',
+    ('XRPUSDT', 3432517380): '66579f23d440bbb32e2d96f51e040a29f063b50a9bf81d89bc876ffb79c56009',
+}
+
+
+async def _reviewed_flatten_fills(connection, account, fills):
+    if (account != 'default' or account_cutover_ms(account) != 1795582464000
+            or os.getenv('BINANCE_ACCOUNT_MODE') != 'classic' or os.getenv('USE_UNIFIED_ACCOUNT') != 'false'):
+        return {}
+    candidates = [f for f in fills if (f['symbol'], f['trade_id']) in _PM_FLATTEN_REVIEWS]
+    if not candidates:
+        return {}
+    reviews = defaultdict(list)
+    for raw in await connection.fetch("""
+SELECT i.account_id, i.symbol, i.trade_id, i.income_type, i.tran_id,
+       i.income, i.asset, i.event_time_utc, r.strategy, r.reviewed_by, r.evidence
+FROM trading.execution_fact_income i
+JOIN trading.reviewed_income_attribution r
+  ON (r.account_id, r.symbol, r.income_type, r.tran_id, r.income, r.asset, r.event_time_utc)
+   = (i.account_id, i.symbol, i.income_type, i.tran_id, i.income, i.asset, i.event_time_utc)
+WHERE i.account_id=$1 AND i.trade_id=ANY($2::bigint[])
+ORDER BY i.symbol, i.trade_id, i.income_type, i.tran_id
+""", account, [f['trade_id'] for f in candidates]):
+        review = dict(raw)
+        key = (review['symbol'], review['trade_id'])
+        if key in _PM_FLATTEN_REVIEWS:
+            if isinstance(review['evidence'], str):
+                review['evidence'] = json.loads(review['evidence'])
+            reviews[key].append(review)
+    result = {}
+    for fill in candidates:
+        key = (fill['symbol'], fill['trade_id'])
+        records = reviews[key]
+        if canonical_payload(dict(fill=fill, reviews=records))[1] == _PM_FLATTEN_REVIEWS[key]:
+            result[key] = records[0]['strategy']
+    return result
+
+
 def reconcile_lifecycles(fills, orders, incomes, economic, *, account_id,
-        inception, through, anchor_certified=False, opening_inventory=(), decision_evidence=(), budget_source_archives=()):
+        inception, through, anchor_certified=False, opening_inventory=(), decision_evidence=(), budget_source_archives=(), reviewed_fill_owners=None):
     """Observe actual signed fill legs, then attach uniquely reconciled incomes.
 
     Opening positions are tracked to flat but excluded: their entry predates this
@@ -778,6 +870,9 @@ def reconcile_lifecycles(fills, orders, incomes, economic, *, account_id,
     for row in sorted(unique.values(), key=lambda r: (_time(r['trade_time_utc']), str(r['symbol']), int(r['trade_id']))):
         symbol, at = row['symbol'], _time(row['trade_time_utc'])
         ownership = owners.get(order_key(account_id,row), set())
+        reviewed = (reviewed_fill_owners or {}).get((symbol, row['trade_id']))
+        if reviewed is not None:
+            ownership = ownership | {reviewed}
         if len(ownership) != 1:
             reasons.add('fill_owner_unproven')
             continue
@@ -854,7 +949,7 @@ def reconcile_lifecycles(fills, orders, incomes, economic, *, account_id,
         if len(matches) > 1:
             reasons.add('income_lifecycle_ambiguous')
         elif matches:
-            component = {'REALIZED_PNL': 'realized_pnl_usdt', 'COMMISSION': 'commission_usdt', 'FUNDING_FEE': 'funding_usdt'}.get(source['income_type'])
+            component = INCOME_COMPONENTS.get(source['income_type'])
             if component is None:
                 reasons.add('unsupported_lifecycle_income_type')
             else:
@@ -888,21 +983,51 @@ class _Reader:
         return await self.connection.fetch(sql, *args)
 
 
+def _source_payload_limit():
+    raw = os.getenv('HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES')
+    if raw is None:
+        return MAX_SOURCE_PAYLOAD_BYTES
+    if not raw.isascii() or not raw.isdecimal() or not 0 < int(raw) <= MAX_CONFIGURED_SOURCE_PAYLOAD_BYTES:
+        raise ValueError('report_source_budget_configuration_invalid')
+    return int(raw)
+
+
+def _source_digest(payload):
+    """沿用原始规范化契约，增量校验，避免完整编码字符串和字节副本。"""
+    digest = hashlib.sha256()
+    encoder = json.JSONEncoder(sort_keys=True, separators=(',', ':'),
+                               allow_nan=False, ensure_ascii=False)
+    for chunk in encoder.iterencode(_normalize(payload)):
+        digest.update(chunk.encode('utf-8'))
+    return digest.hexdigest()
+
+
+def _source_error_code(exc):
+    # 只输出内部固定诊断码；数据库异常文本可能携带连接或业务信息。
+    known = {'report_source_budget_configuration_invalid',
+             'report_source_payload_budget_exceeded', 'report_source_row_budget_exceeded',
+             'report_retained_evidence_budget_exceeded', 'report_parent_payload_budget_exceeded',
+             'report_source_structure_budget_exceeded'}
+    code = exc.args[0] if exc.args else None
+    return code if isinstance(code, str) and code in known else None
+
+
 def _source_payload_bytes(row):
+    limit = _source_payload_limit()
     size = row.get('source_payload_bytes')
     if type(size) is int:
-        if size < 0 or size > MAX_SOURCE_PAYLOAD_BYTES:
+        if size < 0 or size > limit:
             raise ReportEvidenceLimitExceeded('report_source_payload_budget_exceeded')
         return size
     payload = row['payload']
     if isinstance(payload, str):
         # A cheap character check precedes UTF-8 encoding of unexpected adapters.
-        if len(payload) > MAX_SOURCE_PAYLOAD_BYTES:
+        if len(payload) > limit:
             raise ReportEvidenceLimitExceeded('report_source_payload_budget_exceeded')
         size = len(payload.encode('utf-8'))
     else:
         size = len(canonical_payload(payload)[0].encode('utf-8'))
-    if size > MAX_SOURCE_PAYLOAD_BYTES:
+    if size > limit:
         raise ReportEvidenceLimitExceeded('report_source_payload_budget_exceeded')
     return size
 
@@ -916,7 +1041,7 @@ async def _bounded_source_rows(connection, sql, *args, columns, recorded_at=Fals
     selection = ','.join('report_source.' + field for field in fields)
     size = 'octet_length(report_source.payload::text)'
     bounded = f"""SELECT {selection},
-        CASE WHEN {size} <= {MAX_SOURCE_PAYLOAD_BYTES} THEN report_source.payload ELSE NULL END AS payload,
+        CASE WHEN {size} <= {_source_payload_limit()} THEN report_source.payload ELSE NULL END AS payload,
         {size} AS source_payload_bytes FROM ({sql}) AS report_source"""
     if order_by:
         bounded += ' ORDER BY ' + order_by
@@ -935,7 +1060,7 @@ def _compact_record(raw):
     row = dict(raw)
     _source_payload_bytes(row)
     payload = _object(row['payload'])
-    valid = canonical_payload(payload)[1] == row['payload_sha256']
+    valid = _source_digest(payload) == row['payload_sha256']
     row['source_payload_sha256'] = row['payload_sha256']
     if row.get('kind') == 'scan_start':
         # Both technical and lifecycle consumers use the complete entry policy;
@@ -1124,14 +1249,10 @@ async def build_report(db, *, as_of=None, account_id=None):
                     if not inception <= through <= now or (now-through).total_seconds() > 120:
                         raise ValueError('reconciled_source_stale_or_noncausal')
                     proof = _object(anchor['opening_evidence'])
-                    lifecycle_evidence = await _read_evidence(connection, '''SELECT evidence_id,run_id,kind,symbol,event_time,available_at,payload_sha256,payload,recorded_at
-                        FROM hrs.hrs_decision_evidence WHERE event_time >= $1 AND available_at <= $2
-                        AND (kind=ANY($3::text[]) OR (kind='entry_stage_inputs' AND payload->>'stage' IN ('reservation_success','reservation_inventory')))''', inception, through,
-                        ['scan_start','entry_budget_reserved','order_execution_result','protection_order_ack',
-                         'protection_order_observation'])
+                    lifecycle_evidence = await _read_evidence(connection, LIFECYCLE_EVIDENCE_SQL, inception, through)
                     incomes = [dict(r) for r in await connection.fetch('''SELECT account_id,symbol,trade_id,tran_id,income_type,income,asset,event_time_utc
                         FROM trading.execution_fact_income WHERE account_id=$1 AND event_time_utc > $2 AND event_time_utc <= $3
-                        AND income_type=ANY($4::text[])''', account, inception, through, ['COMMISSION','REALIZED_PNL','FUNDING_FEE'])]
+                        AND income_type=ANY($4::text[])''', account, inception, through, list(INCOME_TYPES))]
                     economic = await read_monthly_economic_report(_Reader(connection), account,
                         int(inception.timestamp()*1000)+1, int(through.timestamp()*1000)+1, include_reviewed_overrides=True)
                     archive = None
@@ -1160,10 +1281,15 @@ async def build_report(db, *, as_of=None, account_id=None):
                         inception=inception, through=through, fills=fills, orders=owners,
                         opening_inventory=proof.get('opening_inventory', ()),
                         funding_source_rows=funding_rows,funding_source_count=funding_count)
+                    reviews = await _reviewed_flatten_fills(connection, account, fills)
                     financial = reconcile_lifecycles(fills, owners, incomes, economic,
                         account_id=account, inception=inception, through=through,
                         anchor_certified=proof.get('account_flat_anchor_certified') is True or proof.get('opening_inventory_certified') is True,
-                        opening_inventory=proof.get('opening_inventory', ()), decision_evidence=lifecycle_evidence)
+                        opening_inventory=proof.get('opening_inventory', ()), decision_evidence=lifecycle_evidence,
+                        reviewed_fill_owners=reviews)
+                    financial['income_coverage_gaps'] = economic.get('coverage_gaps', [])
+                    financial['reviewed_flatten_fills'] = [dict(symbol=symbol, trade_id=str(trade_id), strategy=owner)
+                        for (symbol, trade_id), owner in sorted(reviews.items())]
                     budget_archives = await _read_budget_sources(connection,financial,lifecycle_evidence,account,through)
                     if budget_archives:
                         _refresh_sample_engineering(financial,lifecycle_evidence,through,account,budget_archives)
@@ -1171,6 +1297,9 @@ async def build_report(db, *, as_of=None, account_id=None):
                 result['database_snapshot_coherent'] = True
     except Exception as exc:
         result['source_error_type'] = type(exc).__name__
+        code = _source_error_code(exc)
+        if code:
+            result['source_error_code'] = code
         # Never retain stale passing financial evidence after a failed snapshot.
         financial = reconcile_lifecycles([], [], [], {}, account_id=account, inception=now, through=now)
     if technical is None:

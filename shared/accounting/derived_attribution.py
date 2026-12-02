@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from shared.accounting.account_cutover import account_cutover_ms, order_epoch
 from shared.accounting.position_replay import owner_at
+from shared.accounting.economic_ledger import FUNDING_TYPES
 
 
 def _decimal(value):
@@ -26,7 +27,7 @@ def derive_income(income, fills_by_trade_id, order_evidence, replay):
     kind = str(income.get("income_type") or "")
     account_id, symbol = str(income["account_id"]), str(income["symbol"])
     event_time = income["event_time_utc"]
-    if kind == "FUNDING_FEE":
+    if kind in FUNDING_TYPES:
         if replay is None:
             return None, "position_unverified"
         strategy, reason = owner_at(replay, event_time)

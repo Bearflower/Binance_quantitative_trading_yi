@@ -21,7 +21,7 @@ import time
 
 from shared.binance_account_mode import configured_pm, verify_cutover_ledger
 from shared.accounting.derived_attribution import derive_income
-from shared.accounting.economic_ledger import INCOME_TYPES, coverage_gaps
+from shared.accounting.economic_ledger import INCOME_TYPES, coverage_gaps, income_windows
 from shared.accounting.account_cutover import (FILL_SOURCES, INCOME_SOURCES, account_cutover_ms, coverage_watermark, observed_symbol_windows, order_epoch)
 from shared.accounting.historical_funding import recover_from_checkpoint
 from shared.accounting.order_evidence import resolve_order_owner
@@ -110,10 +110,10 @@ def _same_derivation(old, new):
 
 def verified_fact_cutoff(cursors, account_id, start_ms, target_ms, symbols):
     """Return the common contiguous exchange-fact watermark."""
-    streams = [(INCOME_SOURCES, kind, None) for kind in INCOME_TYPES]
-    streams.extend((FILL_SOURCES, None, symbol) for symbol in symbols)
-    return min(coverage_watermark(cursors, account_id, start_ms, target_ms, sources, kind, symbol)
-               for sources, kind, symbol in streams)
+    streams = [(INCOME_SOURCES, kind, None, left) for kind, left in income_windows(start_ms,target_ms)]
+    streams.extend((FILL_SOURCES, None, symbol, start_ms) for symbol in symbols)
+    return min(coverage_watermark(cursors, account_id, left, target_ms, sources, kind, symbol)
+               for sources, kind, symbol, left in streams)
 
 
 async def verified_position_at_cutoff(client, symbol, cutoff_ms):

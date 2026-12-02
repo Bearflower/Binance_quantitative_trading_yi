@@ -28,7 +28,7 @@ class DB:
 def report(complete=True):
     return dict(account_coverage_complete=complete, strategy_attribution_complete=False,
                 account_usdt_total='5', report_id='old', end_ms=2000, start_ms=1000,
-                account_id='main', report_version='exchange-income-v1', coverage_gaps=[])
+                account_id='main', report_version='exchange-income-v2', coverage_gaps=[])
 
 @pytest.mark.asyncio
 async def test_publish_verified_snapshot_and_activate_in_one_transaction():
@@ -51,7 +51,7 @@ async def test_derived_reader_is_enabled_only_by_release_flag(monkeypatch):
     with patch('shared.accounting.published_report.read_monthly_economic_report', AsyncMock(return_value=report())) as reader:
         result = await read_published_report(db, 'main', 1000, 2000, 'month:1970-01')
     assert reader.await_args.kwargs['include_derived_attribution'] is True
-    assert result['report_version'] == 'exchange-income-v1-derived-v1'
+    assert result['report_version'] == 'exchange-income-v2-derived-v1'
 
 @pytest.mark.asyncio
 async def test_failed_refresh_retains_last_verified_run_explicitly_stale():
@@ -104,6 +104,6 @@ async def test_explicit_reviewed_consumer_selects_canonical_derived_report_witho
     db=DB()
     with patch('shared.accounting.published_report.read_monthly_economic_report',AsyncMock(return_value=report())) as reader:
         result=await read_published_report(db,'main',1000,2000,'month:1970-01',include_derived_attribution=True)
-    assert result['report_version']=='exchange-income-v1-derived-v1'
-    assert db.connection.fetchrow.await_args.args[-1]=='exchange-income-v1-derived-v1'
+    assert result['report_version']=='exchange-income-v2-derived-v1'
+    assert db.connection.fetchrow.await_args.args[-1]=='exchange-income-v2-derived-v1'
     assert reader.await_args.kwargs['include_derived_attribution'] is True

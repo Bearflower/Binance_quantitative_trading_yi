@@ -7,6 +7,7 @@ flows; capital snapshots supply denominators, never replace exchange income.
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from shared.accounting.economic_ledger import FUNDING_TYPES
 
 from shared.performance_metrics import annualized_sharpe, max_drawdown_ratio
 
@@ -273,7 +274,7 @@ def verified_lifecycle_stats(report, baselines, fills, owners, incomes,
     for closure in closures:
         funding_unverified = False
         for event in report.get("events", []):
-            if (event.get("income_type") != "FUNDING_FEE" or event.get("symbol") != closure["symbol"]
+            if (event.get("income_type") not in FUNDING_TYPES or event.get("symbol") != closure["symbol"]
                     or not event.get("event_time_utc")):
                 continue
             event_time = datetime.fromisoformat(event["event_time_utc"])

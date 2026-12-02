@@ -9,7 +9,7 @@ import json
 from typing import Any
 
 from shared.accounting.account_cutover import account_cutover_ms, observed_symbol_windows, order_epoch
-from shared.accounting.economic_ledger import add_mode_segments, build_economic_report, coverage_gaps
+from shared.accounting.economic_ledger import INCOME_TYPES, add_mode_segments, build_economic_report, coverage_gaps
 
 
 BEIJING = timezone(timedelta(hours=8))
@@ -101,7 +101,7 @@ async def read_monthly_economic_report(
     end = datetime.fromtimestamp(end_ms / 1000, timezone.utc)
     incomes = [dict(row) for row in await db.fetch_all(
         _INCOME_SQL, account_id, start, end,
-        ["REALIZED_PNL", "COMMISSION", "FUNDING_FEE"],
+        list(INCOME_TYPES),
     )]
     trade_ids = sorted({int(row["trade_id"]) for row in incomes if row.get("trade_id") is not None})
     symbols = sorted({str(row["symbol"]) for row in incomes if row.get("symbol")})
@@ -174,6 +174,6 @@ async def read_monthly_economic_report(
         ],
     })
     add_mode_segments(report, cutover)
-    report["report_version"] = "exchange-income-v1"
+    report["report_version"] = "exchange-income-v2"
     report["report_id"] = hashlib.sha256(json.dumps(report, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return report

@@ -21,7 +21,7 @@ from scripts.export_execution_facts import (
 
 
 MAX_CHUNK_MS = 7 * 24 * 60 * 60 * 1000
-INCOME_TYPES = ("REALIZED_PNL", "COMMISSION", "FUNDING_FEE")
+from shared.accounting.economic_ledger import INCOME_TYPES, income_windows
 BEIJING = timezone(timedelta(hours=8))
 _SYMBOL_SQL = (
     "SELECT DISTINCT symbol FROM trading.trade_records "
@@ -64,8 +64,8 @@ async def collect_window(
     fill_count = 0
 
     for left, right in windows:
-        for kind in INCOME_TYPES:
-            result = await exporter.export_income(left, right, income_type=kind)
+        for kind, income_left in income_windows(left,right+1):
+            result = await exporter.export_income(income_left, right, income_type=kind)
             income_count += len(result.records)
             symbols.update(str(row.symbol) for row in result.records if row.symbol)
             if result.errors or not result.page_complete:

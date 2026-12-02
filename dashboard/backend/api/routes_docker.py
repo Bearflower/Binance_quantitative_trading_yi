@@ -161,7 +161,7 @@ async def get_overview(
     
     返回所有策略的汇总统计数据
     """
-    cache_key = f"exchange-income-v1:overview:{type}"
+    cache_key = f"exchange-income-v2:overview:{type}"
     
     cached_data = None  # immutable ledger publication owns caching
     if cached_data:
@@ -228,7 +228,7 @@ async def get_strategies(
     
     返回所有策略的统计数据
     """
-    cache_key = f"exchange-income-v1:strategies:{type}"
+    cache_key = f"exchange-income-v2:strategies:{type}"
     
     cached_data = None  # immutable ledger publication owns caching
     if cached_data:
@@ -277,7 +277,7 @@ async def get_strategy_detail(
     
     返回单个策略的详细统计数据
     """
-    cache_key = f"exchange-income-v1:strategy:{strategy_id}:{type}"
+    cache_key = f"exchange-income-v2:strategy:{strategy_id}:{type}"
     
     cached_data = None  # immutable ledger publication owns caching
     if cached_data:
@@ -334,7 +334,7 @@ async def get_strategy_symbols(
     
     返回策略下所有交易对的统计数据
     """
-    cache_key = f"exchange-income-v1:symbols:{strategy_id}:{type}"
+    cache_key = f"exchange-income-v2:symbols:{strategy_id}:{type}"
     
     cached_data = None  # immutable ledger publication owns caching
     if cached_data:
@@ -428,7 +428,7 @@ async def get_trend(
     
     返回收益趋势数据
     """
-    cache_key = f"exchange-income-v1:trend:{type}:{days}"
+    cache_key = f"exchange-income-v2:trend:{type}:{days}"
     
     cached_data = None  # immutable ledger publication owns caching
     if cached_data:

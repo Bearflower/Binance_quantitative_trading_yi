@@ -26,7 +26,7 @@ async def test_fresh_verified_run_reused_without_reading_or_writing_facts():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('changed',[
-    {'account_id':'another-account'}, {'start_ms':999}, {'report_version':'legacy'},
+    {'account_id':'another-account'}, {'start_ms':999}, {'report_version':'legacy'}, {'report_version':'exchange-income-v1'},
     {'account_coverage_complete':False}, {'end_ms':2001}, {'end_ms':1999},
 ])
 async def test_invalid_cached_identity_never_becomes_verified_fallback(changed):

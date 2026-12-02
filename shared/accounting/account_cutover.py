@@ -1,8 +1,8 @@
 """同一交易账户由 PM 切到经典合约，切点毫秒属于经典模式。"""
 import os
 
-INCOME_SOURCES = ("um/income", "fapi/income")
-FILL_SOURCES = ("userTrades", "fapi/userTrades")
+INCOME_SOURCES = ("um/income", "fapi/income", "fapi/pm-archive-income")
+FILL_SOURCES = ("userTrades", "fapi/userTrades", "fapi/pm-archive-userTrades")
 
 
 def classic_cutover_ms():
@@ -56,11 +56,12 @@ def coverage_watermark(rows, account_id, start, end, sources, kind, symbol):
                 or row.get("request_status") != "ok" or row.get("covered_until_ms") is None):
             continue
         left, right = int(row["window_start_ms"]), int(row["covered_until_ms"])
-        if row["source"] == sources[0]:
+        archived_pm = len(sources) > 2 and row["source"] == sources[2] and cutover is not None
+        if row["source"] == sources[0] or archived_pm:
             if cutover is not None:
                 # 存量系统以 covered_until_ms 作为保守水位。切点前最后一毫秒
                 # 已实际采集，允许与经典首毫秒拼接。
-                right = min(right + int(right == cutover - 1), cutover)
+                right = min(right + (1 if archived_pm else int(right == cutover - 1)), cutover)
         elif row["source"] == sources[1] and cutover is not None:
             left = max(left, cutover)
         else:

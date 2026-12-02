@@ -8,6 +8,7 @@ signed exchange fills and durable order owners. Unsupported evidence stays block
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Context, Decimal, DecimalException, ROUND_HALF_UP, localcontext
+from shared.accounting.economic_ledger import FUNDING_TYPES, INCOME_COMPONENTS, INCOME_EVENT_KINDS
 import hashlib
 import json
 
@@ -82,8 +83,9 @@ class AllocationEvidence:
     source: dict
 
 
-def allocation_evidence(row, as_of):
-    if not row or str(row.get('month', ''))[:7] != as_of.astimezone(SHANGHAI).strftime('%Y-%m'):
+def allocation_evidence(row, as_of, *, allocation_month=None):
+    month = allocation_month or as_of.astimezone(SHANGHAI).strftime('%Y-%m')
+    if not row or str(row.get('month', ''))[:7] != month:
         raise EvidenceBlocked('allocation_month_missing')
     entries = json.loads(row['entries'], parse_float=Decimal) if isinstance(row.get('entries'), str) else row.get('entries')
     if not isinstance(entries, list):
@@ -109,7 +111,7 @@ def attributed_incomes(report, account, segment):
         raise EvidenceBlocked('income_or_fill_coverage_incomplete')
     events = []
     seen = {}
-    kinds = {'REALIZED_PNL': 'realized_pnl', 'COMMISSION': 'fee', 'FUNDING_FEE': 'funding'}
+    kinds = INCOME_EVENT_KINDS
     for row in report.get('events', ()):
         if row.get('account_id') != account or row.get('asset') != 'USDT' or row.get('reason') or not row.get('strategy'):
             raise EvidenceBlocked('income_attribution_unproven')
@@ -452,7 +454,7 @@ def attribute_funding_from_inventory(report,account,as_of,fills,orders,opening_i
     changed=set()
     proofs=[]
     for event in events:
-        if event.get('strategy') or event.get('income_type')!='FUNDING_FEE' or event.get('reason')!='funding_owner_unproven':
+        if event.get('strategy') or event.get('income_type') not in FUNDING_TYPES or event.get('reason')!='funding_owner_unproven':
             continue
         if event.get('account_id')!=account or event.get('asset')!='USDT' or not event.get('event_time_utc'):
             continue
@@ -499,7 +501,7 @@ def attribute_funding_from_inventory(report,account,as_of,fills,orders,opening_i
         if not event.get('strategy'):
             continue
         bucket=totals.setdefault(event['strategy'],dict(realized_pnl_usdt=Decimal(0),commission_usdt=Decimal(0),funding_usdt=Decimal(0),net_usdt=Decimal(0)))
-        component={'REALIZED_PNL':'realized_pnl_usdt','COMMISSION':'commission_usdt','FUNDING_FEE':'funding_usdt'}[event['income_type']]
+        component=INCOME_COMPONENTS[event['income_type']]
         amount=number(event['amount'],'funding_income_amount')
         bucket[component]+=amount
         bucket['net_usdt']+=amount
@@ -660,7 +662,7 @@ def require_funding_publication(account,start,as_of,fills,orders,current_invento
         rates=[row for row in published.get(symbol,()) if int(row.get('fundingTime',0))==int(due.timestamp()*1000)]
         if len(rates)>1:
             raise EvidenceBlocked('funding_rate_identity_conflict')
-        receipts=[row for row in report.get('events',()) if row.get('account_id')==account and row.get('symbol')==symbol and row.get('income_type')=='FUNDING_FEE' and row.get('strategy')=='hrs' and row.get('asset')=='USDT' and not row.get('reason') and row.get('tran_id') is not None and left<=datetime.fromisoformat(row['event_time_utc'])<=right]
+        receipts=[row for row in report.get('events',()) if row.get('account_id')==account and row.get('symbol')==symbol and row.get('income_type') in FUNDING_TYPES and row.get('strategy')=='hrs' and row.get('asset')=='USDT' and not row.get('reason') and row.get('tran_id') is not None and left<=datetime.fromisoformat(row['event_time_utc'])<=right]
         if len(receipts)==1 and str(receipts[0]['tran_id']) not in used:
             amount=number(receipts[0]['amount'],'funding_receipt_amount_invalid')
             if rates:

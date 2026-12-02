@@ -13,7 +13,23 @@ from decimal import Decimal
 from typing import Any, Iterable
 
 
-INCOME_TYPES = ("REALIZED_PNL", "COMMISSION", "FUNDING_FEE")
+INCOME_TYPES = ("REALIZED_PNL", "COMMISSION", "FUNDING_FEE", "SPECIAL_FUNDING_FEE")
+FUNDING_TYPES = frozenset(("FUNDING_FEE", "SPECIAL_FUNDING_FEE"))
+INCOME_COMPONENTS = {"REALIZED_PNL":"realized_pnl_usdt", "COMMISSION":"commission_usdt",
+                     "FUNDING_FEE":"funding_usdt", "SPECIAL_FUNDING_FEE":"funding_usdt"}
+INCOME_EVENT_KINDS = {"REALIZED_PNL":"realized_pnl", "COMMISSION":"fee",
+                      "FUNDING_FEE":"funding", "SPECIAL_FUNDING_FEE":"funding"}
+# Binance introduced TradFi dividend funding on 2026-09-10 UTC.
+SPECIAL_FUNDING_START_MS = 1788998400000
+
+
+def income_windows(start_ms, end_ms):
+    """Required income streams, without inventing pre-introduction history."""
+    for kind in INCOME_TYPES:
+        left = max(start_ms, SPECIAL_FUNDING_START_MS) if kind == "SPECIAL_FUNDING_FEE" else start_ms
+        if left < end_ms:
+            yield kind, left
+
 
 
 def _decimal(value: Any) -> Decimal:
@@ -107,11 +123,11 @@ def build_economic_report(
             reason = "non_usdt_asset"
         else:
             account_usdt += amount
-            component = {"REALIZED_PNL": "realized_pnl_usdt", "COMMISSION": "commission_usdt", "FUNDING_FEE": "funding_usdt"}.get(kind)
+            component = INCOME_COMPONENTS.get(kind)
             if component:
                 components[component] += amount
             components["net_usdt"] += amount
-            if kind == "FUNDING_FEE":
+            if kind in FUNDING_TYPES:
                 reason = "funding_owner_unproven"
             elif kind not in ("REALIZED_PNL", "COMMISSION"):
                 reason = "unsupported_income_type"
@@ -201,11 +217,7 @@ def build_economic_report(
         })
         if owner is not None:
             bucket = by_strategy[owner]
-            field = {
-                "REALIZED_PNL": "realized_pnl_usdt",
-                "COMMISSION": "commission_usdt",
-                "FUNDING_FEE": "funding_usdt",
-            }[kind]
+            field = INCOME_COMPONENTS[kind]
             bucket[field] += amount
             bucket["net_usdt"] += amount
         else:
@@ -248,11 +260,11 @@ def coverage_gaps(
         raise ValueError("时间窗口无效")
     rows = list(cursors)
     required = [
-        (INCOME_SOURCES, kind, None, f"income:{kind}") for kind in INCOME_TYPES
-    ] + [(FILL_SOURCES, None, sym, f"fills:{sym}") for sym in sorted(symbols)]
+        (INCOME_SOURCES, kind, None, f"income:{kind}", left) for kind, left in income_windows(start_ms,end_ms)
+    ] + [(FILL_SOURCES, None, sym, f"fills:{sym}", start_ms) for sym in sorted(symbols)]
     return [
-        label for sources, kind, symbol, label in required
-        if coverage_watermark(rows, account_id, start_ms, end_ms, sources, kind, symbol) < end_ms
+        label for sources, kind, symbol, label, left in required
+        if coverage_watermark(rows, account_id, left, end_ms, sources, kind, symbol) < end_ms
     ]
 
 
@@ -263,8 +275,7 @@ def add_mode_segments(report, cutover):
         return
     report["classic_cutover_ms"] = cutover
     segments = []
-    fields = {"REALIZED_PNL": "realized_pnl_usdt", "COMMISSION": "commission_usdt",
-              "FUNDING_FEE": "funding_usdt"}
+    fields = INCOME_COMPONENTS
     def empty():
         return dict.fromkeys((*fields.values(), "net_usdt"), Decimal("0"))
     for mode, left, right in (("pm", report["start_ms"], min(report["end_ms"], cutover)),

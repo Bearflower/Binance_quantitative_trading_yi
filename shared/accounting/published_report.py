@@ -10,11 +10,11 @@ import json
 import os
 
 from .income_integrity import income_account_lock, require_income_integrity
-from .economic_ledger import INCOME_TYPES
+from .economic_ledger import income_windows
 from .account_cutover import INCOME_SOURCES, account_cutover_ms, coverage_watermark
 from .report_reader import read_monthly_economic_report, _CURSOR_SQL
 
-REPORT_VERSION = 'exchange-income-v1'
+REPORT_VERSION = 'exchange-income-v2'
 REPORT_VERSIONS = (REPORT_VERSION, REPORT_VERSION + '-derived-v1')
 _ACTIVE_SQL = '''SELECT r.report, r.created_at FROM trading.ledger_report_active a
 JOIN trading.ledger_report_run r ON r.report_id = a.report_id
@@ -32,8 +32,8 @@ WHERE trading.ledger_report_active.end_ms <= EXCLUDED.end_ms'''
 
 
 def coverage_cutoff(rows, account_id, start, end):
-    return min(coverage_watermark(rows, account_id, start, end, INCOME_SOURCES, kind, None)
-               for kind in INCOME_TYPES)
+    return min(coverage_watermark(rows, account_id, left, end, INCOME_SOURCES, kind, None)
+               for kind, left in income_windows(start,end))
 
 
 class _SnapshotDB:

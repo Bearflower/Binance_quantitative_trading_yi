@@ -1,0 +1,340 @@
+{
+  "schema": 1,
+  "base_revision": "2886f62083b920890049434061bed296d72b10e8",
+  "ledger_version": "exchange-income-v2",
+  "permission_manifest_sha256": "377f59cd8e0fc52facedc68f275ca191eaf703bc42594dda70ca4f21ad7e2373",
+  "archive_manifest_sha256": "1552555839d165d557dd5197f08e6fa43dd4ba8f6b05268edbc1d13e5563216a",
+  "images": [
+    {
+      "name": "btc-eth",
+      "repository": "ghcr.io/bearflower/trading-btc-eth",
+      "base_image": "ghcr.io/bearflower/trading-btc-eth@sha256:80640f8afd891f911a15edf8660ef7d3c27d2fd5154460120f409c05da6d2813",
+      "base_image_id": "sha256:80640f8afd891f911a15edf8660ef7d3c27d2fd5154460120f409c05da6d2813",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
+        "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
+        "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
+        "shared/accounting/pm_archive_proof.py": null
+      }
+    },
+    {
+      "name": "btc-eth-aggressive",
+      "repository": "ghcr.io/bearflower/trading-btc-eth-aggr",
+      "base_image": "ghcr.io/bearflower/trading-btc-eth-aggr@sha256:131bb96ab45c997da82d2914003584d338879595835a6325c9f02bc4819271e0",
+      "base_image_id": "sha256:131bb96ab45c997da82d2914003584d338879595835a6325c9f02bc4819271e0",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
+        "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
+        "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
+        "shared/accounting/pm_archive_proof.py": null
+      }
+    },
+    {
+      "name": "new-coin",
+      "repository": "ghcr.io/bearflower/trading-new-coin",
+      "base_image": "ghcr.io/bearflower/trading-new-coin@sha256:f47f4226a1f9f6af8e200c88aa6e42a771f2466ab92b49bb303ca6e4f1a6eed3",
+      "base_image_id": "sha256:f47f4226a1f9f6af8e200c88aa6e42a771f2466ab92b49bb303ca6e4f1a6eed3",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
+        "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
+        "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
+        "shared/accounting/pm_archive_proof.py": null
+      }
+    },
+    {
+      "name": "grid",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "base_image": "ghcr.io/bearflower/trading-grid@sha256:7784e27acb6c349f346bdfe06682c3c4f65e0c00fab50a7d07f3dfb7152a1cb2",
+      "base_image_id": "sha256:7784e27acb6c349f346bdfe06682c3c4f65e0c00fab50a7d07f3dfb7152a1cb2",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "shared/accounting/pm_archive_proof.py": null
+      }
+    },
+    {
+      "name": "grid-executor",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "base_image": "ghcr.io/bearflower/trading-grid@sha256:acbc2e1a4d6c652507e6798802703420c3dcdc9b6e51de4fe28443a7ed577bb8",
+      "base_image_id": "sha256:acbc2e1a4d6c652507e6798802703420c3dcdc9b6e51de4fe28443a7ed577bb8",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "shared/accounting/pm_archive_proof.py": null
+      }
+    },
+    {
+      "name": "hrs",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:547da519cd644c467cb2379aea0185da977c1c64eabf5c91fa83cc5db0129ba2",
+      "base_image_id": "sha256:547da519cd644c467cb2379aea0185da977c1c64eabf5c91fa83cc5db0129ba2",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "dashboard/backend/api/routes_docker.py": "2958e05f2c8f9edfd9ffb4cd7dc8c2afa5efc57f7b158693ff23735a88c63781",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "scripts/collect_execution_facts.py": "913e2a20fce07d2ca8dfdeab88db285ebd76ddc88ec43dbeaa6a62cbecb5ac14",
+        "scripts/reconcile_income_attribution.py": "ec833dba2a5b15f61b2c57b070a946382ab8d66e6bcd8636a055a6e9642cf205",
+        "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
+        "strategies/hrs/equity_evidence.py": "038dd323aadb19a265260ae5b741e4a56f11adffd99ac69b348bf3788ffe7e6e",
+        "strategies/hrs/history_tolerance.py": "62812fb6a54e139e1b01e5f9c2424440fab34c0fea73e331e29f538f4d17e835",
+        "shared/accounting/pm_archive_proof.py": null,
+        "scripts/restore_pm_archive.py": null
+      }
+    },
+    {
+      "name": "market-cap",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:7bf99389e8b0a7364413665e3854df882b515db8e6feb23c3596ee447279f1c4",
+      "base_image_id": "sha256:7bf99389e8b0a7364413665e3854df882b515db8e6feb23c3596ee447279f1c4",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "dashboard/backend/api/routes_docker.py": "2958e05f2c8f9edfd9ffb4cd7dc8c2afa5efc57f7b158693ff23735a88c63781",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "scripts/collect_execution_facts.py": "913e2a20fce07d2ca8dfdeab88db285ebd76ddc88ec43dbeaa6a62cbecb5ac14",
+        "scripts/reconcile_income_attribution.py": "ec833dba2a5b15f61b2c57b070a946382ab8d66e6bcd8636a055a6e9642cf205",
+        "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
+        "strategies/hrs/equity_evidence.py": "038dd323aadb19a265260ae5b741e4a56f11adffd99ac69b348bf3788ffe7e6e",
+        "strategies/hrs/history_tolerance.py": "62812fb6a54e139e1b01e5f9c2424440fab34c0fea73e331e29f538f4d17e835",
+        "shared/accounting/pm_archive_proof.py": null,
+        "scripts/restore_pm_archive.py": null
+      }
+    },
+    {
+      "name": "ai-tuner",
+      "repository": "ghcr.io/bearflower/trading-ai-tuner",
+      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:99a0abcb1b61f6af58a8266b80ee601a99901be182d325b4adade50052f05ab3",
+      "base_image_id": "sha256:99a0abcb1b61f6af58a8266b80ee601a99901be182d325b4adade50052f05ab3",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "scripts/reconcile_income_attribution.py": "ec833dba2a5b15f61b2c57b070a946382ab8d66e6bcd8636a055a6e9642cf205",
+        "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
+        "strategies/hrs/equity_evidence.py": "038dd323aadb19a265260ae5b741e4a56f11adffd99ac69b348bf3788ffe7e6e",
+        "strategies/hrs/history_tolerance.py": "62812fb6a54e139e1b01e5f9c2424440fab34c0fea73e331e29f538f4d17e835",
+        "shared/accounting/pm_archive_proof.py": null
+      }
+    },
+    {
+      "name": "ai-tuner-snapshot",
+      "repository": "ghcr.io/bearflower/trading-ai-tuner",
+      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:b5db7ec0bec07165576b0e9a504595038b8acdc6698253bff2eef25ff56c469e",
+      "base_image_id": "sha256:b5db7ec0bec07165576b0e9a504595038b8acdc6698253bff2eef25ff56c469e",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "scripts/reconcile_income_attribution.py": "ec833dba2a5b15f61b2c57b070a946382ab8d66e6bcd8636a055a6e9642cf205",
+        "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
+        "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
+        "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
+        "shared/accounting/pm_archive_proof.py": null
+      }
+    },
+    {
+      "name": "ai-tuner-funding-schedule",
+      "repository": "ghcr.io/bearflower/trading-ai-tuner",
+      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:6bd42a89435d944bf5463513f8488483ea1b1200fad3d2093fb88f37dbf73b60",
+      "base_image_id": "sha256:6bd42a89435d944bf5463513f8488483ea1b1200fad3d2093fb88f37dbf73b60",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "scripts/reconcile_income_attribution.py": "ec833dba2a5b15f61b2c57b070a946382ab8d66e6bcd8636a055a6e9642cf205",
+        "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
+        "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
+        "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
+        "shared/accounting/pm_archive_proof.py": null
+      }
+    },
+    {
+      "name": "execution-facts",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:5532bfaf6b7e688fd38e473a33e81a37ad2ec53a40d4e76bb788e733cd881277",
+      "base_image_id": "sha256:5532bfaf6b7e688fd38e473a33e81a37ad2ec53a40d4e76bb788e733cd881277",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "dashboard/backend/api/routes_docker.py": "2958e05f2c8f9edfd9ffb4cd7dc8c2afa5efc57f7b158693ff23735a88c63781",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "scripts/collect_execution_facts.py": "913e2a20fce07d2ca8dfdeab88db285ebd76ddc88ec43dbeaa6a62cbecb5ac14",
+        "scripts/reconcile_income_attribution.py": "ec833dba2a5b15f61b2c57b070a946382ab8d66e6bcd8636a055a6e9642cf205",
+        "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
+        "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
+        "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
+        "shared/accounting/pm_archive_proof.py": null,
+        "scripts/restore_pm_archive.py": null
+      }
+    },
+    {
+      "name": "hrs-acceptance",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:a6060296042002c54af42184d291b3de39366c58ca2b99069d8a53a45a9c04a9",
+      "base_image_id": "sha256:a6060296042002c54af42184d291b3de39366c58ca2b99069d8a53a45a9c04a9",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "dashboard/backend/api/routes_docker.py": "2958e05f2c8f9edfd9ffb4cd7dc8c2afa5efc57f7b158693ff23735a88c63781",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "scripts/collect_execution_facts.py": "913e2a20fce07d2ca8dfdeab88db285ebd76ddc88ec43dbeaa6a62cbecb5ac14",
+        "scripts/reconcile_income_attribution.py": "ec833dba2a5b15f61b2c57b070a946382ab8d66e6bcd8636a055a6e9642cf205",
+        "strategies/hrs/acceptance_report.py": "796168d2abf73257bd10fba92f6f16cee01edceb4eea89d892d2aa877699e7f5",
+        "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
+        "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
+        "shared/accounting/pm_archive_proof.py": null,
+        "scripts/restore_pm_archive.py": null
+      }
+    },
+    {
+      "name": "dashboard-api",
+      "repository": "ghcr.io/bearflower/trading-dashboard-api",
+      "base_image": "ghcr.io/bearflower/trading-dashboard-api@sha256:2d108cc950d098a1379505497c8d4439224304bc230d23190d00adca8c881de1",
+      "base_image_id": "sha256:2d108cc950d098a1379505497c8d4439224304bc230d23190d00adca8c881de1",
+      "files": {
+        "shared/accounting/account_cutover.py": "592efec2653966aa3928013124a315cdab4877dffac167b7cfb2fb70095d9e49",
+        "dashboard/backend/api/routes_docker.py": "2958e05f2c8f9edfd9ffb4cd7dc8c2afa5efc57f7b158693ff23735a88c63781",
+        "shared/accounting/economic_ledger.py": "2492db38403d96a4ad1d9b0c33c7b1676a0c990f5c3a692ccf22e14423a34f9a",
+        "shared/accounting/published_report.py": "0257bebd1a949b87109cfe3e483cc60909331b3377fa7f054414e3f0c6a05910",
+        "shared/accounting/report_reader.py": "0cae9d2505b6d2da0f27022ecf06f0986e630e8e57ed3e39427f14ad595aa43d",
+        "shared/accounting/derived_attribution.py": "e4122e479f45ff1ef46df3c145c3ff280188ace682099e6a3f14d3aa25f87e52",
+        "shared/accounting/dashboard_performance.py": "ad33a8af895bcb1d3d2c949bab03adb7a7a2b22af111ea4527c9f27f64e8c357",
+        "scripts/collect_execution_facts.py": "913e2a20fce07d2ca8dfdeab88db285ebd76ddc88ec43dbeaa6a62cbecb5ac14",
+        "scripts/reconcile_income_attribution.py": "ec833dba2a5b15f61b2c57b070a946382ab8d66e6bcd8636a055a6e9642cf205",
+        "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328",
+        "strategies/hrs/equity_evidence.py": "d301e9a1c97d4408d6001e526614d774315a272a8ac52879d910bbd03fb7ce47",
+        "strategies/hrs/history_tolerance.py": "b834bc5889e4a6af8b3d6fe2f242439ccd1d6e807f621ed3d07d7ec4599a8509",
+        "shared/accounting/pm_archive_proof.py": null,
+        "scripts/restore_pm_archive.py": null
+      }
+    }
+  ],
+  "services": [
+    {
+      "container": "trading_system-btc_eth",
+      "build": "btc-eth",
+      "base_container_id": "a09954054cc8f5f9be0428ab85ed69158fc6a7bd1a26889a9580ab59468adcaf",
+      "base_image_id": "sha256:80640f8afd891f911a15edf8660ef7d3c27d2fd5154460120f409c05da6d2813"
+    },
+    {
+      "container": "trading_system-btc_eth_aggressive",
+      "build": "btc-eth-aggressive",
+      "base_container_id": "a4282f6233714835485f3f6d033314a9c2b1ab9adfb5fb7d700f5c50df53aeea",
+      "base_image_id": "sha256:131bb96ab45c997da82d2914003584d338879595835a6325c9f02bc4819271e0"
+    },
+    {
+      "container": "trading_system-new_coin",
+      "build": "new-coin",
+      "base_container_id": "e755870fdbfa20298d75377325e847c45fe96d4b43c704b31dd2fb2fa0f972bb",
+      "base_image_id": "sha256:f47f4226a1f9f6af8e200c88aa6e42a771f2466ab92b49bb303ca6e4f1a6eed3"
+    },
+    {
+      "container": "trading_system-grid",
+      "build": "grid",
+      "base_container_id": "a7413df71e87154f787d810cb0b53500f949540dec36addd21952e781f121afc",
+      "base_image_id": "sha256:7784e27acb6c349f346bdfe06682c3c4f65e0c00fab50a7d07f3dfb7152a1cb2"
+    },
+    {
+      "container": "trading_system-grid-executor",
+      "build": "grid-executor",
+      "base_container_id": "17f726e8e1b420070fe620bd192eb3b758e530e58d3235ada99921df5491b16f",
+      "base_image_id": "sha256:acbc2e1a4d6c652507e6798802703420c3dcdc9b6e51de4fe28443a7ed577bb8"
+    },
+    {
+      "container": "trading_system-hrs",
+      "build": "hrs",
+      "base_container_id": "6ae71252abeab12aae278e8cb938d1dd050460a6b3122ca8f0961800e568ccea",
+      "base_image_id": "sha256:547da519cd644c467cb2379aea0185da977c1c64eabf5c91fa83cc5db0129ba2"
+    },
+    {
+      "container": "trading_system-market-cap",
+      "build": "market-cap",
+      "base_container_id": "40742ecdc0c2ddd24bbe5ae2e7c6a8306904fec161f9093ec4707fdb34d0fd53",
+      "base_image_id": "sha256:7bf99389e8b0a7364413665e3854df882b515db8e6feb23c3596ee447279f1c4"
+    },
+    {
+      "container": "ai-tuner",
+      "build": "ai-tuner",
+      "base_container_id": "6a7312a4981c0a45d2017dd15d58318a1a71f68439aeded4c4acf6c90bfbbeb0",
+      "base_image_id": "sha256:99a0abcb1b61f6af58a8266b80ee601a99901be182d325b4adade50052f05ab3"
+    },
+    {
+      "container": "ai-tuner-snapshot",
+      "build": "ai-tuner-snapshot",
+      "base_container_id": "821a830c56d4694336b7f0c27efc85dca8b6be16ac478bcebbee27bba514cb02",
+      "base_image_id": "sha256:b5db7ec0bec07165576b0e9a504595038b8acdc6698253bff2eef25ff56c469e"
+    },
+    {
+      "container": "ai-tuner-funding-schedule",
+      "build": "ai-tuner-funding-schedule",
+      "base_container_id": "402fc12982c5f382fd8af6eef3b75dc8349bff6ab028edbf5aa8986c16e9e129",
+      "base_image_id": "sha256:6bd42a89435d944bf5463513f8488483ea1b1200fad3d2093fb88f37dbf73b60"
+    },
+    {
+      "container": "trading_system-execution-facts",
+      "build": "execution-facts",
+      "base_container_id": "05877c121b3a173b65f5abe154892e5faacda61450f492e8ef3d17f2bbcf42e4",
+      "base_image_id": "sha256:5532bfaf6b7e688fd38e473a33e81a37ad2ec53a40d4e76bb788e733cd881277"
+    },
+    {
+      "container": "trading_system-hrs-acceptance",
+      "build": "hrs-acceptance",
+      "base_container_id": "c01c982cb60b55d14f645310ba7c9b9ab748067f5b6f2782361ba4da0a81cf94",
+      "base_image_id": "sha256:a6060296042002c54af42184d291b3de39366c58ca2b99069d8a53a45a9c04a9"
+    },
+    {
+      "container": "dashboard-api",
+      "build": "dashboard-api",
+      "base_container_id": "6107eb9edd188b065d940280562e482481b4880ff40358bbad2d2895972e1539",
+      "base_image_id": "sha256:2d108cc950d098a1379505497c8d4439224304bc230d23190d00adca8c881de1"
+    }
+  ]
+}

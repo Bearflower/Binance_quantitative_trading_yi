@@ -14,7 +14,7 @@ def facts(monkeypatch):
     trades=[dict(id=4,account_id='default',symbol='ETHUSDT',order_id='9',strategy='btc_eth_aggressive',executed_at=start+timedelta(seconds=1))]
     income=[dict(account_id='default',symbol='ETHUSDT',tran_id=12,income_type='FUNDING_FEE',income=Decimal('-.01'),asset='USDT',trade_id=None,event_time_utc=start+timedelta(minutes=5))]
     cursors=[dict(account_id='default',source='fapi/userTrades',symbol='ETHUSDT',income_type=None,window_start_ms=int(start.timestamp()*1000),covered_until_ms=int(end.timestamp()*1000),page_complete=True,request_status='ok')]
-    for kind in ['REALIZED_PNL','COMMISSION','FUNDING_FEE']:
+    for kind in ['REALIZED_PNL','COMMISSION','FUNDING_FEE','SPECIAL_FUNDING_FEE']:
         cursors.append(dict(cursors[0],source='fapi/income',symbol=None,income_type=kind))
     data=dict(incomes=income,fills=fills,trades=trades,cursors=cursors,conditions=[],manual=[],existing=[],owners=[])
     return policy,end,data
