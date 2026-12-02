@@ -852,7 +852,7 @@ async def test_real_postgres_full_financial_contract_and_integrity_latch(initial
                 for owner in owners:
                     await c.execute('INSERT INTO trading.trade_records(account_id,symbol,order_id,strategy) VALUES($1,$2,$3,$4)',
                                     *(owner[k] for k in ('account_id','symbol','order_id','strategy')))
-                for source, kind, symbol in ([('um/income', k, None) for k in ('COMMISSION','REALIZED_PNL','FUNDING_FEE')]
+                for source, kind, symbol in ([('um/income', k, None) for k in ('COMMISSION','REALIZED_PNL','FUNDING_FEE','SPECIAL_FUNDING_FEE')]
                                             +[('userTrades', None, f'S{n}USDT') for n in range(5)]):
                     await c.execute('''INSERT INTO trading.execution_fact_cursor
                         (source,account_id,income_type,symbol,window_start_ms,covered_until_ms,page_complete,request_status)

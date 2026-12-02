@@ -1,0 +1,150 @@
+name: HRS evidence close two service release
+on:
+  pull_request:
+    paths:
+      - 'strategies/hrs/protection_observer.py'
+      - 'strategies/hrs/acceptance_report.py'
+      - 'tests/test_strategies/test_hrs_protection_observer.py'
+      - 'tests/test_strategies/test_hrs_acceptance_report.py'
+      - 'tests/test_scripts/test_hrs_evidence_close_release.py'
+      - 'tests/test_strategies/test_hrs_entry_reconciliation_acceptance.py'
+      - 'tests/test_strategies/test_hrs_min_order_acceptance.py'
+      - 'deployment/hrs-evidence-close/**'
+      - '.github/workflows/hrs-evidence-close-release.yml'
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Immutable reviewed main commit SHA (dispatch the release tag)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: hrs-evidence-close-production
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: hrs_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      HRS_TEST_POSTGRES_DSN: postgresql://postgres:test@127.0.0.1:5432/hrs_test
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate immutable dispatch source
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          [[ "$GITHUB_REF" == refs/tags/codex/hrs-evidence-close-* ]]
+          git fetch origin main
+          git merge-base --is-ancestor "$EXPECTED_SHA" origin/main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r strategies/hrs/requirements.txt pytest pytest-asyncio pydantic pydantic-settings python-dotenv apscheduler
+      - run: PGPASSWORD=test psql -h 127.0.0.1 -U postgres -d hrs_test -v ON_ERROR_STOP=1 -c 'CREATE ROLE trading_user NOLOGIN'
+      - run: |
+          python -m pytest -q tests/test_strategies/test_hrs_protection_observer.py tests/test_strategies/test_hrs_acceptance_report.py tests/test_scripts/test_hrs_evidence_close_release.py tests/test_strategies/test_hrs_entry_reconciliation_acceptance.py tests/test_strategies/test_hrs_min_order_acceptance.py tests/test_database_permissions
+          python -m compileall -q deployment/hrs-evidence-close strategies/hrs/protection_observer.py strategies/hrs/acceptance_report.py
+  build:
+    if: github.event_name == 'workflow_dispatch'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [hrs, hrs-acceptance]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 deployment/hrs-evidence-close/prepare.py
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: image
+        with:
+          context: .hrs-evidence-build/${{ matrix.service }}
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/bearflower/trading-hrs:evidence-close-${{ matrix.service }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify image source and CI identity offline
+        env:
+          IMAGE: ghcr.io/bearflower/trading-hrs@${{ steps.image.outputs.digest }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE"
+          docker run --rm -i --network none --read-only --workdir /app --entrypoint python "$IMAGE" -B -c 'import hashlib,json,sys; r=json.load(sys.stdin); assert all(hashlib.sha256(open("/app/"+p,"rb").read()).hexdigest()==h for p,h in r.items())' < ".hrs-evidence-build/$SERVICE/expected.json"
+          docker run --rm --network none --read-only --entrypoint cat "$IMAGE" /app/VERSION > actual-VERSION
+          cmp actual-VERSION ".hrs-evidence-build/$SERVICE/VERSION"
+          docker run --rm --network none --read-only --workdir /app --entrypoint python "$IMAGE" -B -c 'import strategies.hrs.protection_observer; import strategies.hrs.acceptance_report'
+          python3 -c 'import json,os;json.dump({os.environ["SERVICE"]:os.environ["IMAGE"]},open(os.environ["SERVICE"]+"-image.json","w"))'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hrs-evidence-close-${{ matrix.service }}
+          path: '*-image.json'
+  activate:
+    if: github.event_name == 'workflow_dispatch'
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hrs-evidence-close-*
+          path: release-images
+          merge-multiple: true
+      - name: Transfer one immutable bundle and activate only two services
+        env:
+          SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$EXPECTED_SHA"
+          git fetch origin main
+          git merge-base --is-ancestor "$EXPECTED_SHA" origin/main
+          python3 - <<'PY'
+          import json,pathlib
+          paths=list(pathlib.Path('release-images').glob('*-image.json'))
+          assert len(paths)==2
+          images={}
+          for path in paths:
+              item=json.loads(path.read_text()); assert not set(images)&set(item); images.update(item)
+          assert set(images)=={'hrs','hrs-acceptance'}
+          pathlib.Path('images.json').write_text(json.dumps(images,separators=(',',':')))
+          PY
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          printf '%s\n' '43.156.242.184 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFNCPR4nqDmkewu2141YjcAEiP/PD+cBEXMZKWDcAlSu' > ~/.ssh/known_hosts
+          stage="/root/trading_system/.deploy_tmp/hrs-evidence-close-$GITHUB_SHA"
+          tar -czf /tmp/hrs-evidence-close.tar.gz scripts deployment/hrs-evidence-close database/postgres/permissions.json strategies/hrs/protection_observer.py strategies/hrs/acceptance_report.py images.json
+          ssh root@43.156.242.184 "umask 077; mkdir '$stage'"
+          scp /tmp/hrs-evidence-close.tar.gz "root@43.156.242.184:$stage/release.tar.gz"
+          ssh root@43.156.242.184 "tar -xzf '$stage/release.tar.gz' -C '$stage'"
+          ssh root@43.156.242.184 "python3 '$stage/deployment/hrs-evidence-close/activate.py' '$GITHUB_SHA' \"\$(cat '$stage/images.json')\" '$GITHUB_RUN_NUMBER' '$GITHUB_RUN_ID' '$GITHUB_RUN_ATTEMPT'"
