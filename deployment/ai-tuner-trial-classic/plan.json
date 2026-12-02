@@ -1,0 +1,21 @@
+{
+  "permission_manifest_sha256": "6a599b93bf9a59d971574462246ec632a3eedb6f44eeb6354d30860b3ed22bd9",
+  "services": [
+    {
+      "name": "ai-tuner",
+      "container": "ai-tuner",
+      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:99a0abcb1b61f6af58a8266b80ee601a99901be182d325b4adade50052f05ab3",
+      "files": {
+        "ai_tuner/monitor/reduced_trial.py": "9c6a174a0e600711161df1d1d3c9631350dbc245ffe2ab0fa20b2781be21dae4"
+      }
+    },
+    {
+      "name": "hrs",
+      "container": "trading_system-hrs",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:547da519cd644c467cb2379aea0185da977c1c64eabf5c91fa83cc5db0129ba2",
+      "files": {
+        "ai_tuner/monitor/reduced_trial.py": "9c6a174a0e600711161df1d1d3c9631350dbc245ffe2ab0fa20b2781be21dae4"
+      }
+    }
+  ]
+}

@@ -6,6 +6,8 @@ from decimal import Decimal
 import asyncio
 import pytest
 
+from shared.accounting.published_report import REPORT_VERSION
+
 from ai_tuner.monitor.reduced_trial import (
     assess_snapshot, daily_window, weekly_window, inspect_exchange,
     collect_snapshot,
@@ -457,7 +459,7 @@ def test_income_reader_uses_one_read_only_repeatable_snapshot(monkeypatch):
         assert kwargs["include_derived_attribution"] is True
         return {"report_id": "same-snapshot", "account_id": account,
                 "start_ms": start_ms, "end_ms": end_ms,
-                "report_version": "exchange-income-v1-derived-v1"}
+                "report_version": REPORT_VERSION + "-derived-v1"}
 
     monkeypatch.setattr("ai_tuner.monitor.reduced_trial.read_monthly_economic_report", reader)
     conn = Connection()
@@ -730,3 +732,47 @@ async def test_lot_query_retries_only_when_the_same_snapshot_cursor_is_lagging(m
 
     assert await trial._read_lot_candidates(db, 'default', 'hrs', ['AAAUSDT'], 456) == []
     assert sleep.await_count == 1
+
+
+def classic_snapshot():
+    evidence = snapshot()
+    evidence['account_mode'] = 'classic'
+    evidence['account_risk'] = dict(account_id='default', account_mode='classic',
+        status='VERIFIED_WITH_ACCEPTED_HISTORY', financial_evidence_verified=True,
+        known_breach=None)
+    evidence['exchange']['owned_positions'] = ['ETHUSDT']
+    evidence['exchange']['um_margin'] = dict(status='VERIFIED', source='signed:/fapi/v2/account',
+        owned_position_initial_margin_by_symbol_usdt={'ETHUSDT':'5.39344000'},
+        owned_position_initial_margin_usdt='5.39344000')
+    return evidence
+
+
+def test_classic_verified_risk_and_signed_margin_do_not_create_pm_false_blocks():
+    result = assess_snapshot(classic_snapshot(), now=NOW, weekly=False)
+    assert result['status'] == 'KEEP_REDUCED'
+    assert result['reasons'] == []
+
+
+@pytest.mark.parametrize('fault', ['pm_source', 'unknown_source', 'missing_symbol', 'risk_wrong_mode',
+                                   'risk_unverified', 'financial_unverified', 'known_breach'])
+def test_classic_compatibility_never_accepts_conflicting_or_unverified_evidence(fault):
+    evidence = classic_snapshot()
+    if fault == 'pm_source': evidence['exchange']['um_margin']['source'] = 'signed:/papi/v1/um/account'
+    elif fault == 'unknown_source': evidence['exchange']['um_margin']['source'] = 'unsigned:/fapi/v2/account'
+    elif fault == 'missing_symbol': evidence['exchange']['um_margin']['owned_position_initial_margin_by_symbol_usdt'] = {}
+    elif fault == 'risk_wrong_mode': evidence['account_risk']['account_mode'] = 'pm'
+    elif fault == 'risk_unverified': evidence['account_risk']['status'] = 'BLOCKED_DATA'
+    elif fault == 'financial_unverified': evidence['account_risk']['financial_evidence_verified'] = False
+    elif fault == 'known_breach': evidence['account_risk']['known_breach'] = {'source':'confirmed'}
+    assert assess_snapshot(evidence, now=NOW, weekly=False)['status'] != 'KEEP_REDUCED'
+
+
+def test_classic_compatibility_retains_actual_entry_protocol_gap():
+    evidence = classic_snapshot()
+    evidence.update(entry_activity_required=True,entry_activity=dict(
+        coverage_complete=False,owned_entry_fills=1,verified_filled_entry_orders=1,
+        reasons=['missing_protocol_cutover']))
+    result = assess_snapshot(evidence, now=NOW, weekly=False)
+    assert result['status'] == 'BLOCKED_DATA'
+    assert result['reasons'] == ['entry_activity_unverified']
+    assert result['entry_activity_reasons'] == ['missing_protocol_cutover']

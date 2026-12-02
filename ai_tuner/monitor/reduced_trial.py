@@ -331,6 +331,7 @@ async def collect_snapshot(db: Any, exchange: Any, account: str, strategy: str,
         raise ValueError("invalid trial identity or window")
     evidence: dict[str, Any] = {
         "account_id": account, "strategy_id": strategy,
+        "account_mode": "classic" if getattr(exchange, 'use_unified_account', True) is False else "pm",
         "window_start": _utc(start).isoformat(), "window_end": _utc(end).isoformat(),
         "policy": None, "reservations": None, "exchange": {"verified": False},
         "income": None, "signals": None, "entry_activity": None, "protective_exits": None,
@@ -583,7 +584,8 @@ def assess_snapshot(evidence: Mapping[str, Any], *, now: datetime, weekly: bool)
             verified_margin = (
                 isinstance(evidence_margin, Mapping)
                 and evidence_margin.get("status") == "VERIFIED"
-                and evidence_margin.get("source") == UM_MARGIN_SOURCE
+                and evidence_margin.get("source") == (
+                    'signed:/fapi/v2/account' if evidence.get('account_mode') == 'classic' else UM_MARGIN_SOURCE)
                 and isinstance(evidence_margin.get("owned_position_initial_margin_by_symbol_usdt"), Mapping)
                 and set(evidence_margin["owned_position_initial_margin_by_symbol_usdt"]) == set(owned_positions)
                 and (_amount(evidence_margin.get("owned_position_initial_margin_usdt")) or 0) > 0
@@ -638,9 +640,12 @@ def assess_snapshot(evidence: Mapping[str, Any], *, now: datetime, weekly: bool)
         if (not isinstance(account_risk, Mapping)
                 or account_risk.get("account_id") != evidence.get("account_id")):
             missing.append("account_risk_identity_unverified")
-        elif account_risk.get("status") == "SAFETY_REVIEW":
+        elif account_risk.get("status") == "SAFETY_REVIEW" or account_risk.get('known_breach'):
             safety.append("account_drawdown_budget_breached")
-        elif account_risk.get("status") != "VERIFIED":
+        elif not (account_risk.get("status") == "VERIFIED" and evidence.get('account_mode', 'pm') == 'pm'
+                  or account_risk.get("status") == "VERIFIED_WITH_ACCEPTED_HISTORY"
+                  and evidence.get('account_mode') == account_risk.get('account_mode') == 'classic'
+                  and account_risk.get('financial_evidence_verified') is True):
             missing.append("account_drawdown_unverified")
 
     if weekly:
@@ -657,6 +662,7 @@ def assess_snapshot(evidence: Mapping[str, Any], *, now: datetime, weekly: bool)
         "policy_revision": policy.get("revision") if isinstance(policy, Mapping) else None,
         "status": status,
         "reasons": reasons,
+        "entry_activity_reasons": list((evidence.get('entry_activity') or {}).get('reasons', [])),
         "net_usdt": net,
         "report_id": income.get("report_id") if isinstance(income, Mapping) else None,
         "signals": dict(signals) if isinstance(signals, Mapping) else None,
@@ -694,6 +700,7 @@ class ReducedTrialEvaluator:
         income = evidence.get("income") or {}
         report = {
             **assessment,
+            "account_mode": evidence.get('account_mode'),
             "window_start": evidence.get("window_start"),
             "window_end": evidence.get("window_end"),
             "policy_expires_at": str(policy.get("expires_at")) if policy else None,
@@ -752,7 +759,7 @@ class ReducedTrialEvaluator:
             state = NotificationState(self.state_dir / "state" / (period + "-" + strategy + ".json"))
             if period == "daily":
                 signature = json.dumps([assessment["status"], assessment["policy_revision"],
-                                        assessment["reasons"]], sort_keys=True)
+                                        assessment["reasons"], assessment['entry_activity_reasons']], sort_keys=True)
                 previous = state._read()
                 if not state.changed(signature):
                     continue
@@ -783,6 +790,7 @@ class ReducedTrialEvaluator:
                        f"已核入场逐笔成交: {activity.get('owned_entry_fills', 'UNKNOWN')}；"
                        f"已核有成交入场单: {activity.get('verified_filled_entry_orders', 'UNKNOWN')}；"
                        f"入场事实覆盖完整: {activity.get('coverage_complete', 'UNKNOWN')}\n"
+                       f"入场覆盖问题: {', '.join(assessment['entry_activity_reasons']) or '无'}\n"
                        f"未释放预留: {reservations.get('count', 'UNKNOWN')}；"
                        f"预留金额: {reservations.get('margin', 'UNKNOWN')} USDT；"
                        f"压力风险: {reservations.get('pressure_risk', 'UNKNOWN')}\n"

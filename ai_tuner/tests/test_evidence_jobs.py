@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from shared.accounting.published_report import REPORT_VERSION
 from ai_tuner.monitor import evidence_jobs as m
 from ai_tuner.monitor.reduced_trial import BEIJING, assess_snapshot
 
@@ -37,7 +38,7 @@ async def test_breached_risk_blocks_activation_even_with_complete_profit_inputs(
     common=dict(account_id='default',start_ms=start,end_ms=end,coverage_complete=True,source_id='s')
     report=dict(account_id='default',start_ms=start,end_ms=end,requested_end_ms=end,
                 window_key=f'monthly:{start}',publication_status='published',refresh_error=None,
-                report_version='exchange-income-v1-derived-v1',account_coverage_complete=True,
+                report_version=REPORT_VERSION+'-derived-v1',account_coverage_complete=True,
                 strategy_attribution_complete=True,report_id='r',by_strategy={'hrs':{'net_usdt':'2'}})
     monkeypatch.setattr(m,'read_published_report',AsyncMock(return_value=report))
     monkeypatch.setattr(m,'read_capital_evidence',AsyncMock(return_value={'hrs':dict(common,average_capital_usdt='20')}))
