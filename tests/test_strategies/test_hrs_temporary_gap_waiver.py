@@ -92,3 +92,18 @@ def test_changed_approved_source_fails():
     args['source']['receipts'][0]['receipt']['sample']='changed'
     with pytest.raises(ValueError,match='receipt_invalid'):
         apply_authorization(row['payload'],**args)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('result', [
+    dict(ready=False,allowed=False,reasons=['local_position_inventory_conflict']),
+    dict(ready=True,allowed=False,reasons=['daily_loss_latched']),
+    dict(ready=True,allowed=True,reasons=[]),
+])
+async def test_nonwaivable_projection_does_not_read_permit(result):
+    from unittest.mock import AsyncMock
+    from strategies.hrs.temporary_gap_waiver import apply_temporary_gap_waiver
+    connection=SimpleNamespace(fetchrow=AsyncMock(side_effect=AssertionError('不应读取授权')))
+    evidence=dict(segment_id=None,as_of=NOW,available_at=NOW)
+    projected,expiry=await apply_temporary_gap_waiver(connection,'test',result,evidence,now=NOW)
+    assert projected==result and expiry is None
+    connection.fetchrow.assert_not_called()

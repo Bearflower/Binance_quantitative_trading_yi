@@ -1,0 +1,14 @@
+{
+  "base_revision": "3cedea35429299e0fb55c6310d8a120d9cbbaa42",
+  "permission_manifest_sha256": "6a599b93bf9a59d971574462246ec632a3eedb6f44eeb6354d30860b3ed22bd9",
+  "services": [
+    {
+      "name": "hrs",
+      "container": "trading_system-hrs",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:c2390a8bc6d3fae5d0a72a5e4a218e893ee1b4a0ca3382e9bbb06bbc60294124",
+      "files": {
+        "strategies/hrs/temporary_gap_waiver.py": "6af81b4f95877556e03e2d195fedac66637b8040a34700b9438c262a36a459ae"
+      }
+    }
+  ]
+}

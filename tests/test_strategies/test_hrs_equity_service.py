@@ -1438,3 +1438,25 @@ async def test_temporary_gap_permit_clips_final_entry_gate_expiry(setup, monkeyp
             result = await service._projection(connection, 1, evidence['result'], evidence)
         assert result['valid_until'] == cutoff
         assert await connection.fetchval('SELECT valid_until FROM trading.strategy_equity_gate WHERE account_id=$1',account) == cutoff
+
+@pytest.mark.asyncio
+async def test_inventory_denial_persists_with_segment_scoped_history_permit(setup):
+    from strategies.hrs.decision_capture import canonical_payload
+    from strategies.hrs.temporary_gap_waiver import KIND,EVIDENCE_KIND
+    service,account,pool,api,clock=setup
+    payload=dict(kind=KIND,account_id=account,segment_id='prior-segment',enabled=True,
+                 effective_at=T.isoformat(),expires_at=(T+timedelta(days=7)).isoformat(),
+                 receipt_sha256=['a'*64,'b'*64],approval_ref='isolated-test')
+    encoded,digest=canonical_payload(payload)
+    async with pool.acquire() as connection:
+        await connection.execute('''INSERT INTO hrs.hrs_decision_evidence
+            (evidence_id,run_id,kind,event_time,available_at,payload_sha256,payload)
+            VALUES($1,$1,$2,$3,$3,$4,$5::jsonb)''',account+'-permit',EVIDENCE_KIND,T,digest,encoded)
+    result=await service._deny('local_position_inventory_conflict')
+    assert result['ready'] is False and result['allowed'] is False
+    assert result['valid_until']==result['as_of']
+    async with pool.acquire() as connection:
+        saved=await connection.fetchrow('SELECT ready,allowed,reasons,evidence_sha256 FROM trading.strategy_equity_gate WHERE account_id=$1',account)
+    assert not saved['ready'] and not saved['allowed']
+    assert json.loads(saved['reasons'])==['local_position_inventory_conflict']
+    assert saved['evidence_sha256']==result['evidence_sha256']

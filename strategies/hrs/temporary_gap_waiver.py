@@ -78,6 +78,10 @@ def apply_authorization(payload, *, result, gate, ledger, samples, source):
 
 async def apply_temporary_gap_waiver(connection, account, result, evidence, *, now):
     """授权和权益投影共用原事务，到期后的投影恢复拒绝。"""
+    # 普通拒绝与正常放行应直接发布原结果，只有指定历史锁进入授权核验。
+    if (result.get('ready') is not True or not result.get('reasons')
+            or not set(result['reasons']) <= ROLLING_REASONS):
+        return result, None
     row = await connection.fetchrow("""SELECT evidence_id,payload,payload_sha256,available_at
         FROM hrs.hrs_decision_evidence WHERE kind=$1 AND payload->>'account_id'=$2
         ORDER BY available_at DESC,evidence_id DESC LIMIT 1""", EVIDENCE_KIND, account)
