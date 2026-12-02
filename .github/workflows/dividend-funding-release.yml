@@ -81,7 +81,7 @@ jobs:
         run: |
           docker pull "$IMAGE"
           docker run --rm -i --network none --read-only --entrypoint python "$IMAGE" -B -c 'import hashlib,json,sys; rows=json.load(sys.stdin); assert all(hashlib.sha256(open("/app/"+p,"rb").read()).hexdigest()==h for p,h in rows.items())' < ".dividend-build/$SERVICE/expected.json"
-          docker run --rm --network none --read-only --tmpfs /tmp --entrypoint python "$IMAGE" -B -c 'from shared.accounting.economic_ledger import INCOME_TYPES,FUNDING_TYPES; from shared.accounting.published_report import REPORT_VERSION; assert "SPECIAL_FUNDING_FEE" in INCOME_TYPES and "SPECIAL_FUNDING_FEE" in FUNDING_TYPES; assert REPORT_VERSION=="exchange-income-v2"'
+          docker run --rm --network none --read-only --tmpfs /tmp --workdir /app --entrypoint python "$IMAGE" -B -c 'from shared.accounting.economic_ledger import INCOME_TYPES,FUNDING_TYPES; from shared.accounting.published_report import REPORT_VERSION; assert "SPECIAL_FUNDING_FEE" in INCOME_TYPES and "SPECIAL_FUNDING_FEE" in FUNDING_TYPES; assert REPORT_VERSION=="exchange-income-v2"'
           printf '%s\n' "$IMAGE" > "$SERVICE-image.txt"
       - uses: actions/upload-artifact@v4
         with:
