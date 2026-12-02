@@ -101,11 +101,50 @@ def reconstruct_live_gap(account, ledger, item, fills, orders, opening, units,
     return tuple(restored), retained
 
 
+def _matched_trade_cash(account, ledger, left, right, fills, owners):
+    """只有原始成交和同毫秒损益金额完全吻合时才关联前后状态。"""
+    from collections import defaultdict
+    expected = defaultdict(Decimal)
+    seen = {}
+    stamps = set()
+    for row in fills:
+        at = row['trade_time_utc']
+        if not left < at <= right or owners.get(order_key(account, row)) != {'hrs'}:
+            continue
+        identity = (row['symbol'], str(row['trade_id']))
+        if identity in seen:
+            if seen[identity] != row:
+                return False
+            continue
+        seen[identity] = row
+        if at in stamps:
+            return False
+        stamps.add(at)
+        if row.get('realized_pnl') is None or row.get('commission') is None:
+            return False
+        realized = number(row['realized_pnl'], 'live_trade_realized')
+        fee = number(row['commission'], 'live_trade_fee')
+        if fee < 0 or (fee and row.get('commission_asset') != 'USDT'):
+            return False
+        if realized:
+            expected[(at, 'realized_pnl')] += realized
+        if fee:
+            expected[(at, 'fee')] -= fee
+    actual = defaultdict(Decimal)
+    for event in ledger.incomes:
+        if left < event.occurred_at <= right:
+            if event.kind == 'funding' or event.verified is not True:
+                return False
+            actual[(event.occurred_at, event.kind)] += event.amount
+    return bool(seen) and dict(actual) == dict(expected)
+
+
 def live_gap_envelopes(account, ledger, item, fills, orders, opening, units):
     """Overapproximate every intraminute portfolio state, including entries."""
     left, right, bars = _checked_bars(item)
     owners = order_owners(account, orders)
     first, end = mark_scope(left, right)
+    coupled = _matched_trade_cash(account, ledger, left, right, fills, owners)
     bounds = []
     close = first + MINUTE
     while close <= end:
@@ -116,10 +155,13 @@ def live_gap_envelopes(account, ledger, item, fills, orders, opening, units):
         changes = sorted({row['trade_time_utc'] for row in fills
                           if lo < row['trade_time_utc'] <= hi
                           and owners.get(order_key(account, row)) == {'hrs'}})
+        state_times = [lo]
         states = [_held(account, ledger, lo, fills, orders, opening)]
         for at in changes:
+            state_times.extend((at-BOUND_QUANTUM, at))
             states.append(_held(account, ledger, at-BOUND_QUANTUM, fills, orders, opening))
             states.append(_held(account, ledger, at, fills, orders, opening))
+        state_times.append(hi)
         states.append(_held(account, ledger, hi, fills, orders, opening))
         _require(all(set(state) <= set(bars) for state in states),
                  'live_envelope_inventory')
@@ -130,8 +172,13 @@ def live_gap_envelopes(account, ledger, item, fills, orders, opening, units):
         income_low = prior+sum((value for value in during if value < 0), Decimal(0))
         income_high = prior+sum((value for value in during if value > 0), Decimal(0))
         lows, highs = [], []
-        for state in states:
+        for at, state in zip(state_times, states):
             low, high = cash+income_low, cash+income_high
+            if coupled:
+                # 平仓前只计浮盈亏，平仓后才计该笔已实现损益和手续费。
+                income = sum((event.amount for event in ledger.incomes
+                              if event.occurred_at <= at), Decimal(0))
+                low = high = cash + income
             for symbol, (qty, basis) in state.items():
                 bar, _ = bars[symbol][close]
                 upper = number(bar[2], 'live_bar_high', positive=True)
@@ -140,9 +187,12 @@ def live_gap_envelopes(account, ledger, item, fills, orders, opening, units):
                 high += qty*((upper if qty > 0 else lower)-basis)
             lows.append(low)
             highs.append(high)
-        bounds.append(dict(as_of=(hi-BOUND_QUANTUM).isoformat(),
-                           source_units=str(units),
-                           low_nav=str(number(min(lows), 'live_bound_low', positive=True)/units),
-                           high_nav=str(number(max(highs), 'live_bound_high', positive=True)/units)))
+        bound = dict(as_of=(hi-BOUND_QUANTUM).isoformat(),
+                     source_units=str(units),
+                     low_nav=str(number(min(lows), 'live_bound_low', positive=True)/units),
+                     high_nav=str(number(max(highs), 'live_bound_high', positive=True)/units))
+        if coupled:
+            bound['valuation_method'] = 'matched_trade_cash_states_v2'
+        bounds.append(bound)
         close += MINUTE
     return bounds

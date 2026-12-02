@@ -25,6 +25,8 @@ DIRECTORY = ROOT/'.releases'/('hrs-gap-waiver-'+SOURCE)
 DIRECTORY.mkdir(mode=0o700, parents=True, exist_ok=True)
 DEPLOY_ID = f'{(int(RUN_NUMBER) << 8) | int(ATTEMPT):08X}'
 FILES = ('strategies/hrs/temporary_gap_waiver.py','strategies/hrs/equity_service.py')
+if PLAN.get('phase') == 'proof':
+    FILES += ('strategies/hrs/accepted_live_gap.py',)
 
 
 def psql(sql):
@@ -95,8 +97,8 @@ assert validate_authorization(r,account=p['account_id'],segment=p['segment_id'],
 
 
 def check_projection(after):
-    raw=psql("""SELECT json_build_object('ready',ready,'allowed',allowed,'as_of',as_of,
-        'valid_until',valid_until,'reasons',reasons,'payload',e.payload)
+    raw=psql("""SELECT json_build_object('ready',ready,'allowed',allowed,'as_of',g.as_of,
+        'valid_until',g.valid_until,'reasons',g.reasons,'payload',e.payload)
         FROM trading.strategy_equity_gate g JOIN trading.hrs_equity_evidence e
         ON e.account_id=g.account_id AND e.evidence_sha256=g.evidence_sha256
         WHERE g.strategy_id='hrs';""")
@@ -161,7 +163,8 @@ with (ROOT/'.deploy_tmp/compose_deploy.lock').open('a') as lock:
         if not actual['State']['Running'] or actual['RestartCount'] or actual['State']['OOMKilled']:
             raise RuntimeError('后继容器运行异常')
         projected=check_projection(enabled_at)
-        if projected and actual['State']['Health']['Status']=='healthy':
+        if (projected and projected['ready'] and projected['allowed']
+                and projected['waiver_status']=='active' and actual['State']['Health']['Status']=='healthy'):
             break
         time.sleep(4)
     if not projected or projected['waiver_status']!='active' or projected['allowed'] is not True:
@@ -178,21 +181,56 @@ with (ROOT/'.deploy_tmp/compose_deploy.lock').open('a') as lock:
     run('docker','update','--restart='+rule,new_id)
     write_private(DIRECTORY/'verified.json',dict(source=SOURCE,image=IMAGE,image_created=metadata['Created'],
         deploy_id=DEPLOY_ID,run_id=RUN_ID,new_id=new_id,source_md5=hashes,projection=projected,protected=protected))
-    # 日报只读取授权和核验进度，使用既有 07:35 定时器。
+    proof = None
+    if PLAN.get('phase') == 'proof':
+        script=(BUNDLE/'deployment/hrs-gap-waiver/finalize_proof.py').read_text()
+        proof=json.loads(run('docker','exec','-i','-e','HRS_GAP_REVIEW_PLAN='+json.dumps(PLAN),
+            NAME,'python','-B','-',input_text=script,timeout=90))
+        write_private(DIRECTORY/'risk-correction-proof.json',proof)
+        # 用不可变停用记录结束例外。原始七天授权仍可核查。
+        from datetime import datetime,timedelta
+        available=datetime.fromisoformat(psql('SELECT clock_timestamp();').strip())
+        start=available+timedelta(seconds=2)
+        retired=dict(authorization['payload'],enabled=False,effective_at=start.isoformat(),
+            expires_at=(start+timedelta(seconds=1)).isoformat(),release_source=SOURCE,
+            closure_proof_sha256=proof['proof_sha256'])
+        text=json.dumps(retired,sort_keys=True,separators=(',',':'),ensure_ascii=False)
+        digest=hashlib.sha256(text.encode()).hexdigest()
+        encoded=base64.b64encode(text.encode()).decode()
+        identity='hrs-gap-proof-closed-'+SOURCE
+        psql(f"""INSERT INTO hrs.hrs_decision_evidence
+            (evidence_id,run_id,kind,event_time,available_at,payload_sha256,payload)
+            VALUES ('{identity}','{identity}','temporary_gap_risk_authorization',
+                '{available.isoformat()}','{available.isoformat()}','{digest}',
+                convert_from(decode('{encoded}','base64'),'UTF8')::jsonb);""")
+        stop=time.monotonic()+120
+        normal=None
+        while time.monotonic()<stop:
+            normal=check_projection(available.timestamp())
+            if normal and normal['allowed'] and normal['waiver_status'] is None:
+                break
+            time.sleep(4)
+        if not normal or not normal['allowed'] or normal['waiver_status'] is not None:
+            raise RuntimeError('正式门禁尚未恢复')
+        write_private(DIRECTORY/'normal-risk-verified.json',normal)
+    # 日报沿用原定时器，记录当前授权和正式核验结果。
     digest_source=digest_path.read_text()
-    original_line='    lines.append(milestones(now))'
-    replacement="""    from ai_tuner.ops.hrs_gap_permit import read_progress
+    if PLAN.get('phase') != 'proof':
+        original_line='    lines.append(milestones(now))'
+        replacement="""    from ai_tuner.ops.hrs_gap_permit import read_progress
     try:
         lines.append(read_progress(now))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         issues.append(f"七天授权读取失败（{type(exc).__name__}）")
     lines.append(milestones(now))"""
-    if digest_source.count(original_line)!=1:
-        raise RuntimeError('日报接入点不唯一')
-    digest_source=digest_source.replace(original_line,replacement)
+        if digest_source.count(original_line)!=1:
+            raise RuntimeError('日报接入点不唯一')
+        digest_source=digest_source.replace(original_line,replacement)
     compile(digest_source,str(digest_path),'exec')
-    progress=dict(required_receipts=2,verified_receipts=0,
-        status_text='本机逐时点复算通过，正在核验平仓前后亏损是否重复计入保守边界',
+    progress=dict(required_receipts=2,verified_receipts=2 if proof else 0,
+        status_text=('已核实平仓前后状态，正式风险门禁已恢复，保守回撤上界为'+
+            proof['proof']['conservative_max_drawdown']) if proof else
+            '本机逐时点复算通过，正在核验平仓前后亏损是否重复计入保守边界',
         checked_at=projected['as_of'])
     write_private(DIRECTORY/'evidence-progress.json',progress)
     import tempfile

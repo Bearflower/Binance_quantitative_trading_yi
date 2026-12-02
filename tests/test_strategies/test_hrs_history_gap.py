@@ -476,3 +476,45 @@ def test_accepted_live_gap_receipt_revalues_after_later_income():
     revised = revalue_gap_bounds(dict(kind=KIND, account_id='default', mark_gaps=[item]),
                                  changed, points, (), (), opening)
     assert revised == prior
+
+
+@pytest.mark.parametrize('damage',[None,'fee_mismatch','income_clock','funding_overlap','same_millisecond_fills'])
+@pytest.mark.parametrize('realized,mark', [('-4','96'),('4','104')])
+def test_live_gap_keeps_realized_income_with_the_matching_post_fill_inventory(realized, mark, damage):
+    from strategies.hrs.accepted_live_gap import live_gap_envelopes
+    close_time=START+timedelta(seconds=20)
+    right=START+timedelta(minutes=4)
+    fill=dict(account_id='default',symbol='AVAXUSDT',trade_id='1',order_id='1',
+              side='SELL',qty='1',price=mark,trade_time_utc=close_time,
+              realized_pnl=realized,commission='.1',commission_asset='USDT')
+    orders=[dict(account_id='default',symbol='AVAXUSDT',order_id='1',strategy='hrs')]
+    opening=[dict(symbol='AVAXUSDT',strategy='hrs',quantity='1',entry_price='100')]
+    income=(IncomeEvent('r','realized_pnl',D(realized),close_time,SEGMENT,True),
+            IncomeEvent('f','fee',D('-.1'),close_time,SEGMENT,True))
+    total=D(realized)-D('.1')
+    ledger=LedgerState(SEGMENT,START,right,D(100),total,D(100),D(100)+total,(D(100)+total)/100,income)
+    bars=[[int((START+timedelta(minutes=i)).timestamp()*1000),mark,mark,mark,mark,'0',
+           int((START+timedelta(minutes=i+1)).timestamp()*1000)-1] for i in range(4)]
+    item=dict(left=START.isoformat(),right=right.isoformat(),symbols=['AVAXUSDT'],bars={'AVAXUSDT':bars})
+    fills=[fill]
+    if damage=='fee_mismatch':
+        fill['commission']='.2'
+    elif damage=='income_clock':
+        from dataclasses import replace
+        ledger=replace(ledger,incomes=(replace(income[0],occurred_at=close_time+timedelta(milliseconds=1)),income[1]))
+    elif damage=='funding_overlap':
+        from dataclasses import replace
+        ledger=replace(ledger,incomes=income+(IncomeEvent('funding','funding',D('.01'),close_time,SEGMENT,True),))
+    elif damage=='same_millisecond_fills':
+        fill.update(qty='.5',commission='.05',realized_pnl=str(D(realized)/2))
+        fills.append(dict(fill,trade_id='2',order_id='2'))
+        orders.append(dict(orders[0],order_id='2'))
+    bounds=live_gap_envelopes('default',ledger,item,fills,orders,opening,D(100))
+    if damage:
+        assert all('valuation_method' not in b for b in bounds)
+        return
+    assert all(b['valuation_method']=='matched_trade_cash_states_v2' for b in bounds)
+    expected_low=min(D(mark),D(mark)-D('.1'))/100
+    expected_high=max(D(mark),D(mark)-D('.1'))/100
+    assert D(bounds[0]['low_nav'])==expected_low
+    assert D(bounds[0]['high_nav'])==expected_high

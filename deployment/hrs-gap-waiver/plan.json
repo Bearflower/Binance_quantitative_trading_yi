@@ -1,7 +1,7 @@
 {
-  "base_image": "ghcr.io/bearflower/trading-hrs@sha256:d31e323ec5c6f3dbbb94fd8cedc5234493fad6d1a8061560a3af6f1c28f51307",
-  "base_revision": "e347bce310a2fd8623792cdc05991da7d39362df",
-  "base_equity_service_sha256": "e174e5fc3960d19d9a0a11d9cfbd4c529350a8c1eadb1e7248be60f4a1e50bf6",
+  "base_image": "ghcr.io/bearflower/trading-hrs@sha256:18b4023bc15f31d40d06b379a95f0aebd7f802651821fccf60437a6a6da81593",
+  "base_revision": "8e17c38821e0c16eaaac5f407e342d7c9e8d129b",
+  "base_equity_service_sha256": "7e975ca584777893b12099b847c381f3c662a553ab4ee4a2a0fc608a301cece9",
   "permission_manifest_sha256": "6a599b93bf9a59d971574462246ec632a3eedb6f44eeb6354d30860b3ed22bd9",
   "account_id": "default",
   "segment_id": "hrs-d68a7c6a7302411287850e10ffb9e666",
@@ -11,5 +11,8 @@
     "934e9ef3a713f4cebb82bbe8e2a049484276bfb2099a0f2df355f0429113d279"
   ],
   "approval_ref": "用户于2026-12-02批准临时开放7天，并要求期间完成补证研究",
-  "digest_source_sha256": "2778ad9e3bc4c60d8c34812f9589bc8162f917c560b608a3831ef3a73c07bd08"
+  "digest_source_sha256": "480a0abd1cd8971beea9f20a0b74590e55bf3b9b03f7961e6679086e037c08cb",
+  "phase": "proof",
+  "base_gap_source_sha256": "543839673a25a8f00a3f5c4d2f2e7f66eba71f32c28c020d73239961413013df",
+  "correction_source_sha256": "3b34ffae8635aff7e7f19fc4d1aa6c788e5d43852d96ea36cb4eeed47995e19c"
 }

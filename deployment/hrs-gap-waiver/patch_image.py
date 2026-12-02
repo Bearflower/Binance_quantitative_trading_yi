@@ -4,6 +4,14 @@ import json
 from pathlib import Path
 
 plan = json.loads(Path('/tmp/waiver-plan.json').read_text())
+if plan.get('phase') == 'proof':
+    path = Path('/app/strategies/hrs/accepted_live_gap.py')
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == plan['base_gap_source_sha256']
+    replacement = Path('/tmp/gap-source.py').read_text()
+    assert hashlib.sha256(replacement.encode()).hexdigest() == plan['correction_source_sha256']
+    compile(replacement, str(path), 'exec')
+    path.write_text(replacement)
+    raise SystemExit(0)
 path = Path('/app/strategies/hrs/equity_service.py')
 assert hashlib.sha256(path.read_bytes()).hexdigest() == plan['base_equity_service_sha256']
 source = path.read_text()
