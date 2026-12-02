@@ -514,6 +514,9 @@ def test_live_gap_keeps_realized_income_with_the_matching_post_fill_inventory(re
         assert all('valuation_method' not in b for b in bounds)
         return
     assert all(b['valuation_method']=='matched_trade_cash_states_v2' for b in bounds)
+    legacy=live_gap_envelopes('default',ledger,item,fills,orders,opening,D(100),match_trade_cash=False)
+    assert all('valuation_method' not in b for b in legacy)
+    assert legacy[0]['low_nav'] != bounds[0]['low_nav'] or legacy[0]['high_nav'] != bounds[0]['high_nav']
     expected_low=min(D(mark),D(mark)-D('.1'))/100
     expected_high=max(D(mark),D(mark)-D('.1'))/100
     assert D(bounds[0]['low_nav'])==expected_low

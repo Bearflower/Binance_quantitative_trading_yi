@@ -139,12 +139,12 @@ def _matched_trade_cash(account, ledger, left, right, fills, owners):
     return bool(seen) and dict(actual) == dict(expected)
 
 
-def live_gap_envelopes(account, ledger, item, fills, orders, opening, units):
+def live_gap_envelopes(account, ledger, item, fills, orders, opening, units, *, match_trade_cash=True):
     """Overapproximate every intraminute portfolio state, including entries."""
     left, right, bars = _checked_bars(item)
     owners = order_owners(account, orders)
     first, end = mark_scope(left, right)
-    coupled = _matched_trade_cash(account, ledger, left, right, fills, owners)
+    coupled = match_trade_cash and _matched_trade_cash(account, ledger, left, right, fills, owners)
     bounds = []
     close = first + MINUTE
     while close <= end:

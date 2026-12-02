@@ -617,7 +617,14 @@ def project_history_gap_bounds(financial,equities,checked_at,receipt_sources=())
             _verify_gap_receipt_source_parent(_gap_receipt_source_binding(receipt),source(receipt['source_evidence_sha256']))
             verify_mark_receipts(dict(profile=receipt.get('kind'),available_at=receipt['available_at'],gaps=receipt['mark_gaps'],http_receipts=receipt['http_receipts']),_time(checked_at))
             receipts[sha]=receipt
-            revalued[sha]=revalue_gap_bounds(receipt,current,points,fills,payload['order_owners'],valuation['opening_inventory'])
+            methods={b.get('valuation_method') for b in top['bounds'] if b['receipt_sha256']==sha}
+            _require(len(methods)<=1 and methods<={None,'matched_trade_cash_states_v2'},
+                'history_gap_bounds_valuation_method')
+            matched=methods=={'matched_trade_cash_states_v2'}
+            _require(not matched or receipt.get('kind')=='accepted_live_mark_gap_v1',
+                'history_gap_bounds_valuation_method')
+            revalued[sha]=revalue_gap_bounds(receipt,current,points,fills,payload['order_owners'],
+                valuation['opening_inventory'],match_trade_cash=matched)
         seen=set()
         for bound in top['bounds']:
             sha=bound['receipt_sha256'];receipt=receipts[sha]

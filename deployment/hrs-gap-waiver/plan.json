@@ -14,5 +14,16 @@
   "digest_source_sha256": "480a0abd1cd8971beea9f20a0b74590e55bf3b9b03f7961e6679086e037c08cb",
   "phase": "proof",
   "base_gap_source_sha256": "543839673a25a8f00a3f5c4d2f2e7f66eba71f32c28c020d73239961413013df",
-  "correction_source_sha256": "3b34ffae8635aff7e7f19fc4d1aa6c788e5d43852d96ea36cb4eeed47995e19c"
+  "correction_source_sha256": "ce782546ae6c42b14fa8e3a5e54881646467503d31cf607555fc14e3b51ebb6d",
+  "ai_base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:64805199e1c73b8d590f5167738427c3c4827c31d203093e25f6800093524523",
+  "base_source_hashes": {
+    "strategies/hrs/accepted_live_gap.py": "543839673a25a8f00a3f5c4d2f2e7f66eba71f32c28c020d73239961413013df",
+    "strategies/hrs/equity_history_gap.py": "4619a1fe71be2628248995ddc38b473debaadbda0e310e3c50cbdf8742b30b4e",
+    "ai_tuner/hrs_evidence_export.py": "ad800340be89726e52c99d75b0f01629350cd650342ccefb354588bda4b2da03"
+  },
+  "correction_source_hashes": {
+    "strategies/hrs/accepted_live_gap.py": "ce782546ae6c42b14fa8e3a5e54881646467503d31cf607555fc14e3b51ebb6d",
+    "strategies/hrs/equity_history_gap.py": "5b9d078a43ebb4b009e825e0656afa907d34e73c466bafbba4741d518952d145",
+    "ai_tuner/hrs_evidence_export.py": "d3b7f596cc7a4370170f1fdb9fff4c9c30ad5b037dd9a5b1a5941bc0cdc70306"
+  }
 }

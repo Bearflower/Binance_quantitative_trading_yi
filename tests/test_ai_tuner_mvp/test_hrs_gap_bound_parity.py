@@ -437,3 +437,18 @@ def test_event_v2_requires_both_exact_paired_after_state_headers(tmp_path,field)
     row['receipt'].pop(field);row['receipt_sha256']=canonical(row['receipt'])[1]
     with pytest.raises(DataBlocked,match='independent_after_state_hash'):
         _reconciliation_source_reference(row,'test')
+
+
+def test_archived_bounds_explicitly_select_the_legacy_cash_state_method(tmp_path,monkeypatch):
+    from ai_tuner.hrs_evidence_export import _equity,project_history_gap_bounds
+    from strategies.hrs import equity_history_gap
+    original=equity_history_gap.revalue_gap_bounds
+    selected=[]
+    def capture(*args,**kwargs):
+        selected.append(kwargs['match_trade_cash'])
+        return original(*args,**kwargs)
+    monkeypatch.setattr(equity_history_gap,'revalue_gap_bounds',capture)
+    sources,_=bound_sources(tmp_path)
+    financial=sources['decision_evidence'][0]['payload']['financial_context']
+    project_history_gap_bounds(financial,_equity(sources['equity_evidence']),AT,sources['equity_reconciliations'])
+    assert selected==[False]

@@ -20,7 +20,8 @@ from scripts.deploy_full_regression import (
 
 PLAN = json.loads((BUNDLE/'deployment/hrs-gap-waiver/plan.json').read_text())
 NAME = 'trading_system-hrs'
-SOURCE, IMAGE, RUN_NUMBER, RUN_ID, ATTEMPT = sys.argv[1:]
+SOURCE, IMAGE, RUN_NUMBER, RUN_ID, ATTEMPT = sys.argv[1:6]
+AI_IMAGE = sys.argv[6] if len(sys.argv)>6 else None
 DIRECTORY = ROOT/'.releases'/('hrs-gap-waiver-'+SOURCE)
 DIRECTORY.mkdir(mode=0o700, parents=True, exist_ok=True)
 DEPLOY_ID = f'{(int(RUN_NUMBER) << 8) | int(ATTEMPT):08X}'
@@ -113,12 +114,71 @@ def check_projection(after):
                 original_reasons=waiver.get('original_result',{}).get('reasons'))
 
 
+def upgrade_evidence_consumer():
+    name='ai-tuner'
+    old=inspect(name)
+    if old['Image']!=PLAN['ai_base_image'].split('@',1)[1] or not old['State']['Running']:
+        raise RuntimeError('AI 证据读取器前序镜像已变化')
+    write_private(DIRECTORY/'ai-before.json',old)
+    run('docker','pull',AI_IMAGE,timeout=600)
+    metadata=json.loads(run('docker','image','inspect',AI_IMAGE))[0]
+    if AI_IMAGE not in metadata['RepoDigests']:
+        raise RuntimeError('AI 候选镜像来源不符')
+    files=tuple(PLAN['correction_source_hashes'])
+    expected=run('docker','run','--rm','--network','none','--entrypoint','sha256sum',
+                 AI_IMAGE,*('/app/'+p for p in files))
+    if {p.removeprefix('/app/'):h for h,p in (line.split() for line in expected.splitlines())}!=PLAN['correction_source_hashes']:
+        raise RuntimeError('AI 源码校验失败')
+    version=run('docker','run','--rm','--network','none','--entrypoint','cat',AI_IMAGE,'/app/VERSION')
+    if version.splitlines()!=['GIT_SHA='+SOURCE,'DEPLOY_ID='+DEPLOY_ID,'BUILD_RUN_ID='+RUN_ID,'BUILD_RUN_ATTEMPT='+ATTEMPT]:
+        raise RuntimeError('AI 构建版本不符')
+    body=build_container_body(old,metadata['Id'],SOURCE)
+    candidate=create_container(name+'-ready-'+SOURCE[:8],body)
+    validate_staged_runtime(inspect(candidate),body)
+    audit()
+    if inspect(name)['Id']!=old['Id'] or runtime_fingerprint(inspect(name))!=runtime_fingerprint(old):
+        raise RuntimeError('AI 运行配置已变化')
+    run('docker','update','--restart=no',old['Id'])
+    run('docker','stop','-t','60',old['Id'],timeout=90)
+    if inspect(old['Id'])['State']['Running']:
+        raise RuntimeError('AI 前序实例仍运行')
+    run('docker','rename',old['Id'],name+'-before-gap-'+SOURCE[:8])
+    run('docker','rename',candidate,name)
+    run('docker','start',candidate)
+    deadline=time.monotonic()+180
+    while time.monotonic()<deadline:
+        actual=inspect(candidate)
+        if not actual['State']['Running'] or actual['RestartCount']:
+            raise RuntimeError('AI 证据读取器启动失败')
+        if actual['State']['Health']['Status']=='healthy':
+            break
+        time.sleep(3)
+    else:
+        raise RuntimeError('AI 证据读取器健康检查超时')
+    md5=run('docker','exec',name,'md5sum',*('/app/'+p for p in files))
+    if {p.removeprefix('/app/'):h for h,p in (line.split() for line in md5.splitlines())} != {
+            p:hashlib.md5((BUNDLE/p).read_bytes()).hexdigest() for p in files}:
+        raise RuntimeError('AI 运行源码 MD5 不符')
+    actual_files=run('docker','exec',name,'sha256sum',*('/app/'+p for p in files))
+    if actual_files!=expected:
+        raise RuntimeError('AI 运行源码校验失败')
+    restart=old['HostConfig']['RestartPolicy']
+    rule=restart['Name'] or 'no'
+    if rule=='on-failure' and restart['MaximumRetryCount']:
+        rule+=':'+str(restart['MaximumRetryCount'])
+    run('docker','update','--restart='+rule,candidate)
+    write_private(DIRECTORY/'ai-consumer-verified.json',dict(container_id=candidate,image=AI_IMAGE,
+        image_created=metadata['Created'],version=version,source_md5=md5,source_sha256=actual_files))
+
+
 with (ROOT/'.deploy_tmp/compose_deploy.lock').open('a') as lock:
     fcntl.flock(lock,fcntl.LOCK_EX)
     audit()
     digest_path = ROOT/'ai_tuner/ops/hrs_observation.py'
     if hashlib.sha256(digest_path.read_bytes()).hexdigest()!=PLAN['digest_source_sha256']:
         raise RuntimeError('日报模块来源已变化')
+    if PLAN.get('phase') == 'proof':
+        upgrade_evidence_consumer()
     old=inspect(NAME)
     old_id=old['Id']
     old_runtime=runtime_fingerprint(old)

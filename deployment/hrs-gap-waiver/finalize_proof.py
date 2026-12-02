@@ -30,18 +30,20 @@ async def main(plan):
         async with repo.locked(plan['account_id'],plan['segment_id']) as session:
             current=await session.load()
             c=session.connection
+            from shared.accounting.income_integrity import require_income_integrity
+            await require_income_integrity(c,plan['account_id'])
             now=await c.fetchval('SELECT clock_timestamp()')
             row=await c.fetchrow("""SELECT g.*,e.payload FROM trading.strategy_equity_gate g
                 JOIN trading.hrs_equity_evidence e ON e.account_id=g.account_id
                     AND e.evidence_sha256=g.evidence_sha256
                 WHERE g.account_id=$1 AND g.strategy_id='hrs'""",plan['account_id'])
-            assert row['ready'] and row['allowed'] and now<row['valid_until']
+            assert row['ready'] and row['allowed'] and row['as_of']<=now<row['valid_until']
             assert current.gate.rolling_latched and not current.gate.daily_latched
             raw=json.loads(row['payload']) if isinstance(row['payload'],str) else row['payload']
             assert canonical(raw)[1]==row['evidence_sha256']
             assert raw['result']['ledger_version']==current.version
             assert instant(raw['as_of'])==current.ledger.as_of==row['as_of']
-            assert now-current.ledger.as_of<timedelta(seconds=120)
+            assert timedelta(0)<=now-current.ledger.as_of<timedelta(seconds=120)
             assert raw['source_collection']['complete'] is True and raw['source_collection']['gaps']==[]
             assert raw['current_income_report']['id_match_and_coverage_complete'] is True
             assert raw['current_income_report']['coverage_gaps']==[]
