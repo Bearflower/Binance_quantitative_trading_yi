@@ -40,3 +40,19 @@ async def test_fresh_heartbeat_during_rest_wait_is_not_mistaken_for_future(tmp_p
         async def open_orders(self):return []
     result=await mod.collect(execution,tmp_path/'unused',beat,Exchange(),1000)
     assert result['engine_state']=='FLAT'
+
+@pytest.mark.asyncio
+async def test_retry_uses_fresh_collection_clock(monkeypatch):
+    from unittest.mock import AsyncMock
+    elapsed=[0.0];seen=[]
+    monkeypatch.setattr(mod.time,'monotonic',lambda:elapsed[0])
+    async def once(*args):
+        seen.append(args[4])
+        if len(seen)==1:
+            elapsed[0]=10
+            raise mod.SnapshotConflict('changed')
+        return {'ok':True}
+    monkeypatch.setattr(mod,'_collect_once',once)
+    monkeypatch.setattr(mod.asyncio,'sleep',AsyncMock())
+    assert await mod.collect(None,None,None,None,1000)=={'ok':True}
+    assert seen==[1000,11000]

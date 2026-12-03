@@ -239,10 +239,12 @@ async def collect(execution_db, notification_db, heartbeat_path, exchange, now_m
     A fill during collection can therefore make individually correct reads
     disagree. A persistent conflict is still an error after three fresh reads.
     """
+    started = time.monotonic()
     for attempt in range(3):
         try:
+            attempt_ms = now_ms + int(max(0, time.monotonic() - started) * 1000)
             return await _collect_once(execution_db, notification_db, heartbeat_path,
-                                       exchange, now_ms, funding_cache_path)
+                                       exchange, attempt_ms, funding_cache_path)
         except SnapshotConflict:
             if attempt == 2:
                 raise
