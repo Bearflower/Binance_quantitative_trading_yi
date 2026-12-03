@@ -361,7 +361,11 @@ class GridExchange:
         budget = getattr(self.client, 'request_budget', None)
         # Admission is checked before planning, fresh account verification and
         # any exchange writes. Pending decisions remain pending while throttled.
-        required = 300 + 60 * order_count if planning else 220 + 52 * order_count
+        # Include fixed preflight, final audit, first maintenance and a200
+        # protection reserve even for small grids. Large grids retain the
+        # previous conservative admission floor.
+        required = (max(300 + 60 * order_count, 760 + 12 * order_count)
+                    if planning else max(220 + 52 * order_count, 690 + 12 * order_count))
         return budget is None or budget.has_capacity(required)
 
     async def verify_account(self, leverage: int) -> ExchangeFilters:

@@ -37,6 +37,10 @@ def log_cancel_result(intent, response, *, trigger, resolved_by="cancel_response
     )
 
 
+class _StartFactsChanged(RuntimeError):
+    pass
+
+
 class _PositionSnapshotMismatch(Exception):
     def __init__(self, venue: Decimal, journal: Decimal):
         self.venue = venue
@@ -490,6 +494,59 @@ class GridEngine:
                            exc.code if isinstance(exc, BinanceAPIError) else None)
             return self._lock("pause failed")
 
+    def _start_snapshot_fence(self, *, allow_updates=False):
+        allowed = getattr(self, 'startup_snapshot_allowed', None)
+        if allowed is None or not allowed() or self.read_recovery.active():
+            raise ExchangeReadUnavailable('startup_collection_unavailable')
+        if self.store.engine_state()['state'] not in ('FLAT','ACTIVE'):
+            raise ValueError('grid start interrupted by durable state')
+        for event in self.read_recovery.events():
+            order = event.get('o') or {}
+            source = self.store.get_order(str(order.get('c')))
+            if source is None or source['exchange_order_id'] not in (None,str(order.get('i'))):
+                raise ValueError('unowned or ambiguous order during grid start')
+            update = TradeUpdate.parse(event)
+            new_trade = (update.execution_type == 'TRADE' and not self.store.conn.execute(
+                'SELECT 1 FROM fill WHERE exchange_order_id=? AND trade_id=?',
+                (update.exchange_order_id,update.trade_id)).fetchone())
+            if not allow_updates and (new_trade or update.cumulative_quantity > Decimal(source['executed_qty'])):
+                raise _StartFactsChanged('startup fill requires a fresh audit')
+
+    async def _check_start_snapshot(self, remaining):
+        while True:
+            self._start_snapshot_fence(allow_updates=True)
+            updates = []
+            for event in self.read_recovery.events():
+                update = TradeUpdate.parse(event)
+                source = self.store.get_order(update.client_order_id)
+                new_trade = (update.execution_type == 'TRADE' and not self.store.conn.execute(
+                    'SELECT 1 FROM fill WHERE exchange_order_id=? AND trade_id=?',
+                    (update.exchange_order_id,update.trade_id)).fetchone())
+                if new_trade or update.cumulative_quantity > Decimal(source['executed_qty']):
+                    FillCoordinator(self.store).record(event)
+                    updates.append(event)
+            if updates:
+                self.store.set_engine_state('ACTIVE')
+                # Real fills must be reconciled and protected before any more
+                # ENTRY writes. This does not create filter-dependent pairs.
+                if not await self.reconcile():
+                    raise ValueError('startup event reconciliation failed')
+                for event in updates:
+                    self.read_recovery.ack_event(event)
+            positions = await self.exchange.position()
+            mark = await self.exchange.mark_price()
+            outstanding = [dict(o) for o in self.store.active_orders()]
+            outstanding.extend(dict(role='ENTRY', side=o.side, price=str(o.price),
+                quantity=str(o.quantity), executed_qty='0') for o in remaining)
+            journal = sum((Decimal(f['quantity'])*(1 if f['side']=='BUY' else -1)
+                           for f in self.store.all_fills()), Decimal(0))
+            validate_exposure(projected_exposure(positions,outstanding,mark,journal),self.limits)
+            try:
+                self._start_snapshot_fence()
+                return
+            except _StartFactsChanged:
+                continue  # Collector delivered a fill during the awaited reads.
+
     async def start_grid(self, decision: dict, plan, risk_assessment, *,
                          leverage: int, now_ms: int) -> bool:
         """Create a fresh epoch only after risk, account mode and exchange checks.
@@ -537,6 +594,9 @@ class GridEngine:
         except Exception:
             return self._lock("account verification failed")
 
+        snapshot_batch = getattr(self, 'startup_snapshot_allowed', None) is not None
+        if snapshot_batch:
+            self._start_snapshot_fence()
         grid_params = decision.get("grid_params") or {}
         stop_low = plan.stop_loss_low if plan.stop_loss_low is not None else grid_params.get("stop_loss_low")
         stop_high = plan.stop_loss_high if plan.stop_loss_high is not None else grid_params.get("stop_loss_high")
@@ -550,16 +610,21 @@ class GridEngine:
             import json
             self.store.conn.execute('INSERT INTO schema_meta(key,value) VALUES(?,?)',
                 ('grid_epoch_sizing:%s' % epoch_id, json.dumps(plan.sizing, sort_keys=True)))
-        for order in plan.orders:
+        for order_index, order in enumerate(plan.orders):
             token = "%s:%s:%s" % (epoch_id, order.level_index, order.side)
             client_id = "eg-" + hashlib.sha256(token.encode()).hexdigest()[:24]
             try:
-                await self.check_limits([{
-                    "role": "ENTRY", "side": order.side, "price": str(order.price),
-                    "quantity": str(order.quantity), "executed_qty": "0"}])
+                if snapshot_batch and self.limits is not None:
+                    await self._check_start_snapshot(plan.orders[order_index:])
+                else:
+                    await self.check_limits([{
+                        "role": "ENTRY", "side": order.side, "price": str(order.price),
+                        "quantity": str(order.quantity), "executed_qty": "0"}])
                 self.store.prepare_order(epoch_id, order.level_index, "ENTRY",
                                          order.side, order.price, order.quantity,
                                          client_id)
+                if snapshot_batch:
+                    self._start_snapshot_fence()
                 result = await self.exchange.place_limit(
                     order.side, order.quantity, order.price, client_id)
                 if result.get("clientOrderId", client_id) != client_id:
@@ -613,6 +678,11 @@ class GridEngine:
             except Exception:
                 self._lock("opening order result unknown: %s" % client_id)
                 return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
+        if snapshot_batch:
+            self._start_snapshot_fence()
+            if not await self.reconcile():
+                return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
+            self._start_snapshot_fence()
         self.store.set_engine_state("ACTIVE")
         if self.trailing is not None:
             self.trailing.ensure_epoch(epoch_id, verified_filters)

@@ -70,6 +70,8 @@ class ExecutorService:
             self._on_disconnect, self._on_idle,
             testnet_base=env.get("GRID_TESTNET_WS_BASE"), pm=settings.use_unified_account,
             on_collect=self.read_recovery.collect_event)
+        self.engine.startup_snapshot_allowed = lambda: (
+            self.stream.ready and getattr(self.stream,'collecting',False) is True)
         self.engine.submission_allowed = lambda: self.stream.ready
         if self.trailing is not None:
             self.trailing.submission_allowed = lambda: self.stream.ready

@@ -82,6 +82,7 @@ async def test_original_0305_signal_opens_under_production_budget(
         service = ExecutorService(settings, store, exchange,
                                   {"GRID_EXECUTION_HEARTBEAT": str(tmp_path / "heartbeat")})
         service.stream.ready = True
+        service.stream.collecting = True
         await service.tick()
         assert store.engine_state()["state"] == "ACTIVE"
         assert len(await exchange.open_orders()) == expected_orders

@@ -240,7 +240,7 @@ async def test_optional_receipt_leaves_recovery_batch_headroom(tmp_path,mode):
     d=decision();s.store.publish(d,'hash');s._risk_result=SimpleNamespace(status=RiskStatus.ALLOW)
     s.stream=SimpleNamespace(ready=mode!='startup')
     s.read_recovery=SimpleNamespace(active=lambda: mode=='hold')
-    budget=RequestBudget();budget.used.append((budget.clock(),950))
+    budget=RequestBudget();budget.used.append((budget.clock(),700))
     s.exchange.client=SimpleNamespace(request_budget=budget)
     if mode!='quota':budget.used.clear()
     await SignalReceiptWriter().capture(s)

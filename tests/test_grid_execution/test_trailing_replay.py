@@ -48,6 +48,7 @@ def replay(tmp_path, monkeypatch):
            'GRID_EXECUTION_HEARTBEAT': str(tmp_path / 'heartbeat.json')}
     service = ExecutorService(settings, store, exchange, env)
     service.stream.ready = True
+    service.stream.collecting = True
     service._risk = AsyncMock(return_value=RiskAssessment(RiskStatus.ALLOW, ()))
     exchange.close_position = AsyncMock(wraps=exchange.close_position)
     exchange.place_limit = AsyncMock(wraps=exchange.place_limit)
@@ -162,6 +163,7 @@ async def test_real_signal_up_down_replay_keeps_epoch_protection_and_old_pairs(r
     # facts received after restart must not double fills, quantity, or submits.
     restarted = ExecutorService(settings, store, exchange, env)
     restarted.stream.ready = True
+    restarted.stream.collecting = True
     restarted.filters = service.filters
     restarted._risk = AsyncMock(return_value=RiskAssessment(RiskStatus.ALLOW, ()))
     await restarted._on_reconnect()
@@ -222,6 +224,7 @@ async def test_stream_pause_replays_original_orders_after_restart(replay, next_s
     original = book(await exchange.open_orders())
     assert exchange.quantity == -qty
     service.stream.ready = False
+    service.stream.collecting = False
     await service._on_disconnect()
     assert not await exchange.open_orders()
     assert await exchange.open_stops()
@@ -237,6 +240,7 @@ async def test_stream_pause_replays_original_orders_after_restart(replay, next_s
     await restarted.tick()
     assert not await exchange.open_orders()
     restarted.stream.ready = True
+    restarted.stream.collecting = True
     for _ in range(18):
         await restarted.tick()
     if next_state == 'OSCILLATION':
@@ -257,10 +261,12 @@ async def test_stream_recovery_requires_clean_reconciliation(replay):
     await service.tick()
     epoch = store.active_epoch_id()
     service.stream.ready = False
+    service.stream.collecting = False
     await service._on_disconnect()
     await service._on_reconnect()
     exchange.place_limit.reset_mock()
     service.stream.ready = True
+    service.stream.collecting = True
     service.engine.reconcile = AsyncMock(return_value=False)
     await service.tick()
     assert store.active_epoch_id() == epoch
@@ -295,6 +301,7 @@ async def test_nov18_hourly_signal_after_disconnect(replay, index, side, price, 
     exchange.mark = D(next_mark)
     exchange.clock = later['payload']['calculated_at_ms'] - 200_000
     service.stream.ready = False
+    service.stream.collecting = False
     await service._on_disconnect()
     canceled_pair = next(o for o in store.all_orders() if o['role'] == 'REVERSE')
     assert any('grid order cancel resolved' in msg and 'trigger=user stream disconnected' in msg
@@ -308,6 +315,7 @@ async def test_nov18_hourly_signal_after_disconnect(replay, index, side, price, 
     store.publish(later['payload'], later['config_hash'])
     await service._on_reconnect()
     service.stream.ready = True
+    service.stream.collecting = True
     for _ in range(16):
         await service.tick()
     assert_active(store, epoch)
@@ -425,6 +433,7 @@ async def test_closed_mismatch_cannot_unlock_without_all_recovery_evidence(repla
         service._risk.return_value = RiskAssessment(RiskStatus.EXIT_LOCKED, ('daily_usdt',))
     elif blocker == 'disconnected':
         service.stream.ready = False
+        service.stream.collecting = False
     elif blocker == 'foreign':
         # Two external fills can net to zero and still defeat a net-only check.
         trades.extend([dict(t, orderId=t['orderId'] + 10, id=t['id'] + 10) for t in trades.copy()])

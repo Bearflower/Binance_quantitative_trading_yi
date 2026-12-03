@@ -750,3 +750,44 @@ async def test_cold_start_event_during_batch_wait_needs_no_filters_and_does_not_
     ex.close_position.assert_not_awaited()
     assert store.active_epoch_id()==1 and store.engine_state()['state']=='PAUSED'
     assert len(store.all_fills())==(2 if new_fill else 1) and not r.events()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('hazard',['disconnect','lock','foreign'])
+async def test_grid_start_rechecks_collector_and_inbox_after_awaited_mark(protected,hazard):
+    from strategies.grid.execution.planner import HardLimits
+    store,engine,r,now,stop=protected
+    collecting=[True];engine.startup_snapshot_allowed=lambda:collecting[0]
+    engine.limits=HardLimits(D(240),D(2400),13,5)
+    engine.exchange.position=AsyncMock(return_value=[dict(positionSide='BOTH',positionAmt='.064')])
+    async def mark():
+        if hazard=='disconnect':collecting[0]=False
+        if hazard=='lock':store.set_engine_state('LOCKED','collector overflow')
+        if hazard=='foreign':r.collect_event({'e':'ORDER_TRADE_UPDATE','o':{'c':'foreign','i':99}})
+        return D(1700)
+    engine.exchange.mark_price=mark
+    with pytest.raises(ExchangeReadUnavailable if hazard=='disconnect' else ValueError):
+        await engine._check_start_snapshot([SimpleNamespace(side='SELL',quantity=D('.064'),price=D(1710))])
+    engine.exchange.place_limit.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_grid_start_audits_new_collected_fill_before_resuming_batch(protected):
+    from strategies.grid.execution.planner import HardLimits
+    store,engine,r,now,stop=protected
+    s,ex=make_service(protected)
+    engine.limits=HardLimits(D(240),D(2400),13,5)
+    engine.startup_snapshot_allowed=lambda:True
+    store.conn.execute("UPDATE order_intent SET quantity='.080',status='PARTIALLY_FILLED' WHERE client_order_id='eg-entry'")
+    event={'e':'ORDER_TRADE_UPDATE','o':dict(s='ETHUSDT',c='eg-entry',i=1,S='BUY',x='TRADE',X='FILLED',l='.016',z='.080',L='1691.92',t=102)}
+    marks=[]
+    async def mark():
+        if not marks:
+            r.collect_event(event)
+            ex.position.return_value=[dict(symbol='ETHUSDT',positionSide='BOTH',positionAmt='.080')]
+        marks.append(True)
+        return D(1700)
+    ex.mark_price=mark
+    await engine._check_start_snapshot([SimpleNamespace(side='SELL',quantity=D('.080'),price=D(1710))])
+    assert len(marks)==2 and len(store.all_fills())==2 and not r.events()
+    assert r.get('grid_read_verified')['position']=='0.080'
+    assert store.active_epoch_id()==1 and store.active_protections()[0]['exchange_algo_id']=='3'
+    ex.close_position.assert_not_awaited()

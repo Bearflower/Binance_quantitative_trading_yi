@@ -100,6 +100,7 @@ async def test_real_hourly_rebuild_survives_stop_expiry_and_late_status(tmp_path
         service=ExecutorService(settings,store,exchange,{})
         service.filters=ExchangeFilters(D(".01"),D(".001"),D(".001"),D(20))
         service.stream.ready=True
+        service.stream.collecting = True
         plan=build_plan(decode_grid_params(decision["grid_params"]),decode_feasibility(decision["feasibility"]),
             exchange.mark,service.filters,HardLimits(D(240),D(2400),13,5),margin_budget_usdt=D("184.40582448"))
         async def apply():
