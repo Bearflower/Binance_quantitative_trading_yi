@@ -601,3 +601,65 @@ async def test_replayed_new_trade_is_recorded_once_before_hold_can_resume(
     await service.tick()
     assert store.engine_state()["state"] == "ACTIVE" and len(store.all_fills()) == 2
     ex.close_position.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "position,side,stop_side", [(".064", "SELL", "SELL"), ("-.064", "BUY", "BUY")]
+)
+async def test_read_hold_with_live_orders_exits_when_user_stream_also_drops(
+    protected, position, side, stop_side
+):
+    store, engine, r, now, stop = protected
+    if position.startswith("-"):
+        store.conn.execute("UPDATE order_intent SET side='SELL'")
+        store.conn.execute("UPDATE protection SET side='BUY',trigger_price='1900'")
+        stop.update(side="BUY", triggerPrice="1900")
+        r.record_verified(stop, now)
+    service, ex = make_service(protected)
+    store.prepare_order(1, 1, "ENTRY", side, D("1710.19"), D(".128"), "eg-opening")
+    store.record_order("eg-opening", "2", "NEW", D(0))
+    assert r.defer(ExchangeReadUnavailable("quota"), now_ms=now, stream_ready=True)
+    service.stream.ready = False
+    engine.exit_all = AsyncMock(return_value=False)
+    await service._on_disconnect()
+    assert store.engine_state()["state"] == "LOCKED" and not r.active()
+    engine.exit_all.assert_awaited_once_with(1, trigger="read_pause_visibility_lost")
+
+
+def test_blind_hold_rejects_even_same_side_opening_orders_after_stop_expiry(protected):
+    store, engine, r, now, stop = protected
+    store.prepare_order(1, 1, "ENTRY", "BUY", D("1600"), D(".010"), "eg-more-long")
+    store.record_order("eg-more-long", "2", "NEW", D(0))
+    assert not r.defer(ExchangeReadUnavailable("quota"), now_ms=now, stream_ready=False)
+    assert store.engine_state()["state"] == "LOCKED"
+
+
+def test_blind_hold_can_preserve_existing_stop_with_no_ordinary_orders(protected):
+    store, engine, r, now, stop = protected
+    assert r.defer(ExchangeReadUnavailable("quota"), now_ms=now, stream_ready=False)
+    assert r.active() and not r.visibility_lost()
+
+
+def test_unbackfilled_execution_cannot_prove_native_stop_direction(protected):
+    store, engine, r, now, stop = protected
+    store.prepare_order(
+        1, 1, "ENTRY", "SELL", D("1710.19"), D(".128"), "eg-filled-short"
+    )
+    store.record_order("eg-filled-short", "2", "FILLED", D(".128"))
+    assert not r.defer(ExchangeReadUnavailable("quota"), now_ms=now)
+    assert store.engine_state()["state"] == "LOCKED"
+
+
+@pytest.mark.asyncio
+async def test_pre_post_read_failure_discards_only_its_unsent_reverse_draft(protected):
+    store, engine, r, now, stop = protected
+    engine.read_recovery = r
+    engine.check_limits = AsyncMock(side_effect=ExchangeReadUnavailable("quota"))
+    filters = SimpleNamespace(step_size=D(".001"), min_qty=D(".001"), min_notional=D(5))
+    with pytest.raises(ExchangeReadUnavailable):
+        await engine._replenish("eg-entry", (D("1691.92"), D("1710.19")), filters)
+    assert not store.active_orders()
+    assert store.conn.execute("SELECT count(*) FROM pair").fetchone()[0] == 0
+    assert r.defer(ExchangeReadUnavailable("quota"), now_ms=now)
+    assert store.active_epoch_id() == 1

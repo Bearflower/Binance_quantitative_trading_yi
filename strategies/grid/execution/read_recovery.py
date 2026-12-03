@@ -101,6 +101,27 @@ class ProtectedReadRecovery:
             or evidence.get("identity") != identity[0]
         ):
             return False
+        # Reconciliation can discover cumulative execution before its trade
+        # backfill succeeds. Such an incomplete journal cannot prove coverage.
+        totals = {}
+        for fill in self.store.all_fills():
+            key = fill["client_order_id"]
+            totals[key] = totals.get(key, Decimal(0)) + Decimal(fill["quantity"])
+        if any(
+            Decimal(o["executed_qty"]) != totals.get(o["client_order_id"], Decimal(0))
+            for o in self.store.all_orders()
+        ):
+            return False
+        if any(
+            o["status"] not in ("NEW", "PARTIALLY_FILLED")
+            and not (
+                o["status"] == "PREPARED"
+                and not o["exchange_order_id"]
+                and self.store.unsubmitted_move_draft(o["client_order_id"])
+            )
+            for o in self.store.active_orders()
+        ):
+            return False
         position = self.position()
         if position == 0:
             return (
@@ -150,10 +171,23 @@ class ProtectedReadRecovery:
         events.pop(self._event_key(event), None)
         self.put(EVENTS_KEY, events)
 
-    def defer(self, error, *, event=None, now_ms=None):
+    def safe_without_stream(self):
+        # Ordinary grid limits are not reduce-only. Even a sign-preserving
+        # book can reopen exposure after the native stop closes and expires.
+        return not self.store.active_orders() and self._covered(self.get(EVIDENCE_KEY))
+
+    def visibility_lost(self):
+        if self.active() and not self.safe_without_stream():
+            self.engine._lock(READ_UNPROTECTED)
+            return True
+        return False
+
+    def defer(self, error, *, event=None, now_ms=None, stream_ready=True):
         self.store.conn.execute("SAVEPOINT defer_protected_read")
         try:
-            result = self._defer(error, event=event, now_ms=now_ms)
+            result = self._defer(
+                error, event=event, now_ms=now_ms, stream_ready=stream_ready
+            )
             self.store.conn.execute("RELEASE defer_protected_read")
             return result
         except BaseException:
@@ -161,7 +195,7 @@ class ProtectedReadRecovery:
             self.store.conn.execute("RELEASE defer_protected_read")
             raise
 
-    def _defer(self, error, *, event=None, now_ms=None):
+    def _defer(self, error, *, event=None, now_ms=None, stream_ready=True):
         current = now_ms if now_ms is not None else _now_ms()
         self._first = None  # Only consecutive successful checks may resume.
         if event is not None:
@@ -200,11 +234,15 @@ class ProtectedReadRecovery:
             and checkpoint["baseline_verified"]
             and 0 <= current - checkpoint["created_at_ms"] <= MAX_EVIDENCE_AGE_MS
         )
-        if not self._covered(evidence) or (
-            not hold
-            and (
-                not risk_recent
-                or not 0 <= current - evidence["observed_ms"] <= MAX_EVIDENCE_AGE_MS
+        if (
+            (not stream_ready and not self.safe_without_stream())
+            or not self._covered(evidence)
+            or (
+                not hold
+                and (
+                    not risk_recent
+                    or not 0 <= current - evidence["observed_ms"] <= MAX_EVIDENCE_AGE_MS
+                )
             )
         ):
             self.engine._lock(READ_UNPROTECTED)
@@ -302,7 +340,11 @@ def protected_read_boundary(kind):
                         recovery = self.read_recovery = ProtectedReadRecovery(
                             self.engine
                         )
-                    recovery.defer(exc, event=args[0] if kind == "event" else None)
+                    recovery.defer(
+                        exc,
+                        event=args[0] if kind == "event" else None,
+                        stream_ready=self.stream.ready,
+                    )
                     self._account_checked_at = None
                     self._risk_result = None
                     self._write_heartbeat(_now_ms())

@@ -109,6 +109,12 @@ class ExecutorService:
     async def _on_disconnect(self):
         async with self.guard:
             self._account_checked_at = None
+            recovery = getattr(self, 'read_recovery', None)
+            if recovery and recovery.visibility_lost():
+                epoch = self.store.active_epoch_id()
+                if epoch is not None:
+                    await self.engine.exit_all(epoch, trigger='read_pause_visibility_lost')
+                return
             epoch = self.store.active_epoch_id()
             if epoch is not None and self.store.engine_state()["state"] == "ACTIVE":
                 context = self.store.epoch(epoch)
@@ -546,6 +552,10 @@ class ExecutorService:
             state = self.store.engine_state()
             recovery = getattr(self, 'read_recovery', None)
             if recovery and recovery.active():
+                if not self.stream.ready and recovery.visibility_lost():
+                    await self.engine.exit_all(epoch, trigger='read_pause_visibility_lost')
+                    self._write_heartbeat(int(time.time()*1000))
+                    return
                 if not recovery.expire(now_ms):
                     # Act on confirmed exit signals before waiting for any API.
                     pending_exits = self.store.pending_decisions()

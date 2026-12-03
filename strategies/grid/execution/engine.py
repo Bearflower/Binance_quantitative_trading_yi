@@ -328,6 +328,8 @@ class GridEngine:
             return await self.pause(context["id"], stop_loss_low=Decimal(context["stop_loss_low"]),
                                     stop_loss_high=Decimal(context["stop_loss_high"]), trigger="reverse_order_budget")
         except ExchangeReadUnavailable:
+            # This draft was prepared in this call; no POST was attempted yet.
+            self.store.discard_prepared_reverse(prepared.client_order_id)
             raise
         except Exception:
             self.store.discard_prepared_reverse(prepared.client_order_id)
