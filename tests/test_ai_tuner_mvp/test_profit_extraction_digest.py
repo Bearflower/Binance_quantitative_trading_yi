@@ -181,3 +181,18 @@ def test_classic_anchor_identity_mismatch_remains_error(tmp_path, monkeypatch):
 
     assert result["action"] == "error"
     assert _published(tmp_path)["status"] == "error"
+
+
+def test_production_typed_missing_anchor_diagnostic_is_preserved(tmp_path,monkeypatch):
+    from unittest.mock import AsyncMock
+    from shared.accounting import equity_bridge
+    class MissingCutoverAnchors(ValueError):
+        missing=['pm_final','classic_open']
+    monkeypatch.setattr(equity_bridge,'MissingCutoverAnchors',MissingCutoverAnchors,raising=False)
+    monkeypatch.setattr(equity_bridge,'read_anchors',AsyncMock(side_effect=MissingCutoverAnchors('原生凭据仍缺失')))
+    monkeypatch.setattr(equity_bridge,'signed_spot_uid_sha256',AsyncMock(return_value='signed'))
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS','1000')
+    job=_job(tmp_path,monkeypatch);job.binance.use_unified_account=False
+    job.binance.get_account_info=AsyncMock(return_value={'totalMarginBalance':'500'})
+    result=asyncio.run(job.run_daily_check())
+    assert result==dict(action='blocked',reason='classic_equity_anchor_missing',missing=['pm_final','classic_open'])

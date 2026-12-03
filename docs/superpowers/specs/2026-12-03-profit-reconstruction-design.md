@@ -1,0 +1,11 @@
+# Reviewed PM asset reconstruction for profit advice
+
+User approved 2026-12-03 the debt-free support-asset + historical SOL index reconstruction, preserving principal, legacy peak, losses and HRS risk locks. Raw PM equity/available balances remain unknown and must never be fabricated.
+
+Use an explicitly enabled, SHA-pinned read-only private evidence bundle, scoped to signed UID/account/cutover. Independently verify exact support net quantities, public price candle, original classic flat snapshot and reviewed cutover bridge/closing facts. Source timestamps remain unchanged; do not insert native account_mode_equity anchors. Reconstructed amounts are market values in a disclosed USDT measurement basis, not native PM USD collateral equity.
+
+Carry the original dollar loss forward additively: reconstructed start interval + (current classic equity - original classic equity - later net transfers). Original configured principal and legacy ATH remain untouched; no ratio shrinking of principal/peak. Require current cumulative income coverage, single USDT wallet conservation, identity, freshness and attribution. Require original cutover-to-classic-flat bridge to be financially and position-flat reconciled. SOL removal from the classic trading scope is a capital-scope change, not trading loss; later SOL performance is outside this scope.
+
+Compare conservative lower current value with the largest of legacy peak, reconstructed initial upper value and a separately persisted reconstructed upper peak. Bound eligible profit by both lower-value profit over original principal and nonnegative realized net classic income; cap suggestions by current available balance. No actual withdrawals or trading. An interval straddling a threshold produces no advice. Historical risk failures and sampling gaps are disclosed and not cleared. Missing/invalid evidence fails closed with specific diagnostics.
+
+Implement only AI profit consumer plus narrowly scoped release; rebuild HRS as mandated for any project change using its actual latest base. Database schema/ACL unchanged. All current/native behavior remains when no reviewed reconstruction is configured. Verify TDD, matching static/test gates, production permissions and five-layer deployment with source MD5 and fresh real business output before claiming completion.

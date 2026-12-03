@@ -17,6 +17,10 @@ from hashlib import sha256
 from decimal import Decimal
 from typing import Any, Dict, Optional
 
+import json
+import os
+import time
+
 import structlog
 from apscheduler.triggers.cron import CronTrigger
 
@@ -129,6 +133,9 @@ class ProfitExtractionJob:
                 )
                 return {"action": "skip", "reason": "zero_or_negative_equity"}
 
+            if classic and (os.getenv("PROFIT_RECONSTRUCTION_RECEIPT") or os.getenv("PROFIT_RECONSTRUCTION_SHA256")):
+                return await self._run_reconstructed(account_info, initial_capital)
+
             # 2. 加载持久化 ATH
             if classic:
                 from shared.accounting.account_cutover import classic_cutover_ms
@@ -140,6 +147,14 @@ class ProfitExtractionJob:
                     pm_final, classic_open = await read_anchors(
                         self.db_manager, cutover, expected_uid=await signed_spot_uid_sha256(self.binance))
                 except ValueError as exc:
+                    # Preserve the production predecessor's typed missing-anchor diagnostic.
+                    from shared.accounting import equity_bridge
+                    missing_type = getattr(equity_bridge, "MissingCutoverAnchors", None)
+                    if missing_type is not None and isinstance(exc, missing_type):
+                        await self._publish(
+                            f"【利润提取提醒】{exc}。本次无法计算提取金额，保留原资金基准和历史高水位。",
+                            "warn", "待补切换权益凭据")
+                        return dict(action="blocked",reason="classic_equity_anchor_missing",missing=exc.missing)
                     if str(exc) != "缺少有效的 PM 期末或经典期初权益":
                         raise
                     logger.info("利润提取提醒等待切换权益证据", reason=str(exc))
@@ -237,6 +252,127 @@ class ProfitExtractionJob:
             logger.error("利润提取检查异常", error=str(e), exc_info=True)
             await self._publish(f"【利润提取提醒】本次检查异常\n{type(e).__name__}: {e}", "error", "检查异常")
             return {"action": "error", "reason": str(e)}
+
+    async def _run_reconstructed(self, account_info, initial_capital):
+        """Explicit reviewed alternative; never synthesize native PM fields."""
+        from shared.accounting.account_cutover import classic_cutover_ms
+        from shared.accounting.equity_bridge import main_account, signed_spot_uid_sha256
+        from ai_tuner.allocation.profit_reconstruction import (
+            ReconstructionBlocked, load_receipt, assess, number,
+        )
+        try:
+            account, cutover = main_account(), classic_cutover_ms()
+            uid = await signed_spot_uid_sha256(self.binance)
+            receipt_sha = os.getenv("PROFIT_RECONSTRUCTION_SHA256", "")
+            receipt = load_receipt(os.getenv("PROFIT_RECONSTRUCTION_RECEIPT", ""), receipt_sha,
+                                   account, uid, cutover)
+            async with self.db_manager.pool.acquire() as conn:
+                async with conn.transaction():
+                    if not await conn.fetchval("SELECT pg_try_advisory_xact_lock(hashtextextended($1,7241))",
+                                               f"profit-reconstruction:{account}:{cutover}"):
+                        raise ReconstructionBlocked("profit_check_in_progress")
+                    result = await self._run_reconstructed_locked(conn,account_info,initial_capital,
+                                                                receipt,receipt_sha,account,cutover)
+            publication = result.pop('_publication')
+            await self._publish(**publication)
+            logger.info('profit_reconstruction_assessed',receipt_sha256=receipt_sha,
+                        reason=result['reason'],conservative_profit=str(result['profit']))
+            return result
+        except ReconstructionBlocked as exc:
+            if str(exc) == "profit_check_in_progress":
+                return dict(action="skip",reason="reconstruction_evidence_blocked",detail=str(exc))
+            await self._publish(f"【利润提取提醒】重建估值证据待核验\n{exc}；不计算提取建议，原始锚点和风险锁不变。",
+                                "skip", "重建凭据核验受阻")
+            logger.info("profit_reconstruction_blocked", reason=str(exc))
+            return dict(action="skip", reason="reconstruction_evidence_blocked", detail=str(exc))
+
+    async def _run_reconstructed_locked(self,conn,account_info,initial_capital,receipt,receipt_sha,account,cutover):
+        from ai_tuner.allocation.profit_reconstruction import ReconstructionBlocked, assess, number
+        row = await conn.fetchrow(
+            "SELECT payload FROM trading.classic_account_risk_point "
+            "WHERE account_id=$1 ORDER BY sample_time_ms DESC LIMIT 1", account)
+        if not row:
+            raise ReconstructionBlocked("current_financial_evidence_missing")
+        risk = json.loads(row["payload"]) if isinstance(row["payload"], str) else dict(row["payload"])
+        peak_row = await conn.fetchrow("SELECT value FROM btc_eth.system_state WHERE key=$1", "ath_balance")
+        legacy_peak = number(peak_row['value']) if peak_row else Decimal(0)
+        if not legacy_peak.is_finite() or legacy_peak <= 0:
+            raise ReconstructionBlocked("original_peak_missing")
+        identity = sha256(account.encode()).hexdigest()[:24]
+        prefix = f"ath_balance:reconstructed:{identity}:{cutover}:"
+        prior = await conn.fetchrow(
+            "SELECT MAX(value::numeric)::text AS value FROM btc_eth.system_state WHERE key LIKE $1 AND key <> $2",
+            prefix + "%",prefix+"week")
+        previous = await conn.fetchrow(
+            "SELECT payload FROM trading.classic_account_risk_point WHERE account_id=$1 AND sample_time_ms<$2 "
+            "ORDER BY sample_time_ms DESC LIMIT 1", account, risk['as_of_ms'])
+        if previous:
+            previous = json.loads(previous['payload']) if isinstance(previous['payload'],str) else dict(previous['payload'])
+            if (previous.get('baseline') != risk.get('baseline') or previous.get('account_id') != account
+                    or previous.get('financial_evidence_verified') is not True
+                    or not previous['as_of_ms'] < risk['as_of_ms']):
+                raise ReconstructionBlocked('historical_peak_source_invalid')
+            past_peak = number(previous['high_water_adjusted_equity_usdt'])
+        else:
+            past_peak = number(receipt['classic_open_usdt'])
+        current_adjusted = number(risk['observation']['margin_balance_usdt'])-number(risk['observation']['cumulative_net_transfer_usdt'])
+        carried_peak = number(risk['high_water_adjusted_equity_usdt'])
+        if carried_peak < max(past_peak,current_adjusted):
+            raise ReconstructionBlocked('historical_peak_regression')
+        if carried_peak > current_adjusted:
+            past_peak = max(past_peak,carried_peak)
+        risk['prior_high_water_adjusted_equity_usdt'] = str(past_peak)
+        assets = account_info.get('assets')
+        if not isinstance(assets,list) or not assets or any(
+            r.get('asset') != 'USDT' and (number(r.get('walletBalance')) != 0 or number(r.get('unrealizedProfit')) != 0)
+            for r in assets):
+            raise ReconstructionBlocked('current_single_usdt_required')
+        result = assess(receipt, risk, principal=initial_capital, legacy_peak=legacy_peak,
+            prior_peak=prior["value"] if prior and prior.get("value") is not None else "0",
+            now_ms=int(time.time()*1000), live_equity=account_info["totalMarginBalance"],
+            live_wallet=account_info.get("totalWalletBalance"), live_unrealized=account_info.get("totalUnrealizedProfit"),
+            available=account_info.get("availableBalance"),
+            ratio=self.extraction_cfg.get("extract_ratio", .5),
+            minimum=self.extraction_cfg.get("min_extract_usdt", 10))
+        # Preserve every observed upper peak, including on skips; CAS-free monotone SQL.
+        # A new reviewed receipt also inherits all prior peaks for this account/cutover.
+        await conn.execute(
+            "INSERT INTO btc_eth.system_state (key,value,updated_at) VALUES ($1,$2,NOW()) "
+            "ON CONFLICT (key) DO UPDATE SET value=GREATEST(btc_eth.system_state.value::numeric,"
+            "EXCLUDED.value::numeric)::text,updated_at=NOW()", prefix+receipt_sha[:32],
+            str(max(result["current_high"],result["prior_peak"])))
+        reason = result["reason"]
+        week = datetime.now().strftime("%Y-W%W")
+        week_row = await conn.fetchrow("SELECT value FROM btc_eth.system_state WHERE key=$1",prefix+'week')
+        if reason == "eligible":
+            if week_row and week_row['value'] == week:
+                reason = "already_notified_this_week"
+            else:
+                await conn.execute("INSERT INTO btc_eth.system_state (key,value,updated_at) VALUES ($1,$2,NOW()) "
+                    "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()",prefix+'week',week)
+        labels = {"eligible":"满足保守提取条件", "not_new_high":"未超过保留的历史高水位",
+            "uncertainty_crosses_peak":"估值区间跨越高水位，暂不建议提取",
+            "not_profitable":"扣除历史亏损后尚无可提利润", "below_min_extract":"建议金额低于最小提取额",
+            "already_notified_this_week":"本周已提醒"}
+        text = (
+            f"【利润提取提醒】重建估值 · {labels[reason]}\n"
+            f"计价口径：USDT 市值重建，非币安原生 PM 权益；原生可用余额未知。\n"
+            f"切换资产估值：{result['initial_low']:.8f}～{result['initial_high']:.8f} USDT\n"
+            f"衔接后估值：{result['current_low']:.8f}～{result['current_high']:.8f} USDT\n"
+            f"保留原本金 {initial_capital:.2f}，原高水位 {legacy_peak:.8f} USDT 计量值；无比例缩减。\n"
+            f"尚待弥补本金缺口 {result['capital_deficit']:.8f}，距高水位 {result['peak_deficit']:.8f} USDT\n"
+            f"切换后净入金 {result['net_transfers']:.8f}，已实现净收益 {result['realized_net_income']:.8f} USDT\n"
+            f"保守累计可计利润 {result['conservative_profit']:.8f} USDT；"
+            f"建议提取 {result['suggestion'] if reason == 'eligible' else 0:.8f} USDT。\n"
+            f"历史 PM 抵押折扣及 USD/USDT 口径差异保留为方法限制；风险锁与历史记录继续保留。\n"
+            f"凭据 SHA256 {receipt_sha}；历史/当前风险原因：{','.join(result['risk_reasons']) or '无新增'}"
+        )
+        publication = dict(text=text,status="warn" if reason == "eligible" else "skip",
+                           summary="重建估值 · " + labels[reason])
+        return dict(action="notified" if reason == "eligible" else "skip", reason=reason,
+            method=result["method"], receipt_sha256=receipt_sha, _publication=publication,
+            profit=float(result["conservative_profit"]),
+            extract_amount=float(result["suggestion"]) if reason == "eligible" else 0)
 
     def get_cron_trigger(self) -> CronTrigger:
         """返回每日 07:34 CST 的 cron trigger（早于 07:35 汇总）"""

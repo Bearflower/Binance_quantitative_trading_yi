@@ -23,6 +23,16 @@ from scripts.deploy_full_regression import (build_container_body,create_containe
     run,validate_staged_runtime,write_private,DockerConnection)
 
 
+PLAN_RELATIVE = 'deployment/ai-tuner-risk-alerts/plan.json'
+STATE_PREFIX = 'risk-alerts-'
+
+def prepare_candidate(body, old, spec, metadata, source):
+    return body
+
+def verify_business(row, state):
+    return None
+
+
 def require(condition,message):
     if not condition:
         raise RuntimeError(message)
@@ -159,10 +169,10 @@ def rollback_targets(rows, activated, state, source):
 def main():
     source,ai_image,hrs_image,run_number,run_id,attempt=sys.argv[1:]
     require(bool(re.fullmatch('[a-f0-9]{40}',source)),'发布 SHA 无效')
-    plan=json.loads((BUNDLE/'deployment/ai-tuner-risk-alerts/plan.json').read_text())
+    plan=json.loads((BUNDLE/PLAN_RELATIVE).read_text())
     images={"hrs":hrs_image,"ai-tuner":ai_image}
     deploy_id=f'{(int(run_number)<<8)|int(attempt):08X}'
-    state=ROOT/'.releases'/('risk-alerts-'+source)
+    state=ROOT/'.releases'/(STATE_PREFIX+source)
     state.mkdir(mode=0o700,parents=True,exist_ok=False)
     rows=[]
     protected={}
@@ -198,7 +208,7 @@ def main():
                 version=run('docker','run','--rm','--network','none','--entrypoint','cat',image,'/app/VERSION')
                 require(version.splitlines()==['GIT_SHA='+source,'DEPLOY_ID='+deploy_id,'BUILD_RUN_ID='+run_id,'BUILD_RUN_ATTEMPT='+attempt],'版本文件不匹配')
                 expected={p:hashlib.sha256((BUNDLE/p).read_bytes()).hexdigest() for p in spec['files']}
-                body=build_container_body(old,metadata['Id'],source)
+                body=prepare_candidate(build_container_body(old,metadata['Id'],source),old,spec,metadata,source)
                 ident=create_container(name+'-alerts-ready-'+source[:8],body)
                 row=dict(spec=spec,old=old,new_id=ident,body=body,expected=expected,version=version,image=image,image_created=metadata['Created'])
                 rows.append(row)
@@ -232,6 +242,7 @@ def main():
                 require(not re.search(r'ModuleNotFoundError|hrs_equity_denial_not_persisted|permission denied|deadlock detected',logs,re.I),'新业务日志出现阻断异常')
                 row['md5']=run('docker','exec',name,'md5sum',*['/app/'+p for p in row['expected']])
                 require({p.removeprefix('/app/'):h for h,p in (line.split() for line in row['md5'].splitlines())}=={p:hashlib.md5((BUNDLE/p).read_bytes()).hexdigest() for p in row['expected']},'运行文件 MD5 不匹配')
+                verify_business(row,state)
                 row['started_at']=current['State']['StartedAt']
                 row['old_retired']=inspect(old['Id'])
                 policy=old['HostConfig']['RestartPolicy']
