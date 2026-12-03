@@ -4,9 +4,9 @@
     {
       "name": "ai-tuner",
       "container": "ai-tuner",
-      "old_id": "7b802dbc2bcadd1202353294f835d9b4d27cb140599f24237e9dd75a95110dad",
-      "old_image": "sha256:616da8c70c38f7ffd31d39e9bb03a00f70c79bf5f214d9ae8e7631a23febbef6",
-      "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:616da8c70c38f7ffd31d39e9bb03a00f70c79bf5f214d9ae8e7631a23febbef6",
+      "old_id": "edc6f870f72f104f51d2dfb1c194a5a46336e96154961354701acb34ab90f91d",
+      "old_image": "sha256:5af9b2a06215d4cb6ce861a38d48e99636c282cac57d2876bea0ad48f79632eb",
+      "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:5af9b2a06215d4cb6ce861a38d48e99636c282cac57d2876bea0ad48f79632eb",
       "repository": "ghcr.io/bearflower/trading-ai-tuner",
       "files": [
         "ai_tuner/main.py",
@@ -21,9 +21,9 @@
     {
       "name": "hrs",
       "container": "trading_system-hrs",
-      "old_id": "5f032e37881bd334eeab74936936b85059d131b44c604f98d3dd9e16630f0d5f",
-      "old_image": "sha256:41babf36847b41db962cecdf682400afd9721486263fee5155899c6304e77b37",
-      "base": "ghcr.io/bearflower/trading-hrs@sha256:41babf36847b41db962cecdf682400afd9721486263fee5155899c6304e77b37",
+      "old_id": "ee2bcb343139194f5599c292ec4bb211ed932b4489c33cddc72ff5d61c4c62d1",
+      "old_image": "sha256:35b98be6a51f740c85eaf246283cd949619f23fdf25a799170aa528625255ed5",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:35b98be6a51f740c85eaf246283cd949619f23fdf25a799170aa528625255ed5",
       "repository": "ghcr.io/bearflower/trading-hrs",
       "files": [
         "ai_tuner/main.py",
