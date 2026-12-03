@@ -84,6 +84,14 @@ class RequestBudget:
 
 
 class _BudgetedRequests:
+    async def _request(self, method, endpoint, params=None, signed=True, **kwargs):
+        operation = super()._request(method, endpoint, params, signed, **kwargs)
+        if method.upper() != 'GET':
+            return await operation
+        # Bound the PUBLIC call too: inherited transient-error retries must not
+        # obtain a fresh 75s budget on every transport attempt.
+        return await asyncio.wait_for(operation, timeout=MAX_WAIT_SECONDS)
+
     def request_budget(self, url):
         loop = asyncio.get_running_loop()
         budgets = _BUDGETS.setdefault(loop, {})

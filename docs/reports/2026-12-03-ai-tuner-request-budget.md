@@ -10,10 +10,10 @@
 
 ## 本地验证
 
-- 相关回归 95 passed；数据库权限工具测试 69 passed。
+- 相关回归 96 passed；数据库权限工具测试 69 passed。
 - 生产只读权限审计：ok=true，issues=[]，objects_checked=1365（使用仓库工具生成 audit SQL，经 SSH 管道执行，无 apply/GRANT）。
 - 编译、git diff --check 通过。
-- open-code-review-delegate：5 个可审文件全部复核（100%），另行复核两个测试与两份文档。无待修阻断项。代码审查不等于生产验收。
+- open-code-review-delegate：5 个可审文件全部复核（100%），另行复核两个测试与两份文档。独立复审发现 GET 继承重试可能延长总期限，已测试先行修复为公开 GET 调用外围总期限，补入口回归。代码审查不等于生产验收。
 
 ## 发布记录
 

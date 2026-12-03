@@ -197,3 +197,16 @@ async def test_admission_supports_production_python310(monkeypatch):
             await client._request_once('GET', '/probe')
     finally:
         b.lock.release()
+
+
+@pytest.mark.asyncio
+async def test_public_get_deadline_includes_base_retries(monkeypatch):
+    m = load()
+    async def slow_read(self, *args, **kwargs):
+        await asyncio.sleep(.1)
+        return {'must_not_complete': True}
+    monkeypatch.setattr(m.BinanceClient, '_request_read', slow_read)
+    monkeypatch.setattr(m, 'MAX_WAIT_SECONDS', .01)
+    client = m.BudgetedReadOnlyBinanceClient('test', 'secret', use_unified_account=False, instance_id='test')
+    with pytest.raises((asyncio.TimeoutError, TimeoutError)):
+        await client._request('GET', '/probe')
