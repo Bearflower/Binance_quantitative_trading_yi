@@ -115,3 +115,24 @@ async def test_reader_failure_fences_ready_and_propagates():
         await asyncio.sleep(0)
         assert unavailable and not frame.connected()
         with pytest.raises(ConnectionError):await frame()
+
+
+def test_dashboard_soft_cooldown_uses_server_minute_but_preserves_hard_backoff():
+    from strategies.grid.execution.request_budget import RequestBudget
+    budget=RequestBudget(clock=lambda:10,ip_soft_limit=1500)
+    budget.align_soft_cooldown_to_server_minute=True
+    headers={'X-MBX-USED-WEIGHT-1M':'1596','Date':'Thu, 03 Dec 2026 01:07:48 GMT'}
+    budget.observe(200,headers)
+    assert budget.cooldown_until==23
+    budget.observe(429,dict(headers,**{'Retry-After':'120'}))
+    assert budget.cooldown_until==130
+    budget.observe(200,headers)
+    assert budget.cooldown_until==130
+
+
+def test_dashboard_soft_cooldown_invalid_date_keeps_conservative_fallback():
+    from strategies.grid.execution.request_budget import RequestBudget
+    budget=RequestBudget(clock=lambda:10,ip_soft_limit=1500)
+    budget.align_soft_cooldown_to_server_minute=True
+    budget.observe(200,{'X-MBX-USED-WEIGHT-1M':'1596','Date':'invalid'})
+    assert budget.cooldown_until==70

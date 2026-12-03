@@ -5,6 +5,7 @@ other processes on the same IP; server headers provide the shared-IP backstop.
 """
 import asyncio
 import time
+from email.utils import parsedate_to_datetime
 from collections import deque
 import aiohttp
 from shared.binance_api import BinanceClient, BinanceAPIError
@@ -71,7 +72,17 @@ class RequestBudget:
             used = 0
         if used >= self.ip_soft_limit:
             # Leave headroom for other services and execution cleanup.
-            self.cooldown_until = max(self.cooldown_until, now + 60)
+            delay = 60
+            if getattr(self, 'align_soft_cooldown_to_server_minute', False):
+                try:
+                    server_date = parsedate_to_datetime(headers.get('date', ''))
+                    if server_date.tzinfo is not None:
+                        # This opt-in only controls successful-response soft
+                        # headroom. Existing hard 429/418 backoff is never cut.
+                        delay = 61 - server_date.second
+                except (ValueError, TypeError, IndexError, OverflowError):
+                    pass
+            self.cooldown_until = max(self.cooldown_until, now + delay)
 
 
 class GridBinanceClient(BinanceClient):

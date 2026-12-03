@@ -311,6 +311,7 @@ def write_snapshot(path, value):
 
 async def main():
     exchange = GridExchange.readonly_from_env(os.environ)
+    exchange.client.request_budget.align_soft_cooldown_to_server_minute = True
     waiting = None
     try:
         while True:

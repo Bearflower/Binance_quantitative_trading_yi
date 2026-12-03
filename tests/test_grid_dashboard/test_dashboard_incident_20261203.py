@@ -61,7 +61,7 @@ async def test_retry_uses_fresh_collection_clock(monkeypatch):
 async def test_exporter_defers_without_an_extra_regular_poll_sleep(monkeypatch,tmp_path):
     import asyncio
     from unittest.mock import AsyncMock
-    exchange=SimpleNamespace(close=AsyncMock())
+    exchange=SimpleNamespace(close=AsyncMock(),client=SimpleNamespace(request_budget=SimpleNamespace()))
     monkeypatch.setattr(mod.GridExchange,'readonly_from_env',lambda env:exchange)
     monkeypatch.setattr(mod,'collect',AsyncMock(side_effect=[GridObserverDeferred('defer'),{'verified':True}]))
     monkeypatch.setattr(mod,'write_snapshot',lambda *args:None)
