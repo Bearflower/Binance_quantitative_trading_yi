@@ -61,8 +61,8 @@ from ai_tuner.monitor.reduced_trial import (  # noqa: E402
 from ai_tuner.reconciler.nightly_exit import nightly_exit_repair
 from ai_tuner.monitor.xau_shadow_patrol import XAUShadowPatrol, daily_patrol_trigger  # noqa: E402
 from ai_tuner.reconciler.income_reconciler import IncomeReconciler  # noqa: E402
-from shared.binance_api import BinanceClient  # noqa: E402
-from shared.readonly_client import ReadOnlyBinanceClient  # noqa: E402
+from ai_tuner.engine.request_budget import BudgetedBinanceClient as BinanceClient  # noqa: E402
+from ai_tuner.engine.request_budget import BudgetedReadOnlyBinanceClient as ReadOnlyBinanceClient  # noqa: E402
 from shared.utils import resolve_env_var  # noqa: E402
 
 # 配置 structlog
