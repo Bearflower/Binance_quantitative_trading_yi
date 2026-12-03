@@ -170,6 +170,40 @@ def healthy(name):
     require(value['State'].get('Health',{}).get('Status') == 'healthy', 'container not healthy')
     return value
 
+def wait_business_logs(row, state, started_at, deadline):
+    """Require this healthy process's business output within the startup deadline."""
+    identifier = row['new_id']
+    service = row['spec']['name']
+    poll = 0
+    while True:
+        current = healthy(identifier)
+        require(current['State']['StartedAt'] == started_at, 'candidate start identity changed')
+        remaining = deadline-time.monotonic()
+        require(remaining > 0, 'fresh business logs timed out')
+        poll += 1
+        try:
+            output = subprocess.run(['docker','logs','--since',started_at,identifier],
+                                    text=True,capture_output=True,timeout=min(30,remaining))
+        except subprocess.TimeoutExpired as exc:
+            write_private(state/(service+f'-logs-poll-{poll:03d}.json'),
+                          {'since':started_at,'timeout':True,'stdout':str(exc.stdout),'stderr':str(exc.stderr)})
+            raise RuntimeError('business log query timed out; private evidence retained') from None
+        evidence = {'since':started_at,'stdout':output.stdout,'stderr':output.stderr,'returncode':output.returncode}
+        write_private(state/(service+f'-logs-poll-{poll:03d}.json'),evidence)
+        write_private(state/(service+'-logs.json'),evidence)
+        logs = output.stdout+'\n'+output.stderr
+        require(output.returncode == 0 and not re.search(
+            r'ModuleNotFoundError|permission denied|deadlock detected|Traceback|hrs_equity_denial_not_persisted',logs,re.I),
+            'business logs blocked')
+        current = healthy(identifier)
+        require(current['State']['StartedAt'] == started_at, 'candidate start identity changed')
+        require(time.monotonic() < deadline, 'fresh business logs timed out')
+        ready = (bool(re.search(r'(?:^|\s)event=hrs_acceptance_report_written(?:\s|$)',logs))
+                 if service == 'hrs-acceptance' else bool(logs.strip()))
+        if ready:
+            return current
+        time.sleep(max(0,min(3,deadline-time.monotonic())))
+
 def register(rows, state, success):
     sys.path.insert(0, '/root/inspection')
     from inspection_container_inventory import lifecycle_entry, partition
@@ -350,11 +384,7 @@ def main():
                 require(file_hashes(new)==row['expected'],'running SHA mismatch')
                 expected_md5={p:hashlib.md5((BUNDLE/p).read_bytes()).hexdigest() for p in FILES}
                 require(file_hashes(new,'md5sum')==expected_md5,'running MD5 mismatch')
-                # docker logs writes business output to both streams; preserve both privately.
-                output=subprocess.run(['docker','logs','--since',current['State']['StartedAt'],new],text=True,capture_output=True,timeout=30)
-                logs=output.stdout+'\n'+output.stderr
-                write_private(state/(row['spec']['name']+'-logs.json'),{'stdout':output.stdout,'stderr':output.stderr,'returncode':output.returncode})
-                require(output.returncode==0 and logs.strip() and not re.search(r'ModuleNotFoundError|permission denied|deadlock detected|Traceback|hrs_equity_denial_not_persisted',logs,re.I),'business logs blocked')
+                current=wait_business_logs(row,state,current['State']['StartedAt'],deadline)
                 row['verified']=current; row['md5']=expected_md5
             require(protected_snapshot(targets)==protected,'protected running set or runtime changed')
             for name in ('trading_system-kline-monitor','trading_system-kline'):

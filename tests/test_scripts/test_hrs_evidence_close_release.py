@@ -218,7 +218,7 @@ def drive_release(tmp_path,monkeypatch,failure):
     monkeypatch.setattr(m,'inspect',fake.inspect);monkeypatch.setattr(m,'run',fake.run);monkeypatch.setattr(m,'create_container',fake.create);monkeypatch.setattr(m,'file_hashes',fake.hashes)
     monkeypatch.setattr(m,'config_mount_hashes',lambda old:{})
     import subprocess
-    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k:subprocess.CompletedProcess(a,0,'healthy startup',''))
+    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k:subprocess.CompletedProcess(a,0,'event=hrs_acceptance_report_written status=PENDING' if a[0][-1]=='new-2' else 'healthy startup',''))
     def registry(rows,state,success):
         if success and failure in ('register','stop','rename'):raise RuntimeError('injected registry')
     monkeypatch.setattr(m,'register',registry)
@@ -429,3 +429,53 @@ def test_register_preserves_global_partition_blocker(tmp_path,monkeypatch):
     with pytest.raises(RuntimeError,match='registry validation failed'):
         m.register([{'new_id':'candidate','spec':{'container':'trading_system-hrs'}}],state,False)
     assert registry.read_text()==original
+
+
+def fresh_log_clock(m,monkeypatch):
+    clock=[0.0]
+    monkeypatch.setattr(m.time,'monotonic',lambda:clock[0])
+    monkeypatch.setattr(m.time,'sleep',lambda delay:clock.__setitem__(0,clock[0]+delay))
+    return clock
+
+def test_main_waits_for_new_acceptance_report_despite_warm_healthy_file(tmp_path,monkeypatch):
+    m,fake,state=drive_release(tmp_path,monkeypatch,'none');clock=fresh_log_clock(m,monkeypatch)
+    observed=[];pages=iter(['','event=pool_connected','event=hrs_acceptance_report_written status=PENDING'])
+    import subprocess
+    def logs(argv,**kwargs):
+        if argv[-1]=='new-2':
+            assert fake.inspect('new-2')['State']['Health']['Status']=='healthy'
+            observed.append(tuple(argv));text=next(pages)
+        else:text='healthy startup'
+        return subprocess.CompletedProcess(argv,0,text,'')
+    monkeypatch.setattr(m.subprocess,'run',logs)
+    m.main()
+    assert len(observed)==3 and all(args==('docker','logs','--since','after','new-2') for args in observed)
+    assert clock[0]==6
+    assert fake.inspect('trading_system-hrs-acceptance')['Id']=='new-2'
+    assert 'status=PENDING' in json.loads((state/'hrs-acceptance-logs.json').read_text())['stdout']
+
+@pytest.mark.parametrize('failure',['timeout','fatal','restart','oom','unhealthy','start-identity'])
+def test_main_new_acceptance_business_log_failures_roll_back(tmp_path,monkeypatch,failure):
+    m,fake,state=drive_release(tmp_path,monkeypatch,'none');clock=fresh_log_clock(m,monkeypatch)
+    import subprocess
+    calls=[0]
+    def logs(argv,**kwargs):
+        text='healthy startup'
+        if argv[-1]=='new-2':
+            calls[0]+=1;text='event=pool_connected'
+            if failure=='fatal':text='Traceback: fatal import failure'
+            if failure=='restart':fake.containers['new-2']['RestartCount']=1
+            if failure=='oom':fake.containers['new-2']['State']['OOMKilled']=True
+            if failure=='unhealthy':fake.containers['new-2']['State']['Health']['Status']='unhealthy'
+            if failure=='start-identity':fake.containers['new-2']['State']['StartedAt']='unexpected-restart'
+        return subprocess.CompletedProcess(argv,0,text,'')
+    monkeypatch.setattr(m.subprocess,'run',logs)
+    with pytest.raises(RuntimeError):m.main()
+    assert clock[0]<=240
+    if failure=='fatal':assert calls[0]==1 and clock[0]==0
+    if failure=='timeout':assert calls[0]>1 and clock[0]==240
+    assert not (state/'verified.json').exists()
+    assert (state/'rollback.json').exists()
+    for spec in fake.plan['services']:
+        assert fake.inspect(spec['container'])['Id']=='old-'+spec['name']
+    assert not any(row['State']['Running'] for row in fake.containers.values() if row['Id'].startswith('new-'))
