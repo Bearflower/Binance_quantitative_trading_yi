@@ -1,0 +1,105 @@
+{
+  "source": "d901c474a3c0fd52818eb907891300031ad63ff9",
+  "deploy_id": "00000601",
+  "services": {
+    "ai-tuner": {
+      "id": "1e9384bbfd9fe7a204a5c725f69f1a3f67a3362341e3fffda0dfb16b0caefa3c",
+      "image_id": "sha256:fc1af0ef4f646726fc76da9adc60fdca467cf53012102ea2821da21715b4bb67",
+      "image_created": "2026-12-03T03:35:44.117770345Z",
+      "started": "2026-12-03T03:38:43.414936548Z",
+      "health": "healthy",
+      "version": "GIT_SHA=d901c474a3c0fd52818eb907891300031ad63ff9\nDEPLOY_ID=00000601\nBUILD_RUN_ID=47028711769",
+      "hashes": {
+        "ai_tuner/main.py": {
+          "md5": "faca7294880189548789395f91ea6947",
+          "sha256": "623e5442ad5f2d8e8362c45587bb6df8acf030f1211b726a44e608ee734157be"
+        },
+        "ai_tuner/engine/request_budget.py": {
+          "md5": "3dabb72f7f7ccbf2ecb1e2991f62df9e",
+          "sha256": "65e69bd8457af3dd1f493fee7e0c084923b372a8ebd1460c8450fab5600275f9"
+        }
+      },
+      "limit_log_count": 0
+    },
+    "trading_system-hrs": {
+      "id": "c57d24b9c952b09682d4e5f593b57ddd9a235e0bc4c3f4e8d3c25fbe582a9241",
+      "image_id": "sha256:344152959fd2de776bab4f6742c845319c1bb838fc9bccaddc1e25331357dd85",
+      "image_created": "2026-12-03T03:35:45.48506194Z",
+      "started": "2026-12-03T03:39:58.458538591Z",
+      "health": "healthy",
+      "version": "GIT_SHA=d901c474a3c0fd52818eb907891300031ad63ff9\nDEPLOY_ID=00000601\nBUILD_RUN_ID=47028711769",
+      "hashes": {
+        "ai_tuner/main.py": {
+          "md5": "faca7294880189548789395f91ea6947",
+          "sha256": "623e5442ad5f2d8e8362c45587bb6df8acf030f1211b726a44e608ee734157be"
+        },
+        "ai_tuner/engine/request_budget.py": {
+          "md5": "3dabb72f7f7ccbf2ecb1e2991f62df9e",
+          "sha256": "65e69bd8457af3dd1f493fee7e0c084923b372a8ebd1460c8450fab5600275f9"
+        }
+      },
+      "limit_log_count": 0
+    }
+  },
+  "sampler_successes": {
+    "sample_risk": 2,
+    "sample_activity": 2
+  },
+  "sampling": {
+    "account-risk-latest.json": {
+      "mtime": 1796269206.1158323,
+      "data": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "as_of_ms": 1796269205858,
+        "known_breach": null,
+        "reasons": [],
+        "flat_anchor_error": null
+      }
+    },
+    "entry-activity-latest.json": {
+      "mtime": 1796269195.065826,
+      "data": {
+        "status": null,
+        "as_of_ms": null,
+        "known_breach": null,
+        "reasons": null,
+        "flat_anchor_error": null
+      }
+    }
+  },
+  "protected_health": {
+    "trading_system-grid-executor": {
+      "id": "307a12ff433317e924c5b4d922d6e30855b31eeab0b8937a93fa9a3ddaa9731e",
+      "health": "healthy",
+      "started": "2026-12-03T03:18:15.502775632Z"
+    },
+    "trading_system-kline": {
+      "id": "97b7c0094049bb23014df43495104d40c5a7cebd85b96433790cc16d44df2a2d",
+      "health": "healthy",
+      "started": "2026-11-27T23:34:49.370187774Z"
+    },
+    "trading_system-kline-monitor": {
+      "id": "226075f5ccd1ecb0058dc19744afb4ce630bb72fd8f7a431482fdeebf2dc8fd2",
+      "health": "healthy",
+      "started": "2026-11-27T23:36:43.278792733Z"
+    },
+    "ai-tuner-funding-schedule": {
+      "id": "a7070f69ab32391061c1fa235f1aa46046ab86af593ccd900a5ac29295e53c0d",
+      "health": "healthy",
+      "started": "2026-12-02T10:18:48.203992241Z"
+    }
+  },
+  "ci_run": 47028711769,
+  "permission_after": {
+    "checked_at": "2026-12-03T03:41:39.722543+00:00",
+    "ok": true,
+    "issues": [],
+    "objects_checked": 1365
+  },
+  "inventory_after": {
+    "issues": [],
+    "active": 32,
+    "retired": 19
+  },
+  "fresh_two_cycle_sampling_verified": true
+}

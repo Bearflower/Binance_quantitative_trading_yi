@@ -1,5 +1,7 @@
 # AI Tuner IP 预算修复核对记录
 
+**最终状态：已上线并验收通过（北京时间 2026-12-03）。部署代码 d901c474，CI Run 47028711769，DEPLOY_ID=00000601。下面早期阻断记录仅保留为历史。**
+
 ## 已核实
 
 - 事件：2026-12-02 23:08:43 UTC 真实 429，IP weight=2422/2400；随后 60s、4.8s、1.3s 为本地冷却拦截，不能误称交易所新增三次 429。
@@ -39,3 +41,15 @@ CI 47006434398 在当时固定镜像上完整成功，但其基础镜像来自�
 ## 重新发布：门禁恢复后复核
 
 用户确认重新尝试。当前 Grid Executor、AI Tuner、HRS、K线及监控均 healthy；巡检库存 issues=[]。生产基础为 17ef29f3（利润建议恢复版），更新固定镜像，不使用此前废弃产物。重新回归99 passed、编译与 diff检查通过；生产权限audit检查1365对象，issues=[]。本轮只覆盖两个请求预算文件，并按规则重建HRS；等待新CI构建及部署后验收，尚不能据此宣告上线。
+
+## 本轮最终验收（覆盖前述未部署状态）
+
+- 已 push main，CI [47028711769](https://github.com/Bearflower/Binance_quantitative_trading_yi/actions/runs/47028711769) 的 Python3.10 测试、AI/HRS镜像、离线核验、冻结bundle均 success。
+- 仅切换 AI Tuner 与 HRS；发布脚本返回 complete，旧实例停止、禁自动重启并登记退役。其他在役实例 ID/启动时间受保护。
+- 五层全部通过：容器 healthy / RestartCount=0；新镜像 ID与创建时间；两容器 VERSION 均为 d901c474a3c0fd52818eb907891300031ad63ff9 / 00000601 / Run 47028711769；两个文件 MD5 与 SHA-256 一致；真实启动业务日志无模块缺失、权限拒绝、死锁或 traceback。
+- AI 风险采样与入场活动采样各成功2轮，两个报告mtime均晚于新容器启动；风险为 VERIFIED_WITH_ACCEPTED_HISTORY，known_breach=null，reasons=[]。观察期间新容器的真实限流/本地冷却警告为0。
+- Grid Executor、K线服务、K线监控均 healthy。资金费采集器 ID/启动时间未变，未重启。
+- 发布后再审计1365个权限对象，issues=[]；库存校验issues=[]（active32、retired19）。
+- 未修改交易参数、风控门禁、覆盖层或历史缺槽；仍不能保证其他进程耗尽共享IP后绝不发生真实限流。
+
+脱敏证据：[postcheck.json](ai-tuner-request-budget-20261203/postcheck.json)。服务器完整私有操作证据：`/root/trading_system/.releases/server-inspection/d901c474a3c0fd52818eb907891300031ad63ff9/`。
