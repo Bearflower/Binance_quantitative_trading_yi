@@ -4,7 +4,7 @@
     {
       "name": "hrs",
       "container": "trading_system-hrs",
-      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:41babf36847b41db962cecdf682400afd9721486263fee5155899c6304e77b37",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:e9103827d038f8b363d09c577bfcbacc50f196071c58bd174f79663d800051b2",
       "files": {
         "strategies/hrs/protection_observer.py": "0b5dea3e8af3ce5b78bc3d232117e036eebe61464cf9377130986228ae31305d",
         "strategies/hrs/acceptance_report.py": "54399cf4f7292b0b0244586b4b8c581766be481db4cf9439ee30a50ae906c945"
@@ -12,7 +12,7 @@
       "runtime_env": {
         "HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES": "8388608"
       },
-      "runtime_fingerprint": "3df4b37f947b3d090473a24d7aeb75933deefb57ef791b97579fb4aed88af74c",
+      "runtime_fingerprint": "189847165e1fe4cff346e5644ebaf5055ae43bb328d9a20e5dc5976a7d4fb838",
       "readonly_config_sha256": {
         "/root/trading_system/.releases/ai-tuner-full-review/c0ad0c99-retry3/configs/hrs/config.yaml": "da733c6201aa35baa67519386416af406b656ed9a04101b7a1429010e09a6533",
         "/root/trading_system/.releases/ai-tuner-full-review/c0ad0c99-retry3/configs/hrs/tuning_overrides": "b6e52ea79da66cc1203282f47d504a08053498369c7c48efa21e6c087ddd2050",
