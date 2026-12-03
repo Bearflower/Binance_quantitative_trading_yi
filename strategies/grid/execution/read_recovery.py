@@ -160,6 +160,17 @@ class ProtectedReadRecovery:
         except (ValueError, TypeError, ArithmeticError):
             return False
 
+    def collect_event(self, event):
+        if event.get('e') != 'ORDER_TRADE_UPDATE':
+            return
+        events = self.get(EVENTS_KEY) or {}
+        key = self._event_key(event)
+        if key not in events and len(events) >= 256:
+            self.engine._lock('read recovery event backlog exceeded')
+            raise RuntimeError('read event backlog exceeded')
+        events[key] = event
+        self.put(EVENTS_KEY, events)
+
     def events(self):
         return list((self.get(EVENTS_KEY) or {}).values())
 
@@ -332,7 +343,12 @@ def protected_read_boundary(kind):
         @wraps(method)
         async def guarded(self, *args, **kwargs):
             try:
-                return await method(self, *args, **kwargs)
+                result = await method(self, *args, **kwargs)
+                if kind == 'event' and result is not False:
+                    recovery = getattr(self, 'read_recovery', None)
+                    if recovery:
+                        recovery.ack_event(args[0])
+                return result
             except ExchangeReadUnavailable as exc:
                 async with self.guard:
                     recovery = getattr(self, "read_recovery", None)
@@ -343,7 +359,7 @@ def protected_read_boundary(kind):
                     recovery.defer(
                         exc,
                         event=args[0] if kind == "event" else None,
-                        stream_ready=self.stream.ready,
+                        stream_ready=(self.stream.ready or getattr(self.stream, "collecting", False) is True),
                     )
                     self._account_checked_at = None
                     self._risk_result = None

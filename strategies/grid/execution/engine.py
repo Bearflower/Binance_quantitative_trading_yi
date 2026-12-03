@@ -262,6 +262,9 @@ class GridEngine:
             await self.exit_all(epoch_id)
 
     async def _replenish(self, source_client_id, levels, filters):
+        allowed = getattr(self, 'submission_allowed', None)
+        if allowed is not None and not allowed():
+            return True
         if self.read_recovery.active():
             return True
         if self.limits is not None and self.store.engine_state()["state"] != "ACTIVE":

@@ -19,6 +19,7 @@ from shared.notification_time import beijing_time
 from .contracts import ExecutionSettings, decode_feasibility, decode_grid_params
 from .engine import GridEngine
 from .exchange import GridExchange
+from .request_budget import GridBinanceClient
 from .exposure import projected_exposure, validate_exposure
 from .fills import FillCoordinator, TradeUpdate
 from .planner import HardLimits, PlanLimitExceeded, build_plan
@@ -67,7 +68,9 @@ class ExecutorService:
         self.stream = UserStream(
             exchange, settings.mode, self._on_event, self._on_reconnect,
             self._on_disconnect, self._on_idle,
-            testnet_base=env.get("GRID_TESTNET_WS_BASE"), pm=settings.use_unified_account)
+            testnet_base=env.get("GRID_TESTNET_WS_BASE"), pm=settings.use_unified_account,
+            on_collect=self.read_recovery.collect_event)
+        self.engine.submission_allowed = lambda: self.stream.ready
         if self.trailing is not None:
             self.trailing.submission_allowed = lambda: self.stream.ready
         self._risk_result = None
@@ -81,10 +84,16 @@ class ExecutorService:
         self._next_alert_attempt = 0.0
         self.signal_receipts = SignalReceiptWriter()
 
+    def _require_read_batch(self, weight):
+        client = getattr(getattr(self,'exchange',self.engine.exchange), 'client', None)
+        if isinstance(client, GridBinanceClient) and not client.request_budget.has_capacity(weight):
+            raise ExchangeReadUnavailable('recovery_batch_budget')
+
     @protected_read_boundary('reconnect')
     async def _on_reconnect(self):
         async with self.guard:
             self._account_checked_at = None
+            self._require_read_batch(250)
             self.filters = await self.exchange.verify_account(
                 self.settings.expected_leverage)
             self.account_identity = ("pm" if self.settings.use_unified_account else
@@ -104,6 +113,17 @@ class ExecutorService:
                 if epoch is not None:
                     await self.engine.exit_all(epoch)
                 raise RuntimeError("exchange reconciliation failed on reconnect")
+            # All persisted bootstrap messages must be applied before trading
+            # readiness. Reads may retry; submission_allowed still fences opens.
+            for _ in range(3):
+                if not self.read_recovery.events():
+                    break
+                if not await self._replay_read_events(epoch):
+                    raise RuntimeError("startup event replay failed")
+                if not await self.engine.reconcile():
+                    raise RuntimeError("startup event reconciliation failed")
+            if self.read_recovery.events():
+                raise ExchangeReadUnavailable('bootstrap_event_backlog')
 
     @protected_read_boundary('disconnect')
     async def _on_disconnect(self):
@@ -134,6 +154,8 @@ class ExecutorService:
     @protected_read_boundary('idle')
     async def _on_idle(self):
         async with self.guard:
+            if self.read_recovery.active():
+                return
             self._account_checked_at = None
             if self.store.engine_state()["state"] == "LOCKED" and self.store.active_epoch_id() is None:
                 return
@@ -191,12 +213,13 @@ class ExecutorService:
                                         stop_loss_high=Decimal(context["stop_loss_high"]), trigger="latest_signal_unusable")
             if (not context or not context["levels_json"] or
                     not context["stop_loss_low"] or not context["stop_loss_high"] or
-                    self.filters is None):
+                    (self.filters is None and not (
+                        not self.stream.ready and getattr(self.stream,'collecting',False) is True))):
                 self.engine._lock("missing active grid context")
                 await self.engine.exit_all(epoch)
                 return
             levels = tuple(Decimal(value) for value in json.loads(context["levels_json"]))
-            await self.engine.on_order_update(
+            return await self.engine.on_order_update(
                 event, epoch_id=epoch, levels=levels, filters=self.filters,
                 stop_loss_low=Decimal(context["stop_loss_low"]),
                 stop_loss_high=Decimal(context["stop_loss_high"]))
@@ -268,6 +291,10 @@ class ExecutorService:
                    "read_deferred": bool(getattr(self, 'read_recovery', None) and self.read_recovery.active()),
                    "risk_status": (self._risk_result.status.value
                                    if self._risk_result else "UNKNOWN")}
+        client = getattr(getattr(self,'exchange',None),'client',None)
+        if isinstance(client, GridBinanceClient):
+            payload['request_budget'] = client.request_metrics()
+        payload['stream_collecting'] = getattr(self.stream,'collecting',False) is True
         temporary = self.heartbeat.with_suffix(".tmp")
         temporary.write_text(json.dumps(payload), encoding="utf-8")
         os.replace(str(temporary), str(self.heartbeat))
@@ -552,7 +579,7 @@ class ExecutorService:
             state = self.store.engine_state()
             recovery = getattr(self, 'read_recovery', None)
             if recovery and recovery.active():
-                if not self.stream.ready and recovery.visibility_lost():
+                if not (self.stream.ready or getattr(self.stream, "collecting", False) is True) and recovery.visibility_lost():
                     await self.engine.exit_all(epoch, trigger='read_pause_visibility_lost')
                     self._write_heartbeat(int(time.time()*1000))
                     return
@@ -566,6 +593,10 @@ class ExecutorService:
                         await self.engine.exit_all(epoch, trigger='signal_exit:'+exit_decision['state'])
                         self._write_heartbeat(int(time.time()*1000))
                         return
+                    if not self.stream.ready:
+                        self._write_heartbeat(now_ms)
+                        return  # Bootstrap owns REST retries while collection continues.
+                    self._require_read_batch(200)
                     self._risk_result = None
                     risk = await self._risk(now_ms)
                     if risk.status != RiskStatus.ALLOW:
@@ -610,6 +641,10 @@ class ExecutorService:
                     self._cleanup_after = time.monotonic()+60
                 await self.engine.exit_all(epoch)
                 self._write_heartbeat(int(time.time()*1000))
+                return
+            if (getattr(getattr(self,'stream',None),'collecting',False) is True
+                    and not self.stream.ready):
+                self._write_heartbeat(now_ms)
                 return
             risk = await self._risk(now_ms)
             if risk.status != RiskStatus.ALLOW:
@@ -716,13 +751,14 @@ class ExecutorService:
                 await self.tick()
                 await self._alert_if_needed()
                 await asyncio.sleep(5)
-            if self.store.engine_state()["state"] != "LOCKED":
-                try:
-                    await self._on_reconnect()
-                except ExchangeReadUnavailable:
-                    pass  # The persisted hold/exit intent is serviced by the loop.
             stream_task = asyncio.create_task(self.stream.run_forever())
             try:
+                # Collection precedes REST reconciliation. Independently bound
+                # the first attempt even if listen-key/handshake never returns.
+                try:
+                    await asyncio.wait_for(self.stream.startup_done.wait(), timeout=30)
+                except asyncio.TimeoutError:
+                    await self._on_disconnect()
                 while not self._waiting_for_operator():
                     if stream_task.done():
                         await stream_task

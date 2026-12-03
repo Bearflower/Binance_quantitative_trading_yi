@@ -82,8 +82,13 @@ class SignalReceiptWriter:
                       expected_leverage=service.settings.expected_leverage,
                       signal_state=decision['state'])
         try:
+            recovery = getattr(service, 'read_recovery', None)
+            if (not service.stream.ready or (recovery and recovery.active())
+                    or state['state'] in ('LOCKED','EXITING')):
+                raise RuntimeError("account receipt deferred during execution recovery")
             budget = getattr(getattr(service.exchange, 'client', None), 'request_budget', None)
-            if budget is not None and not budget.has_capacity(125):
+            # Own snapshot is about100 weight; reserve300 for critical recovery.
+            if budget is not None and not budget.has_capacity(400):
                 raise RuntimeError("account receipt deferred for execution quota")
             account, position, orders, stops = await asyncio.wait_for(
                 self._account_snapshot(service.exchange), timeout=5)

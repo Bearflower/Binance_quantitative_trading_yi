@@ -663,3 +663,90 @@ async def test_pre_post_read_failure_discards_only_its_unsent_reverse_draft(prot
     assert store.conn.execute("SELECT count(*) FROM pair").fetchone()[0] == 0
     assert r.defer(ExchangeReadUnavailable("quota"), now_ms=now)
     assert store.active_epoch_id() == 1
+
+def test_collected_fill_is_durable_before_processing_and_bounded(protected):
+    store,engine,r,now,stop=protected
+    event={'e':'ORDER_TRADE_UPDATE','o':{'c':'eg-entry','i':1,'t':102}}
+    r.collect_event(event)
+    restarted=ProtectedReadRecovery(engine)
+    assert restarted.events()==[event]
+    for i in range(255):r.collect_event(dict(event,E=i))
+    with pytest.raises(RuntimeError,match='backlog'):r.collect_event(dict(event,E=9999))
+    assert store.engine_state()['state']=='LOCKED'
+
+@pytest.mark.asyncio
+async def test_no_reverse_submission_before_stream_reconciliation(protected):
+    store,engine,r,now,stop=protected
+    engine.submission_allowed=lambda:False
+    engine.exchange.mark_price=AsyncMock()
+    assert await engine._replenish('eg-entry',(D('1691.92'),D('1710.19')),None)
+    engine.exchange.mark_price.assert_not_awaited()
+    assert not store.active_orders()
+
+@pytest.mark.asyncio
+async def test_live_collector_allows_protected_reconnect_hold_without_trading_ready(protected,tmp_path):
+    store,engine,r,now,stop=protected
+    store.prepare_order(1,1,'REVERSE','SELL',D('1710.19'),D('.064'),'eg-reverse')
+    store.record_order('eg-reverse','2','NEW',D(0))
+    s=ExecutorService.__new__(ExecutorService);s.store=store;s.engine=engine;s.exchange=engine.exchange;s.guard=asyncio.Lock();s.read_recovery=r
+    s.stream=SimpleNamespace(ready=False,collecting=True)
+    s.settings=SimpleNamespace(expected_leverage=5)
+    s.exchange.verify_account=AsyncMock(side_effect=ExchangeReadUnavailable('quota'))
+    s._write_heartbeat=lambda _:None
+    with pytest.raises(ExchangeReadUnavailable):await s._on_reconnect()
+    assert r.active() and store.engine_state()['state']=='PAUSED'
+    assert not s.stream.ready and store.active_epoch_id()==1
+    engine.exchange.close_position.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_bootstrap_replays_durable_events_before_it_can_be_ready(protected):
+    store,engine,r,now,stop=protected
+    s,ex=make_service(protected);s.exchange=ex
+    s.settings=SimpleNamespace(expected_leverage=5,use_unified_account=False)
+    ex.verify_account=AsyncMock(return_value=s.filters);ex.journal_identity=AsyncMock(return_value='classic:test')
+    engine.trailing=None
+    s.stream.collecting=True;s.stream.ready=False
+    engine.submission_allowed=lambda:s.stream.ready
+    event={'e':'ORDER_TRADE_UPDATE','o':dict(s='ETHUSDT',c='eg-entry',i=1,S='BUY',x='TRADE',X='FILLED',l='.064',z='.064',L='1691.92',t=101)}
+    r.collect_event(event)
+    await s._on_reconnect()
+    assert not r.events() and not s.stream.ready
+    assert len(store.all_fills())==1 and store.active_epoch_id()==1
+    ex.close_position.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_read_batch_admission_does_not_spend_partial_recovery_quota(protected):
+    store,engine,r,now,stop=protected
+    s,ex=make_service(protected);s.exchange=ex
+    client=GridBinanceClient('test','test',use_unified_account=False)
+    ex.client=client
+    try:
+        client.request_budget.used.append((client.request_budget.clock(),1050))
+        s._require_read_batch(200)
+    except ExchangeReadUnavailable:
+        assert sum(w for _,w in client.request_budget.used)==1050
+    else:pytest.fail('partial recovery batch consumed budget')
+    finally:await client.close()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('new_fill',[False,True])
+async def test_cold_start_event_during_batch_wait_needs_no_filters_and_does_not_exit(protected,new_fill):
+    store,engine,r,now,stop=protected
+    s,ex=make_service(protected);s.exchange=ex;s.filters=None
+    s.stream=SimpleNamespace(ready=False,collecting=True)
+    engine.submission_allowed=lambda:s.stream.ready
+    store.prepare_order(1,1,'REVERSE','SELL',D('1710.19'),D('.064'),'eg-reverse')
+    store.record_order('eg-reverse','2','NEW',D(0))
+    ex.open_orders.return_value=[dict(symbol='ETHUSDT',clientOrderId='eg-reverse',orderId=2,status='NEW',executedQty='0')]
+    assert r.defer(ExchangeReadUnavailable('recovery_batch_budget'),now_ms=now,stream_ready=True)
+    event={'e':'ORDER_TRADE_UPDATE','o':dict(s='ETHUSDT',c='eg-entry',i=1,S='BUY',x='TRADE',X='FILLED',l='.064',z='.064',L='1691.92',t=101)}
+    if new_fill:
+        store.conn.execute("UPDATE order_intent SET quantity='.080',status='PARTIALLY_FILLED' WHERE client_order_id='eg-entry'")
+        event['o'].update(l='.016',z='.080',t=102)
+        ex.position.return_value=[dict(symbol='ETHUSDT',positionSide='BOTH',positionAmt='.080')]
+    r.collect_event(event)
+    s._signal_stale=lambda _:False
+    assert await s._on_event(event)
+    ex.close_position.assert_not_awaited()
+    assert store.active_epoch_id()==1 and store.engine_state()['state']=='PAUSED'
+    assert len(store.all_fills())==(2 if new_fill else 1) and not r.events()

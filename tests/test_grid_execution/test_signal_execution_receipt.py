@@ -229,3 +229,21 @@ async def test_live_joint_sizing_receipt_matches_actual_plan_not_legacy_quantity
     text=render_receipt(r,'d1',now_ms=1001)
     assert '4 格' in text and '22.10 USDT' in text and '0.013 ETH' in text
     s.exchange.verify_account.assert_awaited_once_with(5)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode',['startup','hold','quota'])
+async def test_optional_receipt_leaves_recovery_batch_headroom(tmp_path,mode):
+    from strategies.grid.execution.signal_receipt import SignalReceiptWriter,read_receipt
+    from strategies.grid.execution.risk import RiskStatus
+    from strategies.grid.execution.request_budget import RequestBudget
+    path=tmp_path/'optional.sqlite';migrate(path);s=service();s.store=DecisionStore(path)
+    d=decision();s.store.publish(d,'hash');s._risk_result=SimpleNamespace(status=RiskStatus.ALLOW)
+    s.stream=SimpleNamespace(ready=mode!='startup')
+    s.read_recovery=SimpleNamespace(active=lambda: mode=='hold')
+    budget=RequestBudget();budget.used.append((budget.clock(),950))
+    s.exchange.client=SimpleNamespace(request_budget=budget)
+    if mode!='quota':budget.used.clear()
+    await SignalReceiptWriter().capture(s)
+    s.exchange.account_info.assert_not_awaited()
+    assert read_receipt(s.store)['account'] is None
+    s.store.close()

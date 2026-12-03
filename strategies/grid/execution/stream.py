@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Awaitable, Callable, Optional
 
 import aiohttp
+from .read_recovery import ExchangeReadUnavailable
 
 from shared.binance_api import BinanceAPIError
 
@@ -17,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def receive_frames(socket, *, capacity=256, on_unavailable=None):
+async def receive_frames(socket, *, capacity=256, on_unavailable=None, on_collect=None):
     """Continuously drain control frames with bounded, ordered event buffering."""
     if capacity < 1:
         raise ValueError("invalid stream queue capacity")
@@ -40,6 +41,11 @@ async def receive_frames(socket, *, capacity=256, on_unavailable=None):
         try:
             while True:
                 message = await socket.receive()
+                if message.type == aiohttp.WSMsgType.TEXT and on_collect:
+                    event = json.loads(message.data)
+                    if not isinstance(event, dict):
+                        raise ValueError("malformed user stream event")
+                    on_collect(event)  # Durable commit precedes in-memory buffering.
                 if message.type in terminal_types:
                     unavailable()
                 try:
@@ -103,7 +109,7 @@ class UserStream:
                  on_reconnect: Callable[[], Awaitable[None]],
                  on_disconnect: Callable[[], Awaitable[None]],
                  on_idle: Callable[[], Awaitable[None]],
-                 *, testnet_base: Optional[str] = None, pm: bool = True):
+                 *, testnet_base: Optional[str] = None, pm: bool = True, on_collect=None):
         self.exchange = exchange
         self.mode = mode
         self.pm = pm
@@ -113,7 +119,42 @@ class UserStream:
         self.on_idle = on_idle
         self.testnet_base = testnet_base
         self.ready = False
+        self.collecting = False
+        self.startup_done = asyncio.Event()
+        self.on_collect = on_collect
         self.disconnect_stage = None
+
+    def _unavailable(self):
+        self.ready = self.collecting = False
+
+    async def _deliver(self, message):
+        if message.type == aiohttp.WSMsgType.TEXT:
+            event = json.loads(message.data)
+            if not isinstance(event, dict):
+                raise ValueError("malformed user stream event")
+            if event.get("e") == "listenKeyExpired":
+                raise RuntimeError("listen key expired")
+            await self.on_event(event)
+        elif message.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSE,
+                              aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.ERROR):
+            raise RuntimeError("user stream disconnected")
+
+    async def _bootstrap(self, next_frame):
+        while next_frame.connected():
+            try:
+                await self.on_reconnect()
+                return
+            except ExchangeReadUnavailable:
+                # Keep collecting and process fills while waiting for a complete
+                # REST batch. No trading-ready flag is set by this retry.
+                retry_at = time.monotonic() + 5
+                while next_frame.connected() and time.monotonic() < retry_at:
+                    try:
+                        message = await asyncio.wait_for(next_frame(), retry_at-time.monotonic())
+                    except asyncio.TimeoutError:
+                        break
+                    await self._deliver(message)
+        raise RuntimeError("collector unavailable during startup reconciliation")
 
     async def run_forever(self) -> None:
         while True:
@@ -125,9 +166,11 @@ class UserStream:
                 async with aiohttp.ClientSession() as session:
                     stage = 'websocket_handshake'
                     async with session.ws_connect(url, heartbeat=45) as socket, receive_frames(
-                            socket, on_unavailable=lambda: setattr(self, "ready", False)) as next_frame:
+                            socket, on_unavailable=self._unavailable, on_collect=self.on_collect) as next_frame:
                         stage = 'reconcile'
-                        await self.on_reconnect()
+                        self.collecting = True
+                        self.startup_done.set()
+                        await self._bootstrap(next_frame)
                         self.ready = next_frame.connected()
                         if self.ready:
                             logger.info("grid user stream ready after reconciliation")
@@ -166,13 +209,15 @@ class UserStream:
                                 stage = f"websocket_{message.type.name.lower()}"
                                 raise RuntimeError("user stream disconnected")
             except asyncio.CancelledError:
-                self.ready = False
+                self._unavailable()
+                self.startup_done.set()
                 self.disconnect_stage = "shutdown"
                 logger.info("grid user stream shutting down: stage=%s", stage)
                 await self.on_disconnect()
                 raise
             except Exception as exc:
-                self.ready = False
+                self._unavailable()
+                self.startup_done.set()
                 self.disconnect_stage = stage
                 # Exception text and WebSocket close reasons may contain private data.
                 close_code = socket.close_code if socket is not None else None
@@ -184,7 +229,8 @@ class UserStream:
                 await self.on_disconnect()
                 await asyncio.sleep(5)
             else:
-                self.ready = False
+                self._unavailable()
+                self.startup_done.set()
                 self.disconnect_stage = "scheduled_rotation"
                 logger.info("grid user stream rotating after scheduled connection lifetime")
                 await self.on_disconnect()
