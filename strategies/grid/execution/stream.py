@@ -5,6 +5,7 @@ import json
 import re
 import logging
 import time
+from contextlib import asynccontextmanager
 from typing import Awaitable, Callable, Optional
 
 import aiohttp
@@ -13,6 +14,72 @@ from shared.binance_api import BinanceAPIError
 
 
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def receive_frames(socket, *, capacity=256, on_unavailable=None):
+    """Continuously drain control frames with bounded, ordered event buffering."""
+    if capacity < 1:
+        raise ValueError("invalid stream queue capacity")
+    queue = asyncio.Queue(maxsize=capacity)
+    changed = asyncio.Event()
+    connected = True
+    failure = None
+    terminal_types = (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSE,
+                      aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.ERROR)
+
+    def unavailable():
+        nonlocal connected
+        connected = False
+        changed.set()
+        if on_unavailable:
+            on_unavailable()
+
+    async def read():
+        nonlocal failure
+        try:
+            while True:
+                message = await socket.receive()
+                if message.type in terminal_types:
+                    unavailable()
+                try:
+                    queue.put_nowait(message)
+                    changed.set()
+                except asyncio.QueueFull:
+                    failure = RuntimeError("user stream queue overflow")
+                    unavailable()
+                    return
+                if not connected:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            failure = exc
+            unavailable()
+
+    reader = asyncio.create_task(read())
+
+    async def next_frame():
+        if failure is not None:
+            raise failure
+        async def available():
+            while True:
+                if failure is not None:
+                    raise failure
+                if not queue.empty():
+                    return queue.get_nowait()
+                if reader.done():
+                    raise RuntimeError("user stream reader stopped")
+                changed.clear()
+                await changed.wait()
+        return await asyncio.wait_for(available(), timeout=60)
+
+    next_frame.connected = lambda: connected
+    try:
+        yield next_frame
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
 
 
 def user_stream_url(mode: str, listen_key: str,
@@ -57,11 +124,13 @@ class UserStream:
                 url = user_stream_url(self.mode, key, self.testnet_base, pm=self.pm)
                 async with aiohttp.ClientSession() as session:
                     stage = 'websocket_handshake'
-                    async with session.ws_connect(url, heartbeat=45) as socket:
+                    async with session.ws_connect(url, heartbeat=45) as socket, receive_frames(
+                            socket, on_unavailable=lambda: setattr(self, "ready", False)) as next_frame:
                         stage = 'reconcile'
                         await self.on_reconnect()
-                        self.ready = True
-                        logger.info("grid user stream ready after reconciliation")
+                        self.ready = next_frame.connected()
+                        if self.ready:
+                            logger.info("grid user stream ready after reconciliation")
                         connected_at = time.monotonic()
                         keepalive_at = connected_at + 30 * 60
                         while time.monotonic() - connected_at < 23 * 60 * 60:
@@ -74,9 +143,7 @@ class UserStream:
                                 logger.info("grid user stream renewed")
                             try:
                                 stage = 'receive'
-                                # aiohttp restarts its per-frame deadline on a PONG.
-                                # Bound the entire wait so quiet accounts still renew.
-                                message = await asyncio.wait_for(socket.receive(), timeout=60)
+                                message = await next_frame()
                             except asyncio.TimeoutError:
                                 # Account streams can legitimately be idle. A
                                 # REST reconciliation establishes health.
@@ -94,6 +161,7 @@ class UserStream:
                                 await self.on_event(event)
                             elif message.type in (aiohttp.WSMsgType.CLOSED,
                                                   aiohttp.WSMsgType.CLOSE,
+                                                  aiohttp.WSMsgType.CLOSING,
                                                   aiohttp.WSMsgType.ERROR):
                                 stage = f"websocket_{message.type.name.lower()}"
                                 raise RuntimeError("user stream disconnected")
@@ -108,9 +176,11 @@ class UserStream:
                 self.disconnect_stage = stage
                 # Exception text and WebSocket close reasons may contain private data.
                 close_code = socket.close_code if socket is not None else None
-                logger.warning("grid user stream interrupted: stage=%s type=%s api_code=%s ws_close_code=%s",
+                socket_error = socket.exception() if socket is not None else None
+                logger.warning("grid user stream interrupted: stage=%s type=%s api_code=%s ws_close_code=%s ws_error_type=%s",
                                stage, type(exc).__name__, exc.code if isinstance(exc, BinanceAPIError) else None,
-                               close_code if isinstance(close_code, int) else None)
+                               close_code if isinstance(close_code, int) else None,
+                               type(socket_error).__name__ if isinstance(socket_error, BaseException) else None)
                 await self.on_disconnect()
                 await asyncio.sleep(5)
             else:

@@ -3,6 +3,7 @@
 The latest receipt is an atomic metadata projection in the existing account-bound
 journal. It is matched by decision ID, never treated as permission to trade.
 """
+import asyncio
 import json
 import time
 from decimal import Decimal
@@ -61,7 +62,7 @@ class SignalReceiptWriter:
         token = (decision_id, store.cursor(), state['state'], state['lock_reason'],
                  service.stream.ready, risk.status.value if risk else 'UNKNOWN')
         now = int(time.time() * 1000)
-        if token == self._token or now - self._last_attempt < 1000:
+        if token == self._token or now - self._last_attempt < 15_000:
             return
         self._last_attempt = now
         sizing = getattr(service, '_plan_receipt', None)
@@ -81,10 +82,11 @@ class SignalReceiptWriter:
                       expected_leverage=service.settings.expected_leverage,
                       signal_state=decision['state'])
         try:
-            account = await service.exchange.account_info()
-            position = await service.exchange.position()
-            orders = await service.exchange.open_orders()
-            stops = await service.exchange.open_stops()
+            budget = getattr(getattr(service.exchange, 'client', None), 'request_budget', None)
+            if budget is not None and not budget.has_capacity(125):
+                raise RuntimeError("account receipt deferred for execution quota")
+            account, position, orders, stops = await asyncio.wait_for(
+                self._account_snapshot(service.exchange), timeout=5)
             report['account'] = dict(available=_number(account['totalAvailableBalance']),
                 position_margin=(_number(account['positionInitialMargin'])
                                  if 'positionInitialMargin' in account else None),
@@ -101,6 +103,12 @@ class SignalReceiptWriter:
                            (RECEIPT_KEY, json.dumps(report, ensure_ascii=False)))
         if report['account'] is not None:
             self._token = token
+            self._last_attempt = 0
+
+    @staticmethod
+    async def _account_snapshot(exchange):
+        return (await exchange.account_info(), await exchange.position(),
+                await exchange.open_orders(), await exchange.open_stops())
 
 
 def render_receipt(report, decision_id, *, now_ms=None):

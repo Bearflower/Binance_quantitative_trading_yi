@@ -27,7 +27,9 @@ async def test_idle_control_frames_do_not_starve_listen_key_renewal(monkeypatch)
     from strategies.grid.execution import stream
 
     socket = MagicMock()
-    socket.receive = AsyncMock()
+    async def idle_receive():
+        await asyncio.Future()
+    socket.receive = AsyncMock(side_effect=idle_receive)
     session = MagicMock()
     session.ws_connect.return_value.__aenter__.return_value = socket
     factory = MagicMock()

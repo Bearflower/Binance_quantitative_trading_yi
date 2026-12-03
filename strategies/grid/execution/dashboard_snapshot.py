@@ -12,6 +12,7 @@ import time
 
 from .contracts import subaccount_pm
 from .exchange import GridExchange
+from .request_budget import GridObserverDeferred
 
 class SnapshotValidationError(ValueError):
     """Local validation failure with a fixed, safe-to-log reason."""
@@ -183,18 +184,23 @@ async def cached_funding(exchange, cache_path, epoch_start_ms, now_ms):
     if cursor > now_ms:
         raise SnapshotValidationError("grid funding cursor moved backwards")
     refresh_from = max(epoch_start_ms, cursor - 3_600_000 + 1)
-    fresh = await _funding(exchange, refresh_from, now_ms)
     events = {str(row["tranId"]): row for row in state["events"]}
     if len(events) != len(state["events"]):
         raise SnapshotValidationError("duplicate cached funding ID")
-    for row in fresh:
-        key = str(row.get("tranId"))
-        if key == "None" or (key in events and events[key] != row):
-            raise SnapshotValidationError("grid funding conflict")
-        events[key] = row
-    result = sorted(events.values(), key=lambda row: (row["time"], str(row["tranId"])))
-    write_snapshot(cache_path, {"version": 1, "epoch_start_ms": epoch_start_ms,
-                                "covered_until_ms": now_ms, "events": result})
+    # Persist each fully verified page so budget deferrals do not restart a
+    # multi-day backfill. A partial cache is never a complete published snapshot.
+    while refresh_from <= now_ms:
+        stop = min(now_ms, refresh_from + DAY_MS - 1)
+        fresh = await _funding(exchange, refresh_from, stop)
+        for row in fresh:
+            key = str(row.get("tranId"))
+            if key == "None" or (key in events and events[key] != row):
+                raise SnapshotValidationError("grid funding conflict")
+            events[key] = row
+        result = sorted(events.values(), key=lambda row: (row["time"], str(row["tranId"])))
+        write_snapshot(cache_path, {"version": 1, "epoch_start_ms": epoch_start_ms,
+                                    "covered_until_ms": max(cursor, stop), "events": result})
+        refresh_from = stop + 1
     return result
 
 
@@ -245,6 +251,7 @@ async def collect(execution_db, notification_db, heartbeat_path, exchange, now_m
 
 async def _collect_once(execution_db, notification_db, heartbeat_path, exchange, now_ms,
                         funding_cache_path=None):
+    started = time.monotonic()
     epochs, fills = _read_sqlite(execution_db, (
         "SELECT id,created_at_ms,status FROM grid_epoch ORDER BY id",
         "SELECT f.exchange_order_id,f.trade_id,f.quantity,f.price,"
@@ -266,7 +273,8 @@ async def _collect_once(execution_db, notification_db, heartbeat_path, exchange,
     else:
         facts = _read_sqlite(notification_db, "SELECT * FROM fact ORDER BY created_at_ms,order_id,trade_id")
     engine = json.loads(Path(heartbeat_path).read_text())
-    if not 0 <= now_ms - int(engine["updated_at_ms"]) <= 120_000:
+    observed_ms = now_ms + int(max(0, time.monotonic() - started) * 1000)
+    if not 0 <= observed_ms - int(engine["updated_at_ms"]) <= 120_000:
         raise SnapshotPending("executor heartbeat stale")
     if engine.get("account_identity", "pm") != (identity if classic else "pm"):
         raise ValueError("executor heartbeat identity mismatch")
@@ -279,6 +287,8 @@ async def _collect_once(execution_db, notification_db, heartbeat_path, exchange,
                if epochs and funding_cache_path else
                await _funding(exchange, int(epochs[0]["created_at_ms"]), now_ms)
                if epochs else [])
+    if time.monotonic() - started > 120:
+        raise SnapshotPending("snapshot collection exceeded freshness window")
     snapshot = calculate_snapshot(
         epochs=epochs, fills=fills, facts=facts, funding=funding, position=positions[0],
         engine=engine, open_orders=len(orders), now_ms=now_ms,
@@ -314,10 +324,12 @@ async def main():
                 if waiting is not None:
                     print("grid dashboard snapshot recovered", flush=True)
                 waiting = None
-            except SnapshotPending as exc:
+            except (SnapshotPending, GridObserverDeferred) as exc:
                 if waiting != str(exc):
                     print("grid dashboard snapshot waiting: " + str(exc), flush=True)
                 waiting = str(exc)
+                if isinstance(exc, GridObserverDeferred):
+                    await asyncio.sleep(45)
             except Exception as exc:
                 # Local validation reasons are fixed, non-secret descriptions.
                 # Do not stringify arbitrary transport exceptions (signed URLs).

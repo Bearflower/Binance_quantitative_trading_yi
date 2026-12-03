@@ -7,6 +7,7 @@ transitions are added after the reconciliation contract is tested.
 from decimal import Decimal, ROUND_FLOOR
 import asyncio
 import hashlib
+import json
 import time
 import logging
 
@@ -49,10 +50,9 @@ class GridEngine:
         self.trailing = None
 
     def _lock(self, reason: str) -> bool:
-        # Cleanup reconciliation must neither downgrade an existing manual
-        # lock to a recoverable reason nor reset this lock's original time.
-        if reason != POSITION_MISMATCH_LOCK or self.store.engine_state()["state"] != "LOCKED":
-            self.store.set_engine_state("LOCKED", reason)
+        # The store persists each distinct cause and prevents cleanup from
+        # replacing the original lock or its recovery timestamp.
+        self.store.set_engine_state("LOCKED", reason)
         return False
 
     def _pending_stop_cleanup(self, cleanup, client_id, error=None):
@@ -527,15 +527,36 @@ class GridEngine:
                     order.side, order.quantity, order.price, client_id)
                 if result.get("clientOrderId", client_id) != client_id:
                     raise ValueError("exchange client order ID mismatch")
-                if result.get("status") != "NEW":
+                status = result.get("status")
+                if status in ("PARTIALLY_FILLED", "FILLED") and (
+                        result.get("symbol") != "ETHUSDT"
+                        or result.get("clientOrderId") != client_id
+                        or result.get("side") != order.side
+                        or Decimal(str(result.get("origQty", "0"))) != order.quantity):
+                    self._lock("startup fill response identity mismatch")
+                    return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
+                if status not in ("NEW", "PARTIALLY_FILLED", "FILLED"):
                     self._lock("opening order was not passive")
                     return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
+                executed = Decimal(str(result.get("executedQty", "0")))
+                if (not executed.is_finite() or not 0 <= executed <= order.quantity
+                        or (status == "FILLED" and executed != order.quantity)):
+                    raise ValueError("invalid startup executed quantity")
                 self.store.record_order(client_id, str(result["orderId"]),
-                                        "NEW", Decimal(str(result.get("executedQty", "0"))))
+                                        status, executed)
                 positions = await self.exchange.position()
-                if len(positions) != 1 or Decimal(str(positions[0]["positionAmt"])) != 0:
-                    self._lock("position changed during grid start")
+                if len(positions) != 1 or positions[0].get("positionSide") != "BOTH":
+                    self._lock("position unavailable during grid start")
                     return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
+                if Decimal(str(positions[0]["positionAmt"])) != 0 or executed != 0:
+                    # A GTX order can trade while the remaining batch is being
+                    # submitted. Exact REST fills must explain the net position,
+                    # and exchange protection must be confirmed before continuing.
+                    self.store.set_engine_state("ACTIVE")
+                    if not await self.reconcile():
+                        return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
+                    logger.info("grid startup fill reconciled: epoch=%s client_order_id=%s",
+                                epoch_id, client_id)
             except MakerOrderRejected:
                 self.store.record_maker_rejection(client_id)
                 logger.info('grid startup maker order rejected: epoch=%s client_order_id=%s', epoch_id, client_id)
@@ -556,6 +577,11 @@ class GridEngine:
         self.store.set_engine_state("ACTIVE")
         if self.trailing is not None:
             self.trailing.ensure_epoch(epoch_id, verified_filters)
+        if any(o["epoch_id"] == epoch_id and Decimal(o["executed_qty"]) > 0
+               for o in self.store.all_orders()):
+            await self.recover_obligations(epoch_id, verified_filters)
+            if self.store.engine_state()["state"] != "ACTIVE":
+                return False
         self.store.acknowledge(decision["decision_id"])
         return True
 
@@ -686,7 +712,17 @@ class GridEngine:
                 # Refresh the complete view under the existing execution guard
                 # before considering the funds unmatched.
                 await asyncio.sleep(0.15 * attempt)
-            except Exception:
+            except Exception as exc:
+                # Retain bounded diagnostics, never signed URLs or exception text.
+                detail = {"type": type(exc).__name__,
+                          "api_code": exc.code if isinstance(exc, BinanceAPIError) else None,
+                          "stage": "reconcile", "epoch": self.store.active_epoch_id(),
+                          "at_ms": int(time.time() * 1000)}
+                self.store.conn.execute(
+                    "INSERT OR REPLACE INTO schema_meta(key,value) VALUES(?,?)",
+                    ("grid_reconciliation_failure", json.dumps(detail, sort_keys=True)))
+                logger.error("grid reconciliation failed: type=%s api_code=%s epoch=%s",
+                             detail["type"], detail["api_code"], detail["epoch"])
                 return self._lock("exchange reconciliation failed")
 
     async def _reconcile_facts(self, *, allow_locked: bool = False) -> bool:

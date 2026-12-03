@@ -26,6 +26,10 @@ class FilledBeforeCancel:
 
     async def open_orders(self): return []
     async def open_stops(self): return []
+    async def query_stop(self, client_id):
+        return dict(clientAlgoId=client_id, algoStatus="EXPIRED", actualOrderId="", algoId=3)
+    async def cancel_stop(self, client_id):
+        return dict(complete=True, algoStatus="EXPIRED")
     async def position(self):
         return [dict(symbol='ETHUSDT', positionSide='BOTH', positionAmt=str(self.position_qty))]
     async def verify_account(self, leverage): return object()
@@ -110,7 +114,9 @@ async def test_real_start_path_stops_batch_and_journals_both_fills_after_cancel_
         assert store.latest_epoch()['status'] == 'CLOSED'
         assert len(store.all_fills()) == 2
         assert store.engine_state()['state'] == 'LOCKED'
-        assert store.cursor() != decision['decision_id']
+        # Reconciliation has now recorded the startup fill before the failed
+        # protection check. Settling its stop consumes the exited decision.
+        assert store.cursor() == decision['decision_id']
     finally:
         store.close()
 

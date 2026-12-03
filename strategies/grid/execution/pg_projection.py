@@ -19,6 +19,7 @@ import asyncpg
 
 from .observer_journal import notice_identity, notice_path, verify_execution_identity
 from .exchange import GridExchange
+from .request_budget import GridObserverDeferred
 
 
 LOG = logging.getLogger(__name__)
@@ -303,6 +304,9 @@ async def main():
                     projector.connection = connection
                     orders, fills = await projector.run_once()
                 _heartbeat(heartbeat, "ok", orders, fills)
+            except GridObserverDeferred as exc:
+                LOG.info("grid PostgreSQL projection deferred: %s", exc)
+                await asyncio.sleep(45)
             except Exception:
                 _heartbeat(heartbeat, "error", 0, 0)
                 LOG.exception("grid PostgreSQL projection failed")

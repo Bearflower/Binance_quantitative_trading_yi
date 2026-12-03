@@ -12,6 +12,7 @@ import time
 
 from .observer_journal import bind_notices, notice_path, verify_execution_identity
 from .exchange import GridExchange
+from .request_budget import GridObserverDeferred
 from .notification_report import (
     PositionSnapshot, TradeFact, render_report, summarize,
 )
@@ -181,6 +182,7 @@ class NotificationWorker:
             WHERE sent_at_ms IS NULL
             ORDER BY created_at_ms,order_id,trade_id""").fetchall()
         delivered = 0
+        totals = None
         for row in pending:
             if row["next_attempt_ms"] > now_ms:
                 break
@@ -188,11 +190,13 @@ class NotificationWorker:
             fact = next(f for f in facts if f.order_id == row["order_id"]
                         and f.trade_id == row["trade_id"])
             current = epochs[-1]
-            position = await self._position()
-            cumulative_funding = await self._funding(epochs[0]["created_at_ms"], now_ms)
-            phase_funding = await self._funding(current["created_at_ms"], now_ms)
-            totals = summarize(facts, current["id"], position,
-                               phase_funding, cumulative_funding)
+            if totals is None:
+                position = await self._position()
+                cumulative_funding = await self._funding(epochs[0]["created_at_ms"], now_ms)
+                phase_funding = (cumulative_funding if len(epochs) == 1 else
+                                 await self._funding(current["created_at_ms"], now_ms))
+                totals = summarize(facts, current["id"], position,
+                                   phase_funding, cumulative_funding)
             intent = self.execution.execute(
                 "SELECT o.role FROM fill f JOIN order_intent o USING(client_order_id) "
                 "WHERE f.exchange_order_id=? AND f.trade_id=?",
@@ -234,6 +238,9 @@ async def main():
             try:
                 await worker.run_once()
                 write_heartbeat(heartbeat, "ok")
+            except GridObserverDeferred as exc:
+                logger.info("grid notification fetch deferred: %s", exc)
+                await asyncio.sleep(55)
             except Exception:
                 write_heartbeat(heartbeat, "error")
                 logger.exception("grid notification cycle failed")

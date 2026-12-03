@@ -8,6 +8,7 @@ import time
 from collections import deque
 import aiohttp
 from shared.binance_api import BinanceClient, BinanceAPIError
+from shared.readonly_client import ReadOnlyBinanceClient, ReadOnlyViolationError
 
 
 def request_weight(method, endpoint, params=None):
@@ -25,8 +26,9 @@ def request_weight(method, endpoint, params=None):
 
 
 class RequestBudget:
-    def __init__(self, limit=1200, *, clock=time.monotonic, sleep=asyncio.sleep):
+    def __init__(self, limit=1200, *, ip_soft_limit=1800, clock=time.monotonic, sleep=asyncio.sleep):
         self.limit, self.clock, self.sleep = limit, clock, sleep
+        self.ip_soft_limit = ip_soft_limit
         self.used = deque()
         self.cooldown_until = 0.0
         self.guard = asyncio.Lock()
@@ -67,9 +69,8 @@ class RequestBudget:
             used = int(headers.get('x-mbx-used-weight-1m', 0))
         except (ValueError, TypeError):
             used = 0
-        if used >= 1800:
-            # Leave 600 units to other services and cleanup. Waiting an entire
-            # window is conservative even if the server's reset is earlier.
+        if used >= self.ip_soft_limit:
+            # Leave headroom for other services and execution cleanup.
             self.cooldown_until = max(self.cooldown_until, now + 60)
 
 
@@ -95,4 +96,54 @@ class GridBinanceClient(BinanceClient):
         except BinanceAPIError as exc:
             if exc.code == -1003:
                 self.request_budget.observe(429, {})
+            raise
+
+
+class GridObserverDeferred(RuntimeError):
+    """The observer must leave request weight available for execution."""
+
+    status_code = 429  # Do not enter BinanceClient's immediate retry loop.
+
+
+class GridObserverClient(ReadOnlyBinanceClient, GridBinanceClient):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.request_budget.ip_soft_limit = 1500
+        self._clock_offset_ms = 0
+
+    def _generate_signature(self, params):
+        params["timestamp"] += self._clock_offset_ms
+        return super()._generate_signature(params)
+
+    async def _observer_get(self, method, endpoint, params, signed):
+        if not self.request_budget.has_capacity(request_weight(method, endpoint, params)):
+            raise GridObserverDeferred("grid observer request budget exhausted")
+        try:
+            return await super()._request_once(method, endpoint, params, signed)
+        except BinanceAPIError as exc:
+            if exc.code == -1003:
+                raise GridObserverDeferred("Binance IP request quota exhausted") from exc
+            raise
+
+    async def _request_once(self, method, endpoint, params=None, signed=True):
+        if method.upper() != "GET":
+            raise ReadOnlyViolationError(method, endpoint, instance_id=self.instance_id)
+        try:
+            return await self._observer_get(method, endpoint, params, signed)
+        except BinanceAPIError as exc:
+            if exc.code != -1021 or not signed:
+                raise
+
+        before = int(time.time() * 1000)
+        clock = await self._observer_get("GET", "/fapi/v1/time", None, False)
+        after = int(time.time() * 1000)
+        server_time = clock.get("serverTime") if isinstance(clock, dict) else None
+        if type(server_time) is not int or server_time <= 0 or not 0 <= after - before <= 2000:
+            raise GridObserverDeferred("Binance clock sample unavailable")
+        self._clock_offset_ms = server_time - (before + after) // 2
+        try:
+            return await self._observer_get(method, endpoint, params, signed)
+        except BinanceAPIError as exc:
+            if exc.code == -1021:
+                raise GridObserverDeferred("Binance timestamp rejected after resync") from exc
             raise

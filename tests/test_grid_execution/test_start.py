@@ -38,6 +38,57 @@ class StartExchange:
         return row
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("immediate", [False, True])
+async def test_owned_fill_during_start_keeps_epoch_and_stop(tmp_path, immediate):
+    from test_end_to_end import FakeExchange
+    exchange = FakeExchange()
+    path = tmp_path / "fill-start.sqlite"
+    migrate(path)
+    store = DecisionStore(path)
+    now = 1_800_000_000_000
+    decision = _decision(store, now)
+    plan = GridPlan((PlannedOrder(0, "BUY", Decimal(1900), Decimal(".02")),
+                     PlannedOrder(2, "SELL", Decimal(2000), Decimal(".02"))),
+                    (Decimal(1900), Decimal(1950), Decimal(2000)), Decimal(78), Decimal("7.8"),
+                    Decimal(1800), Decimal(2100))
+    place = exchange.place_limit
+    event = None
+
+    async def placing(side, qty, price, cid):
+        nonlocal event
+        row = await place(side, qty, price, cid)
+        if event is None:
+            event = exchange.fill(cid, 71)
+            if immediate:
+                return dict(exchange.orders[cid])
+        return row
+
+    async def trades(order_id, start, end):
+        row = next(r for r in exchange.orders.values() if r["orderId"] == order_id)
+        return [dict(symbol="ETHUSDT", side=row["side"], orderId=order_id,
+                     id=71, qty=".02", price="1900")] if row["executedQty"] != "0" else []
+
+    exchange.place_limit = placing
+    exchange.order_trades = trades
+    engine = GridEngine(store, exchange)
+    assert await engine.start_grid(decision, plan, RiskAssessment(RiskStatus.ALLOW, ()),
+                                   leverage=10, now_ms=now)
+    epoch = store.active_epoch_id()
+    assert epoch is not None and store.engine_state()["state"] == "ACTIVE"
+    assert len(store.all_fills()) == 1 and exchange.position_amt == Decimal(".02")
+    assert len(exchange.stops) == 1
+    assert len(exchange.orders) == 3  # Two entries and the original-price pair.
+    assert all(r["role"] != "EXIT" for r in store.all_orders())
+    assert store.cursor() == decision["decision_id"]
+    store.close()
+    reopened = DecisionStore(path)
+    assert len(reopened.all_fills()) == 1
+    assert len(reopened.active_protections()) == 1
+    assert reopened.active_epoch_id() == epoch
+    reopened.close()
+
+
 def _decision(store, now):
     payload = {"symbol": "ETHUSDT", "state": "OSCILLATION",
                "calculated_at_ms": now - 1000,

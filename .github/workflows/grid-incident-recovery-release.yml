@@ -1,0 +1,74 @@
+name: Publish verified grid incident recovery
+on: workflow_dispatch
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: grid-incident-recovery-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: executor
+            image: trading-grid
+            base: ghcr.io/bearflower/trading-grid@sha256:7a3f4788d133427f335de96fe4c6a2881d520302c482d0808542cf09a2454c28
+          - role: exporter
+            image: trading-grid
+            base: ghcr.io/bearflower/trading-grid@sha256:6fb22c7c875a059b9cd6c78fc3baa9e66a94b6be422394ae4b3c60cf4d480dc7
+          - role: hrs
+            image: trading-hrs
+            base: ghcr.io/bearflower/trading-hrs@sha256:41babf36847b41db962cecdf682400afd9721486263fee5155899c6304e77b37
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare reviewed source overlay
+        run: |
+          mkdir -p runtime-layer/overlay/strategies/grid/execution
+          cp strategies/grid/execution/*.py runtime-layer/overlay/strategies/grid/execution/
+          printf 'GIT_SHA=%s\nDEPLOY_ID=%08X\nBUILD_RUN_ID=%s\nBUILD_RUN_ATTEMPT=%s\n' \
+            "$GITHUB_SHA" "$(( (GITHUB_RUN_NUMBER << 8) | GITHUB_RUN_ATTEMPT ))" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > runtime-layer/overlay/VERSION
+          printf '%s\n' 'ARG BASE' 'FROM ${BASE}' 'COPY overlay/ /app/' > runtime-layer/Dockerfile
+          if [ '${{ matrix.role }}' = hrs ]; then
+            printf 'ENV HRS_IMAGE_REVISION=%s\n' "$GITHUB_SHA" >> runtime-layer/Dockerfile
+          fi
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: runtime-layer
+          file: runtime-layer/Dockerfile
+          build-args: BASE=${{ matrix.base }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/bearflower/${{ matrix.image }}:grid-incident-${{ matrix.role }}-${{ github.sha }}-r${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify file and imports without network
+        env:
+          IMAGE: ghcr.io/bearflower/${{ matrix.image }}@${{ steps.build.outputs.digest }}
+        run: |
+          docker pull "$IMAGE"
+          for file in strategies/grid/execution/*.py; do
+            expected=$(sha256sum "$file" | cut -d' ' -f1)
+            actual=$(docker run --rm --network none --entrypoint sha256sum "$IMAGE" "/app/$file" | cut -d' ' -f1)
+            test "$actual" = "$expected"
+          done
+          if [ '${{ matrix.role }}' = hrs ]; then
+            docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /app/logs:rw,mode=1777 \
+              --entrypoint python "$IMAGE" -B -c 'import strategies.hrs.equity_service'
+          else
+            docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /app/logs:rw,mode=1777 \
+              --entrypoint python "$IMAGE" -B -c 'import strategies.grid.execution.engine, strategies.grid.execution.position_recovery, strategies.grid.execution.dashboard_snapshot, strategies.grid.execution.stream'
+          fi
+          printf '%s\n' "$IMAGE" > image-${{ matrix.role }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grid-incident-${{ matrix.role }}
+          path: image-*.txt
