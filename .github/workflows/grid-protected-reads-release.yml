@@ -16,7 +16,7 @@ jobs:
         include:
           - role: executor
             image: trading-grid
-            base: ghcr.io/bearflower/trading-grid@sha256:3127fc0779f40565466012f39869eeb0e2842396a1c3470a68f52a7f263fe1b8
+            base: ghcr.io/bearflower/trading-grid@sha256:651d87b10bc56620893f347b817521ae22ebf42724540bafc1f9d849a46aefed
           - role: hrs
             image: trading-hrs
             base: ghcr.io/bearflower/trading-hrs@sha256:344152959fd2de776bab4f6742c845319c1bb838fc9bccaddc1e25331357dd85

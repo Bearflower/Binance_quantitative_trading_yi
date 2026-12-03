@@ -791,3 +791,27 @@ async def test_grid_start_audits_new_collected_fill_before_resuming_batch(protec
     assert r.get('grid_read_verified')['position']=='0.080'
     assert store.active_epoch_id()==1 and store.active_protections()[0]['exchange_algo_id']=='3'
     ex.close_position.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_fill_arriving_during_final_grid_audit_repeats_instead_of_raising(protected):
+    from strategies.grid.execution.planner import HardLimits
+    store,engine,r,now,stop=protected
+    s,ex=make_service(protected);engine.limits=HardLimits(D(240),D(2400),13,5)
+    engine.startup_snapshot_allowed=lambda:True
+    ex.mark_price=AsyncMock(return_value=D(1700))
+    store.conn.execute("UPDATE order_intent SET quantity='.080',status='PARTIALLY_FILLED' WHERE client_order_id='eg-entry'")
+    ex.open_orders.return_value=[dict(symbol='ETHUSDT',clientOrderId='eg-entry',orderId=1,status='PARTIALLY_FILLED',executedQty='.064')]
+    event={'e':'ORDER_TRADE_UPDATE','o':dict(s='ETHUSDT',c='eg-entry',i=1,S='BUY',x='TRADE',X='FILLED',l='.016',z='.080',L='1691.92',t=102)}
+    original=engine.reconcile;calls=[]
+    async def reconcile():
+        result=await original();calls.append(True)
+        if len(calls)==1:
+            r.collect_event(event)
+            ex.open_orders.return_value=[]
+            ex.position.return_value=[dict(symbol='ETHUSDT',positionSide='BOTH',positionAmt='.080')]
+        return result
+    engine.reconcile=reconcile
+    assert await engine._finish_start_snapshot()
+    assert len(calls)>=3 and len(store.all_fills())==2 and not r.events()
+    assert store.engine_state()['state']=='ACTIVE' and store.active_epoch_id()==1
+    ex.close_position.assert_not_awaited()

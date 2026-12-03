@@ -364,8 +364,8 @@ class GridExchange:
         # Include fixed preflight, final audit, first maintenance and a200
         # protection reserve even for small grids. Large grids retain the
         # previous conservative admission floor.
-        required = (max(300 + 60 * order_count, 760 + 12 * order_count)
-                    if planning else max(220 + 52 * order_count, 690 + 12 * order_count))
+        required = (max(300 + 60 * order_count, 770 + 12 * order_count)
+                    if planning else max(220 + 52 * order_count, 700 + 12 * order_count))
         return budget is None or budget.has_capacity(required)
 
     async def verify_account(self, leverage: int) -> ExchangeFilters:

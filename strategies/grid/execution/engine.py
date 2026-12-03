@@ -547,6 +547,18 @@ class GridEngine:
             except _StartFactsChanged:
                 continue  # Collector delivered a fill during the awaited reads.
 
+    async def _finish_start_snapshot(self):
+        while True:
+            self._start_snapshot_fence(allow_updates=True)
+            await self._check_start_snapshot(())
+            if not await self.reconcile():
+                return False
+            try:
+                self._start_snapshot_fence()
+                return True
+            except _StartFactsChanged:
+                continue  # A valid collected fill raced the final REST snapshot.
+
     async def start_grid(self, decision: dict, plan, risk_assessment, *,
                          leverage: int, now_ms: int) -> bool:
         """Create a fresh epoch only after risk, account mode and exchange checks.
@@ -678,11 +690,8 @@ class GridEngine:
             except Exception:
                 self._lock("opening order result unknown: %s" % client_id)
                 return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
-        if snapshot_batch:
-            self._start_snapshot_fence()
-            if not await self.reconcile():
-                return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
-            self._start_snapshot_fence()
+        if snapshot_batch and not await self._finish_start_snapshot():
+            return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
         self.store.set_engine_state("ACTIVE")
         if self.trailing is not None:
             self.trailing.ensure_epoch(epoch_id, verified_filters)

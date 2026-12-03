@@ -11,7 +11,7 @@ from strategies.grid.execution.store import DecisionStore,migrate
 from tests.test_grid_execution.test_signal_execution_receipt import decision
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('initial_used',[0,195,240])
+@pytest.mark.parametrize('initial_used',[0,195,240,380])
 @pytest.mark.parametrize('grid_count',[4,10,12])
 async def test_real_client_budget_survives_start_and_first_maintenance(tmp_path,monkeypatch,initial_used,grid_count,preflight_drop=False):
     orders={}
