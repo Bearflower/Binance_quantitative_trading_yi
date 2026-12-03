@@ -8,7 +8,6 @@ import asyncio
 import json
 import logging
 from .read_recovery import ExchangeReadUnavailable, ProtectedReadRecovery, protected_read_boundary, READ_PAUSE
-from .request_budget import GridBinanceClient
 import os
 import time
 from decimal import Decimal
@@ -269,9 +268,6 @@ class ExecutorService:
                    "read_deferred": bool(getattr(self, 'read_recovery', None) and self.read_recovery.active()),
                    "risk_status": (self._risk_result.status.value
                                    if self._risk_result else "UNKNOWN")}
-        client = getattr(getattr(self,'exchange',None),'client',None)
-        if isinstance(client, GridBinanceClient):
-            payload['request_budget'] = client.request_metrics()
         temporary = self.heartbeat.with_suffix(".tmp")
         temporary.write_text(json.dumps(payload), encoding="utf-8")
         os.replace(str(temporary), str(self.heartbeat))
