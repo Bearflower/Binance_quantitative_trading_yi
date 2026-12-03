@@ -37,6 +37,8 @@ class RequestBudget:
         self.ip_soft_limit = ip_soft_limit
         self.used = deque()
         self.cooldown_until = 0.0
+        self.last_ip_weight = None
+        self.last_ip_observed_at = None
         self.guard = asyncio.Lock()
 
     def has_capacity(self, weight):
@@ -75,6 +77,8 @@ class RequestBudget:
             used = int(headers.get('x-mbx-used-weight-1m', 0))
         except (ValueError, TypeError):
             used = 0
+        if 'x-mbx-used-weight-1m' in headers:
+            self.last_ip_weight, self.last_ip_observed_at = used, now
         if used >= self.ip_soft_limit:
             # Leave headroom for other services and execution cleanup.
             delay = 60
@@ -94,6 +98,27 @@ class GridBinanceClient(BinanceClient):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.request_budget = RequestBudget()
+        # Soft IP headroom is checked again just after the server minute rolls.
+        # True 429/418 Retry-After remains a lower bound in observe().
+        self.request_budget.align_soft_cooldown_to_server_minute = True
+        self._recent_requests = deque(maxlen=2048)
+
+    def request_metrics(self):
+        budget = self.request_budget
+        now = budget.clock()
+        while budget.used and budget.used[0][0] <= now-60:
+            budget.used.popleft()
+        while self._recent_requests and self._recent_requests[0][0] <= now-60:
+            self._recent_requests.popleft()
+        weights = {}
+        for _,endpoint,weight in self._recent_requests:
+            weights[endpoint] = weights.get(endpoint,0)+weight
+        return dict(local_weight=sum(w for _,w in budget.used),local_limit=budget.limit,
+                    cooldown_ms=max(0,int((budget.cooldown_until-now)*1000)),
+                    last_ip_weight=budget.last_ip_weight,
+                    last_ip_age_ms=(int((now-budget.last_ip_observed_at)*1000)
+                                    if budget.last_ip_observed_at is not None else None),
+                    weight_by_endpoint=weights)
 
     async def _init_session(self):
         if self.session is None or self.session.closed:
@@ -109,8 +134,12 @@ class GridBinanceClient(BinanceClient):
     async def _request_once(self, method, endpoint, params=None, signed=True):
         reading = method.upper() == 'GET' and not getattr(self, 'observer_read_only', False)
         if reading and not self.request_budget.has_capacity(request_weight(method, endpoint, params)):
-            raise ExchangeReadUnavailable('request_budget', endpoint=endpoint)
+            cause = ('ip_cooldown' if self.request_budget.clock()<self.request_budget.cooldown_until
+                     else 'local_weight')
+            raise ExchangeReadUnavailable('request_budget_'+cause, endpoint=endpoint)
         await self.request_budget.acquire(request_weight(method, endpoint, params))
+        self._recent_requests.append((self.request_budget.clock(), endpoint.split('?',1)[0],
+                                      request_weight(method,endpoint,params)))
         status_token = _HTTP_STATUS.set(None)
         try:
             return await super()._request_once(method, endpoint, params, signed)
@@ -140,6 +169,7 @@ class GridObserverClient(ReadOnlyBinanceClient, GridBinanceClient):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.request_budget.ip_soft_limit = 1500
+        self.request_budget.align_soft_cooldown_to_server_minute = False
         self._clock_offset_ms = 0
 
     def _generate_signature(self, params):
