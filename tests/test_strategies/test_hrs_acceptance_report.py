@@ -46,7 +46,8 @@ async def initialized_report_schema():
             (id serial PRIMARY KEY,month text,entries jsonb,status text,created_at timestamp,total_capital numeric);
             CREATE TABLE IF NOT EXISTS public.condition_orders (id bigserial PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS hrs.hrs_positions (id bigserial PRIMARY KEY)''')
-        for name in ('11-execution-facts.sql', '16-reviewed-income-attribution.sql'):
+        for name in ('11-execution-facts.sql', '16-reviewed-income-attribution.sql',
+                     '19-derived-income-attribution.sql'):
             source = (root/'database/postgres/init-scripts'/name).read_text()
             # Isolated clusters need not contain the deployment-only app role.
             source = '\n'.join(line for line in source.splitlines()
@@ -817,7 +818,8 @@ async def test_acceptance_snapshot_does_not_block_income_ingestion(initialized_r
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv('HRS_TEST_POSTGRES_DSN'), reason='isolated PostgreSQL required')
-async def test_real_postgres_full_financial_contract_and_integrity_latch(initialized_report_schema):
+@pytest.mark.parametrize('with_derived_funding', [False, True])
+async def test_real_postgres_full_financial_contract_and_integrity_latch(initialized_report_schema, with_derived_funding):
     import asyncpg
     account = 'acceptance-positive-'+uuid.uuid4().hex
     pool = await asyncpg.create_pool(os.environ['HRS_TEST_POSTGRES_DSN'], min_size=1, max_size=1)
@@ -829,6 +831,11 @@ async def test_real_postgres_full_financial_contract_and_integrity_latch(initial
     attempt = uuid.uuid4().hex
     for row in [*fills, *owners, *incomes]:
         row['account_id'] = account
+    foreign = dict(account_id=account, symbol='FOREIGNUSDT', trade_id=None, tran_id=900001,
+                   income_type='SPECIAL_FUNDING_FEE', income=Decimal('-.49634285'), asset='USDT',
+                   event_time_utc=START+timedelta(minutes=30))
+    if with_derived_funding:
+        incomes.append(foreign)
     try:
         async with pool.acquire() as c:
             async with c.transaction():
@@ -849,11 +856,18 @@ async def test_real_postgres_full_financial_contract_and_integrity_latch(initial
                         (account_id,symbol,trade_id,tran_id,income_type,income,asset,event_time_utc)
                         VALUES($1,$2,$3,$4,$5,$6,$7,$8)''',
                         *(i[k] for k in ('account_id','symbol','trade_id','tran_id','income_type','income','asset','event_time_utc')))
+                if with_derived_funding:
+                    await c.execute('''INSERT INTO trading.derived_income_attribution
+                        (account_id,income_type,tran_id,strategy,symbol,income,asset,event_time_utc,method,evidence,algorithm_version)
+                        VALUES($1,$2,$3,'new_coin',$4,$5,$6,$7,'verified_position_interval',$8::jsonb,1)''',
+                        *(foreign[k] for k in ('account_id','income_type','tran_id','symbol','income','asset','event_time_utc')),
+                        json.dumps({'reconstruction': 'reverse_from_flat', 'fill_orders': [['501','601'], ['502','602']]}))
                 for owner in owners:
                     await c.execute('INSERT INTO trading.trade_records(account_id,symbol,order_id,strategy) VALUES($1,$2,$3,$4)',
                                     *(owner[k] for k in ('account_id','symbol','order_id','strategy')))
                 for source, kind, symbol in ([('um/income', k, None) for k in ('COMMISSION','REALIZED_PNL','FUNDING_FEE','SPECIAL_FUNDING_FEE')]
-                                            +[('userTrades', None, f'S{n}USDT') for n in range(5)]):
+                                            +[('userTrades', None, f'S{n}USDT') for n in range(5)]
+                                            +([('userTrades', None, 'FOREIGNUSDT')] if with_derived_funding else [])):
                     await c.execute('''INSERT INTO trading.execution_fact_cursor
                         (source,account_id,income_type,symbol,window_start_ms,covered_until_ms,page_complete,request_status)
                         VALUES($1,$2,$3,$4,$5,$6,true,'ok')''', source, account, kind, symbol,

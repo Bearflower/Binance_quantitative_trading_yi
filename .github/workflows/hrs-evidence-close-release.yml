@@ -6,6 +6,7 @@ on:
       - 'strategies/hrs/acceptance_report.py'
       - 'tests/test_strategies/test_hrs_protection_observer.py'
       - 'tests/test_strategies/test_hrs_acceptance_report.py'
+      - 'tests/test_strategies/test_hrs_acceptance_derived_income.py'
       - 'tests/test_scripts/test_hrs_evidence_close_release.py'
       - 'tests/test_strategies/test_hrs_entry_reconciliation_acceptance.py'
       - 'tests/test_strategies/test_hrs_min_order_acceptance.py'
@@ -57,7 +58,7 @@ jobs:
       - run: pip install -r strategies/hrs/requirements.txt pytest pytest-asyncio pydantic pydantic-settings python-dotenv apscheduler
       - run: PGPASSWORD=test psql -h 127.0.0.1 -U postgres -d hrs_test -v ON_ERROR_STOP=1 -c 'CREATE ROLE trading_user NOLOGIN'
       - run: |
-          python -m pytest -q tests/test_strategies/test_hrs_protection_observer.py tests/test_strategies/test_hrs_acceptance_report.py tests/test_scripts/test_hrs_evidence_close_release.py tests/test_strategies/test_hrs_entry_reconciliation_acceptance.py tests/test_strategies/test_hrs_min_order_acceptance.py tests/test_database_permissions
+          python -m pytest -q tests/test_strategies/test_hrs_protection_observer.py tests/test_strategies/test_hrs_acceptance_report.py tests/test_strategies/test_hrs_acceptance_derived_income.py tests/test_scripts/test_hrs_evidence_close_release.py tests/test_strategies/test_hrs_entry_reconciliation_acceptance.py tests/test_strategies/test_hrs_min_order_acceptance.py tests/test_database_permissions
           python -m compileall -q deployment/hrs-evidence-close strategies/hrs/protection_observer.py strategies/hrs/acceptance_report.py
   build:
     if: github.event_name == 'workflow_dispatch'

@@ -1312,7 +1312,8 @@ async def build_report(db, *, as_of=None, account_id=None):
                         FROM trading.execution_fact_income WHERE account_id=$1 AND event_time_utc > $2 AND event_time_utc <= $3
                         AND income_type=ANY($4::text[])''', account, inception, through, list(INCOME_TYPES))]
                     economic = await read_monthly_economic_report(_Reader(connection), account,
-                        int(inception.timestamp()*1000)+1, int(through.timestamp()*1000)+1, include_reviewed_overrides=True)
+                        int(inception.timestamp()*1000)+1, int(through.timestamp()*1000)+1,
+                        include_reviewed_overrides=True, include_derived_attribution=True)
                     archive = None
                     async for candidate in _bounded_source_rows(connection,
                         '''SELECT payload,evidence_sha256,available_at FROM trading.hrs_equity_evidence
