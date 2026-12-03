@@ -4,6 +4,7 @@ import contextlib
 import copy
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,13 +12,15 @@ import re
 import subprocess
 import sys
 import tempfile
+import tarfile
 import time
+from urllib.parse import quote
 
 BUNDLE=Path(__file__).resolve().parents[2]
 ROOT=Path('/root/trading_system')
 sys.path.insert(0,str(BUNDLE))
 from scripts.deploy_full_regression import (build_container_body,create_container,inspect,
-    run,validate_staged_runtime,write_private)
+    run,validate_staged_runtime,write_private,DockerConnection)
 
 
 def require(condition,message):
@@ -40,6 +43,28 @@ print(json.dumps({p: hashlib.sha256(pathlib.Path('/app',p).read_bytes()).hexdige
                           input_text=json.dumps(list(paths))))
 
 
+def stopped_sources(container, paths):
+    """Docker archive reads stopped filesystems without launching an old writer."""
+    result={}
+    for path in paths:
+        conn=DockerConnection('localhost',timeout=30)
+        try:
+            conn.request('GET','/v1.44/containers/'+quote(container,safe='')+'/archive?path='+quote('/app/'+path,safe=''))
+            response=conn.getresponse()
+            data=response.read(8*1024*1024+1)
+            if response.status==404:
+                result[path]=None
+                continue
+            require(response.status==200 and len(data)<=8*1024*1024,'停止实例源码读取失败')
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                files=archive.getmembers()
+                require(len(files)==1 and files[0].isfile() and Path(files[0].name).name==Path(path).name,'停止实例源码归档不符')
+                result[path]=hashlib.sha256(archive.extractfile(files[0]).read()).hexdigest()
+        finally:
+            conn.close()
+    return result
+
+
 def validate_runtime(container,body):
     # Docker 启动后可能把未禁用 OOM killer 的 false 回读为 null。
     normalized=copy.deepcopy(container)
@@ -47,6 +72,88 @@ def validate_runtime(container,body):
     if 'OomKillDisable' in host and host['OomKillDisable'] is None:
         host['OomKillDisable']=False
     validate_staged_runtime(normalized,body)
+
+
+def protected_state(item):
+    return dict(id=item['Id'], started_at=item['State']['StartedAt'],
+                health=item['State'].get('Health',{}).get('Status'))
+
+
+def verify_protected(before, live):
+    after=protected_state(live)
+    require((after['id'],after['started_at'])==(before['id'],before['started_at']), '保护实例身份发生变化')
+    require(live['State']['Running'], '保护实例退出')
+    severity={None:0,'healthy':0,'starting':1,'unhealthy':2}
+    require(severity.get(after['health'],3)<=severity.get(before['health'],3), '保护实例出现新增健康退化')
+
+
+def registry_check(value):
+    sys.path.insert(0,'/root/inspection')
+    from inspection_container_inventory import partition
+    ids=run('docker','ps','-aq').split()
+    _,_,issues=partition(json.loads(run('docker','inspect',*ids)),value,require_healthy_successor=False)
+    require(not issues,'退役登记身份或状态核验失败: '+', '.join(issues))
+
+
+def register_retirements(rows, state, success):
+    sys.path.insert(0,'/root/inspection')
+    from inspection_container_inventory import lifecycle_entry
+    registry=ROOT/'.ops/container_retirements.json'
+    with registry.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        value=json.loads(registry.read_text())
+        write_private(state/('retirement-before-success.json' if success else 'retirement-before-failure.json'),value)
+        if not success:
+            # Remove only this attempt's predecessor records if a post-commit
+            # failure forced restoration. Never overwrite another release's registry.
+            ids={row['old']['Id'] for row in rows}
+            value['entries']=[e for e in value['entries'] if not (
+                e['id'] in ids and e.get('evidence')==str(state/'verified.json'))]
+        for row in rows:
+            target=inspect(row['spec']['container'])
+            require(target['State']['Running'] and target['State'].get('Health',{}).get('Status')=='healthy', '本次接替实例必须健康')
+            item=inspect(row['old']['Id'] if success else row['new_id'])
+            lifecycle='standby' if item['State'].get('Status')=='created' else 'retired'
+            value['entries'].append(lifecycle_entry(item,successor=row['spec']['container'],
+                lifecycle=lifecycle,reason='风险告警发布已验证接替' if success else '风险告警发布失败，候选撤回且原服务已恢复',
+                evidence=str(state/('verified.json' if success else 'rollback.json'))))
+        registry_check(value)
+        fd,tmp=tempfile.mkstemp(prefix='.risk-alerts-',dir=registry.parent)
+        with os.fdopen(fd,'w') as out:
+            json.dump(value,out,ensure_ascii=False,indent=2);out.flush();os.fsync(out.fileno())
+        os.replace(tmp,registry)
+
+
+def restart_rule(old):
+    policy=old['HostConfig']['RestartPolicy'];rule=policy['Name'] or 'no'
+    if rule=='on-failure' and policy.get('MaximumRetryCount'):rule+=':'+str(policy['MaximumRetryCount'])
+    return rule
+
+
+def rollback_targets(rows, activated, state, source):
+    failures=[]
+    for row in reversed(rows):
+        try:
+            old=row['old'];new=row['new_id'];name=row['spec']['container']
+            run('docker','update','--restart=no',new)
+            if inspect(new)['State']['Running']:run('docker','stop','-t','30',new,timeout=60)
+            require(not inspect(new)['State']['Running'], '候选未确认停止，禁止重启旧交易实例')
+            run('docker','rename',new,name+'-failed-alerts-'+source[:8])
+            if row in activated:
+                require(stopped_sources(old['Id'],row['spec']['files'])==row['spec']['files'], '回退前旧源码已漂移')
+                if inspect(old['Id'])['Name']!='/'+name:run('docker','rename',old['Id'],name)
+                run('docker','update','--restart='+restart_rule(old),old['Id'])
+                if not inspect(old['Id'])['State']['Running']:run('docker','start',old['Id'])
+                deadline=time.monotonic()+180
+                while True:
+                    restored=inspect(old['Id'])
+                    require(restored['State']['Running'] and not restored['State']['OOMKilled'], '旧实例恢复失败')
+                    if restored['State'].get('Health',{}).get('Status')=='healthy':break
+                    require(time.monotonic()<deadline,'旧实例健康检查超时');time.sleep(3)
+                require(restored['Image']==old['Image'], '回退镜像不符')
+        except Exception as exc:
+            failures.append(dict(name=row['spec']['container'],error_type=type(exc).__name__,error=str(exc)))
+    return failures
 
 
 def main():
@@ -67,8 +174,9 @@ def main():
         for name in run('docker','ps','--format','{{.Names}}').splitlines():
             if name not in targets:
                 item=inspect(name)
-                protected[name]=(item['Id'],item['State']['StartedAt'])
+                protected[name]=protected_state(item)
         write_private(state/'protected.json',protected)
+        registry_check(json.loads((ROOT/'.ops/container_retirements.json').read_text()))
         manifest=ROOT/'database/postgres/permissions.json'
         require(hashlib.sha256(manifest.read_bytes()).hexdigest()==plan['permission_manifest_sha256'],'权限清单已变化')
         def audit(name):
@@ -101,10 +209,10 @@ def main():
             for row in rows:
                 old=row['old'];name=row['spec']['container'];new=row['new_id']
                 require(inspect(name)['Id']==old['Id'],'目标实例身份发生变化')
+                activated.append(row)
                 run('docker','update','--restart=no',old['Id'])
                 run('docker','stop','-t','30',old['Id'],timeout=60)
                 run('docker','rename',old['Id'],name+'-before-alerts-'+source[:8])
-                activated.append(row)
                 run('docker','rename',new,name)
                 run('docker','start',new)
                 deadline=time.monotonic()+240
@@ -131,49 +239,25 @@ def main():
                 if restart=='on-failure' and policy.get('MaximumRetryCount'):
                     restart+=':'+str(policy['MaximumRetryCount'])
                 run('docker','update','--restart='+restart,new)
-            for name,(identifier,started) in protected.items():
-                live=inspect(name)
-                require((live['Id'],live['State']['StartedAt'])==(identifier,started),'保护实例身份发生变化')
+            for name,before in protected.items():
+                verify_protected(before,inspect(name))
             require(inspect('trading_system-kline-monitor')['State']['Health']['Status']=='healthy','K线监控不健康')
             audit('permission-after.json')
-        except BaseException:
-            failures=[]
-            for row in reversed(activated):
-                try:
-                    old=row['old'];new=row['new_id'];name=row['spec']['container']
-                    if inspect(new)['State']['Running']:
-                        run('docker','stop','-t','30',new,timeout=60)
-                    if inspect(new)['Name']=='/'+name:
-                        run('docker','rename',new,name+'-failed-alerts-'+source[:8])
-                    if inspect(old['Id'])['Name']!='/'+name:
-                        run('docker','rename',old['Id'],name)
-                    run('docker','update','--restart='+old['HostConfig']['RestartPolicy']['Name'],old['Id'])
-                    run('docker','start',old['Id'])
-                except Exception as exc:
-                    failures.append(type(exc).__name__)
-            write_private(state/'rollback.json',{'failures':failures})
+            write_private(state/'verified.json',dict(source=source,deploy_id=deploy_id,run_id=run_id,
+                preexisting_health={n:v['health'] for n,v in protected.items() if v['health'] not in (None,'healthy')},
+                services=[dict(name=r['spec']['container'],image=r['image'],new_id=r['new_id'],
+                    started_at=r['started_at'],files=r['expected'],md5=r['md5'],version=r['version'],image_created=r['image_created']) for r in rows]))
+            register_retirements(rows,state,True)
+        except BaseException as exc:
+            if (state/'verified.json').exists():
+                os.replace(state/'verified.json',state/'pre-rollback-verification.json')
+            failures=rollback_targets(rows,activated,state,source)
+            write_private(state/'rollback.json',dict(error_type=type(exc).__name__,error=str(exc),failures=failures))
+            if not failures:
+                try:register_retirements(rows,state,False)
+                except Exception as registry_error:
+                    write_private(state/'rollback-registry-failure.json',dict(error_type=type(registry_error).__name__,error=str(registry_error)))
             raise
-        # 完整身份匹配后，登记本次退役实例。
-        sys.path.insert(0,'/root/inspection')
-        from inspection_container_inventory import lifecycle_entry,partition
-        registry=ROOT/'.ops/container_retirements.json'
-        with registry.with_suffix('.lock').open('a') as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            original=registry.read_bytes();value=json.loads(original)
-            write_private(state/'retirement-before.json',value)
-            for row in rows:
-                value['entries'].append(lifecycle_entry(row['old_retired'],successor=row['spec']['container'],
-                    lifecycle='retired',reason='风险告警事件修复发布已验证接替',evidence=str(state/'verified.json')))
-            ids=run('docker','ps','-aq').split()
-            active,retired,issues=partition(json.loads(run('docker','inspect',*ids)),value)
-            require(not issues,'退役登记核验失败')
-            fd,tmp=tempfile.mkstemp(prefix='.patrol-release-',dir=registry.parent)
-            with os.fdopen(fd,'w') as out:
-                json.dump(value,out,ensure_ascii=False,indent=2);out.flush();os.fsync(out.fileno())
-            os.replace(tmp,registry)
-        write_private(state/'verified.json',dict(source=source,deploy_id=deploy_id,run_id=run_id,
-            services=[dict(name=r['spec']['container'],image=r['image'],new_id=r['new_id'],
-                started_at=r['started_at'],files=r['expected'],md5=r['md5'],version=r['version'],image_created=r['image_created']) for r in rows]))
         print(json.dumps(dict(source=source,deploy_id=deploy_id,evidence=str(state))))
 
 
