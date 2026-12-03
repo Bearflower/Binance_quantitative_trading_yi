@@ -557,6 +557,15 @@ class DecisionStore:
                                 reason=reason, journal_digest=journal_digest)
                 self.conn.execute("INSERT INTO schema_meta VALUES(?,?)", (
                     "grid_recovery:%s:%s" % (epoch_id, locked_at_ms), json.dumps(recovery)))
+                # A verified settled recovery also retires the scheduling fence.
+                # Otherwise its persisted expired deadline would immediately relock FLAT.
+                quota = self.conn.execute("SELECT value FROM schema_meta WHERE key='grid_quota_wait'").fetchone()
+                if quota:
+                    wait = json.loads(quota[0])
+                    self.conn.execute("INSERT OR REPLACE INTO schema_meta VALUES(?,?)", (
+                        'grid_quota_retired:'+str(wait['started_ms']),
+                        json.dumps(dict(wait, reason='verified_flat_recovery', retired_ms=recovered_at_ms))))
+                    self.conn.execute("DELETE FROM schema_meta WHERE key='grid_quota_wait'")
                 self.conn.execute("UPDATE engine_state SET state='FLAT',lock_reason=NULL,updated_at_ms=? WHERE id=1",
                                   (recovered_at_ms,))
                 self.conn.executemany("INSERT OR REPLACE INTO schema_meta VALUES(?,?)", (

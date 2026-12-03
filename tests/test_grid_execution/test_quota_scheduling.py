@@ -153,3 +153,21 @@ async def test_quota_recovery_checks_hard_grid_boundary_before_reconcile(protect
     s.trailing.guard.assert_awaited_once_with(1)
     engine.reconcile.assert_not_awaited()
     assert engine.quota_wait.active()
+
+
+def test_settled_flat_recovery_retires_expired_quota_fence(protected):
+    from strategies.grid.execution.read_recovery import QuotaDeferred
+    store,engine,r,now,stop=protected
+    assert engine.quota_wait.defer(QuotaDeferred('headroom'),now_ms=now,visible=True)
+    assert engine.quota_wait.expire(now+180000)
+    locked=store.engine_state()
+    store.prepare_order(1,0,'EXIT','SELL',D(1690),D('.064'),'eg-exit-proof')
+    store.record_order('eg-exit-proof','2','FILLED',D('.064'))
+    store.record_fill('eg-exit-proof','2','102',D('.064'),D(1690))
+    store.conn.execute("UPDATE protection SET status='CANCELED'")
+    store.close_epoch(1)
+    assert store.finish_position_recovery(locked['updated_at_ms'],1,2,now+180001,
+        reason='internal quota wait exceeded recovery window',journal_digest=store.recovery_journal_digest())
+    assert store.engine_state()['state']=='FLAT' and not engine.quota_wait.active()
+    assert not engine.quota_wait.expire(now+180002)
+    assert r.get('grid_quota_retired:'+str(now))['reason']=='verified_flat_recovery'
