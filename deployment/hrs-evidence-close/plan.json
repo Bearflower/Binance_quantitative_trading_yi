@@ -1,18 +1,18 @@
 {
-  "permission_manifest_sha256": "377f59cd8e0fc52facedc68f275ca191eaf703bc42594dda70ca4f21ad7e2373",
+  "permission_manifest_sha256": "0b4c666937ff4080e4c16dfd0274e4d1f7418bf6b749c33b725193cfab245ecb",
   "services": [
     {
       "name": "hrs",
       "container": "trading_system-hrs",
-      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:8aba4e6b1ba84432e3c3ce316bcae8005ff8b5f86da9f1937c9a6a2acd81588c",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:41babf36847b41db962cecdf682400afd9721486263fee5155899c6304e77b37",
       "files": {
         "strategies/hrs/protection_observer.py": "0b5dea3e8af3ce5b78bc3d232117e036eebe61464cf9377130986228ae31305d",
-        "strategies/hrs/acceptance_report.py": "326528b071e7f9d30e48930c4008297e1f088912b28f0f368865d44c94651328"
+        "strategies/hrs/acceptance_report.py": "54399cf4f7292b0b0244586b4b8c581766be481db4cf9439ee30a50ae906c945"
       },
       "runtime_env": {
         "HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES": "8388608"
       },
-      "runtime_fingerprint": "2c2b179eab46825cf7595e0f4e5a2b4577e7b71ee8f90a1a15f4e88f08309dda",
+      "runtime_fingerprint": "3df4b37f947b3d090473a24d7aeb75933deefb57ef791b97579fb4aed88af74c",
       "readonly_config_sha256": {
         "/root/trading_system/.releases/ai-tuner-full-review/c0ad0c99-retry3/configs/hrs/config.yaml": "da733c6201aa35baa67519386416af406b656ed9a04101b7a1429010e09a6533",
         "/root/trading_system/.releases/ai-tuner-full-review/c0ad0c99-retry3/configs/hrs/tuning_overrides": "b6e52ea79da66cc1203282f47d504a08053498369c7c48efa21e6c087ddd2050",
@@ -29,15 +29,15 @@
     {
       "name": "hrs-acceptance",
       "container": "trading_system-hrs-acceptance",
-      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:a6060296042002c54af42184d291b3de39366c58ca2b99069d8a53a45a9c04a9",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:27c4ef158803efaf468578d19845df5dc61e747d66e1adb552fff9ba1020e731",
       "files": {
         "strategies/hrs/protection_observer.py": "0b5dea3e8af3ce5b78bc3d232117e036eebe61464cf9377130986228ae31305d",
-        "strategies/hrs/acceptance_report.py": "796168d2abf73257bd10fba92f6f16cee01edceb4eea89d892d2aa877699e7f5"
+        "strategies/hrs/acceptance_report.py": "54399cf4f7292b0b0244586b4b8c581766be481db4cf9439ee30a50ae906c945"
       },
       "runtime_env": {
         "HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES": "8388608"
       },
-      "runtime_fingerprint": "8b364125b08e419dbd8db79f7600ff78b3fca08b3645c9d54f1ab4893198e933",
+      "runtime_fingerprint": "ecd63faa04e94a2d75b67128c417a316ee4f9e187ff9ff0dbd91513cb9cae923",
       "readonly_config_sha256": {},
       "memory": 268435456,
       "command": [
