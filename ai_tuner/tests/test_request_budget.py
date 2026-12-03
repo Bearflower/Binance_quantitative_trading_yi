@@ -148,7 +148,7 @@ async def test_queue_timeout_cannot_dispatch_or_hold_lock(monkeypatch):
     monkeypatch.setattr(m, 'MAX_WAIT_SECONDS', .01)
     await b.lock.acquire()
     try:
-        with pytest.raises(TimeoutError):
+        with pytest.raises((asyncio.TimeoutError, TimeoutError)):
             await client._request_once('GET', '/probe')
         assert client.session is None
     finally:
