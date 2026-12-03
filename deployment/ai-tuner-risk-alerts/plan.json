@@ -14,7 +14,7 @@
     {
       "name": "hrs",
       "container": "trading_system-hrs",
-      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:41babf36847b41db962cecdf682400afd9721486263fee5155899c6304e77b37",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:c5fc9b2b2b0e941e7ce3f6ed8256bad6baeea2888b31e5fb2b64cb55ebe75dc8",
       "files": {
         "ai_tuner/monitor/evidence_jobs.py": "8986a62a58df114da14fbdd5ff299e8bde42d9487b69a626d119a65a22cacad8",
         "scripts/reconcile_income_attribution.py": "3042f3734e1872f4d45f74c677caed25747f3f15427cac3007ecfff1682d5a3d",
