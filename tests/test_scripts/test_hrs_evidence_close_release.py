@@ -19,16 +19,21 @@ def module(name):
     spec.loader.exec_module(result)
     return result
 
+def candidate_spec(m):
+    return next(s for s in reviewed_plan()['services'] if s['container']=='trading_system-hrs-acceptance')
+
 def old():
     return {'Name':'/trading_system-hrs-acceptance','Config':{'Image':'old','Env':['TOKEN=secret','HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES=8388608'],'Cmd':['python','-m','strategies.hrs.acceptance_report','--interval','900'],'Labels':{'codex.runtime.source':'old','codex.xau.source':'old'},'Hostname':'old'}, 'HostConfig':{'Memory':268435456,'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0},'Binds':['/data:/app/data:rw']},'NetworkSettings':{'Networks':{'default':{'Aliases':['hrs-acceptance']}}}}
 
 def test_clone_only_adds_whitelisted_env_and_preserves_runtime():
     m=module('activate'); before=old(); original=copy.deepcopy(before)
-    body=m.candidate_body(before,'sha256:'+'b'*64,'a'*40,{'runtime_env':{m.SOURCE_KEY:'8388608'},'files':{p:'c'*64 for p in m.FILES}})
+    body=m.candidate_body(before,'sha256:'+'b'*64,'a'*40,candidate_spec(m))
     assert before==original
     assert body['Env']==before['Config']['Env']+[m.SOURCE_KEY+'=8388608','HRS_IMAGE_REVISION='+'a'*40]
     assert body['Labels']['org.opencontainers.image.revision']=='a'*40
     assert body['Labels']['codex.hrs_evidence_close.source']=='a'*40
+    assert body['Labels']['codex.hrs_evidence_close.service']=='hrs-acceptance'
+    assert body['Labels']['codex.hrs_evidence_close.base_image']==candidate_spec(m)['base_image']
     assert not any(k in body['Labels'] for k in ('codex.runtime.source','codex.xau.source'))
     assert body['Cmd']==before['Config']['Cmd']
     assert body['HostConfig']['Memory']==268435456
@@ -38,7 +43,7 @@ def test_clone_only_adds_whitelisted_env_and_preserves_runtime():
 @pytest.mark.parametrize('env',[{'OTHER':'1'},{'HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES':'4194303'},{'HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES':'8388609'},{'HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES':'oops'}])
 def test_rejects_unreviewed_environment(env):
     m=module('activate')
-    with pytest.raises(RuntimeError): m.candidate_body(old(),'sha256:'+'b'*64,'a'*40,{'runtime_env':env,'files':{p:'c'*64 for p in m.FILES}})
+    with pytest.raises(RuntimeError): m.candidate_body(old(),'sha256:'+'b'*64,'a'*40,dict(candidate_spec(m),runtime_env=env))
 
 def test_plan_is_closed_and_rejects_unpinned_or_extra_files():
     m=module('prepare'); plan=reviewed_plan(); m.validate_plan(plan)
@@ -74,7 +79,7 @@ def test_predecessor_recheck_detects_live_memory_and_environment_drift():
 def test_mounts_cannot_hide_overlay_and_env_bounds_are_inclusive():
     m=module('activate')
     for value in ('4194304','8388608'):
-        spec={'runtime_env':{m.SOURCE_KEY:value},'files':{p:'c'*64 for p in m.FILES}}
+        spec=dict(candidate_spec(m),runtime_env={m.SOURCE_KEY:value})
         m.candidate_body(old(),'sha256:'+'b'*64,'a'*40,spec)
     predecessor=old(); predecessor['HostConfig']['Binds'].append('/src:/app/strategies:ro')
     with pytest.raises(RuntimeError):m.candidate_body(predecessor,'sha256:'+'b'*64,'a'*40,spec)
@@ -143,6 +148,11 @@ class FakeDocker:
         if self.failure=='create2' and self.created==2:raise RuntimeError('injected create')
         ident='new-'+str(self.created)
         row={'Id':ident,'Name':'/'+name,'Image':body['Image'],'Config':{k:copy.deepcopy(v) for k,v in body.items() if k not in ('HostConfig','NetworkingConfig')},'HostConfig':copy.deepcopy(body['HostConfig']),'NetworkSettings':{'Networks':copy.deepcopy(body['NetworkingConfig']['EndpointsConfig'])},'State':{'Running':False,'OOMKilled':False,'StartedAt':'','Health':{'Status':'healthy'}},'RestartCount':0}
+        # Docker merges image LABEL defaults into explicitly supplied container labels.
+        spec=self.plan['services'][self.created-1]
+        image_labels={'codex.hrs_evidence_close.service':spec['name'],
+                      'codex.hrs_evidence_close.base_image':spec['base_image']}
+        row['Config']['Labels']={**image_labels,**row['Config']['Labels']}
         self.containers[ident]=row;return ident
     def hashes(self,name,algorithm='sha256sum'):
         row=self.inspect(name)
@@ -340,3 +350,82 @@ def test_readonly_hash_capture_failure_keeps_cleanup_independent_and_old_stopped
     assert fake.inspect('old-hrs')['HostConfig']['RestartPolicy']['Name']=='no'
     assert fake.inspect('old-hrs')['Name']=='/trading_system-hrs'
     assert not any(r['State']['Running'] for r in fake.containers.values() if r['Id'].startswith('new-'))
+
+
+def inventory_item(status='created'):
+    return {'Id':'candidate','Name':'/candidate','HostConfig':{'RestartPolicy':{'Name':'no','MaximumRetryCount':0}},
+            'State':{'Status':status,'Running':False,'Restarting':False,'Paused':False,'Dead':False,
+                     'OOMKilled':False,'ExitCode':0,'Error':'','Pid':0,
+                     'StartedAt':'0001-01-01T00:00:00Z' if status=='created' else '2026-12-03T01:00:00Z'}}
+
+@pytest.mark.parametrize('status,lifecycle',[('created','standby'),('exited','retired')])
+def test_register_classifies_created_and_exited_without_deleting_history(tmp_path,monkeypatch,status,lifecycle):
+    m=module('activate');monkeypatch.setattr(m,'ROOT',tmp_path)
+    registry=tmp_path/'.ops/container_retirements.json';registry.parent.mkdir();registry.write_text(json.dumps({'entries':[{'historical':'kept'}]}))
+    state=tmp_path/'evidence';state.mkdir();item=inventory_item(status)
+    import sys,types
+    def lifecycle_entry(container,**kwargs):
+        assert kwargs['lifecycle']==lifecycle
+        return {'id':container['Id'],**kwargs}
+    monkeypatch.setitem(sys.modules,'inspection_container_inventory',types.SimpleNamespace(lifecycle_entry=lifecycle_entry,partition=lambda containers,value:([],[],[])))
+    monkeypatch.setattr(m,'inspect',lambda name:copy.deepcopy(item))
+    monkeypatch.setattr(m,'run',lambda *a,**k:'candidate' if a[1]=='ps' else json.dumps([item]))
+    m.register([{'new_id':'candidate','spec':{'container':'trading_system-hrs'}}],state,False)
+    entries=json.loads(registry.read_text())['entries']
+    assert entries[0]=={'historical':'kept'} and entries[1]['lifecycle']==lifecycle
+
+@pytest.mark.parametrize('changes',[
+    {'Status':'running','Running':True}, {'Status':'exited','ExitCode':1},
+    {'Status':'created','StartedAt':'2026-12-03T01:00:00Z'}, {'Status':'created','ExitCode':137},
+    {'Status':'exited','OOMKilled':True}, {'Status':'restarting','Restarting':True},
+])
+def test_register_rejects_unsafe_candidate_state_without_registry_write(tmp_path,monkeypatch,changes):
+    m=module('activate');monkeypatch.setattr(m,'ROOT',tmp_path)
+    registry=tmp_path/'.ops/container_retirements.json';registry.parent.mkdir();original=json.dumps({'entries':[]});registry.write_text(original)
+    state=tmp_path/'evidence';state.mkdir();item=inventory_item();item['State'].update(changes)
+    import sys,types
+    monkeypatch.setitem(sys.modules,'inspection_container_inventory',types.SimpleNamespace(lifecycle_entry=lambda *a,**k:{},partition=lambda *a:([],[],[])))
+    monkeypatch.setattr(m,'inspect',lambda name:copy.deepcopy(item))
+    monkeypatch.setattr(m,'run',lambda *a,**k:'candidate' if a[1]=='ps' else json.dumps([item]))
+    with pytest.raises(RuntimeError):m.register([{'new_id':'candidate','spec':{'container':'trading_system-hrs'}}],state,False)
+    assert registry.read_text()==original
+
+def test_image_label_merge_still_rejects_unreviewed_label_and_config_drift():
+    m=module('activate');spec=candidate_spec(m);body=m.candidate_body(old(),'sha256:'+'b'*64,'a'*40,spec)
+    actual={'Config':{k:copy.deepcopy(v) for k,v in body.items() if k not in ('HostConfig','NetworkingConfig')},
+            'HostConfig':copy.deepcopy(body['HostConfig']),
+            'NetworkSettings':{'Networks':copy.deepcopy(body['NetworkingConfig']['EndpointsConfig'])}}
+    actual['Config']['Labels']={'codex.hrs_evidence_close.service':spec['name'],'codex.hrs_evidence_close.base_image':spec['base_image'],**actual['Config']['Labels']}
+    m.runtime(actual,body)
+    for mutate in (lambda row:row['Config']['Labels'].update({'unexpected':'label'}),lambda row:row['HostConfig'].update(Memory=1)):
+        changed=copy.deepcopy(actual);mutate(changed)
+        with pytest.raises(RuntimeError):m.runtime(changed,body)
+
+def test_register_preserves_real_nonzero_exit_for_retired_long_running_predecessor(tmp_path,monkeypatch):
+    m=module('activate');monkeypatch.setattr(m,'ROOT',tmp_path)
+    registry=tmp_path/'.ops/container_retirements.json';registry.parent.mkdir();registry.write_text(json.dumps({'entries':[]}))
+    state=tmp_path/'evidence';state.mkdir();item=inventory_item('exited');item['State']['ExitCode']=137
+    import sys,types
+    def lifecycle_entry(container,**kwargs):
+        assert kwargs['lifecycle']=='retired'
+        return {'exit_code':container['State']['ExitCode'],**kwargs}
+    monkeypatch.setitem(sys.modules,'inspection_container_inventory',types.SimpleNamespace(lifecycle_entry=lifecycle_entry,partition=lambda *a:([],[],[])))
+    monkeypatch.setattr(m,'inspect',lambda name:copy.deepcopy(item))
+    monkeypatch.setattr(m,'run',lambda *a,**k:'candidate' if a[1]=='ps' else json.dumps([item]))
+    m.register([{'old':{'Id':'old'},'spec':{'container':'trading_system-hrs'}}],state,True)
+    entry=json.loads(registry.read_text())['entries'][0]
+    assert entry['lifecycle']=='retired' and entry['exit_code']==137
+
+def test_register_preserves_global_partition_blocker(tmp_path,monkeypatch):
+    m=module('activate');monkeypatch.setattr(m,'ROOT',tmp_path)
+    registry=tmp_path/'.ops/container_retirements.json';registry.parent.mkdir();original=json.dumps({'entries':[]});registry.write_text(original)
+    state=tmp_path/'evidence';state.mkdir();item=inventory_item()
+    import sys,types
+    monkeypatch.setitem(sys.modules,'inspection_container_inventory',types.SimpleNamespace(
+        lifecycle_entry=lambda *a,**k:{'lifecycle':k['lifecycle']},
+        partition=lambda *a:([],[],['existing successor unhealthy'])))
+    monkeypatch.setattr(m,'inspect',lambda name:copy.deepcopy(item))
+    monkeypatch.setattr(m,'run',lambda *a,**k:'candidate' if a[1]=='ps' else json.dumps([item]))
+    with pytest.raises(RuntimeError,match='registry validation failed'):
+        m.register([{'new_id':'candidate','spec':{'container':'trading_system-hrs'}}],state,False)
+    assert registry.read_text()==original
