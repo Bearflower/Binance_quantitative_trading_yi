@@ -293,6 +293,24 @@ class OrphanCleanupJob:
                 """, self.account_id, symbol, str(order_id), cutoff, pm)
                 if len(receipts) != 1 or (receipts[0]["strategy"], receipts[0]["side"]) != (strategy_name, current.get("side")):
                     return False, "普通委托缺少唯一策略回执"
+            # A completed conditional order cannot be canceled. Reconcile its
+            # actual child and complete fills before retiring the local tracker.
+            if algo_id is not None and current.get("algoStatus") in {"TRIGGERED", "FINISHED"}:
+                from shared.entry_fill_evidence import verified_fill
+                child_id = int(current.get("actualOrderId") or 0)
+                if child_id <= 0:
+                    return False, "已触发条件单缺少实际子单"
+                child = await self.binance.get_order(symbol, child_id)
+                if child.get("status") != "FILLED":
+                    return False, "实际子单尚未完全成交"
+                fills = await self.binance.get_user_trades(symbol, order_id=str(child_id), limit=1000)
+                verified_fill({"symbol": symbol, "side": current["side"], "order_id": child_id}, child, fills)
+                affected = await self.db.execute(
+                    "UPDATE btc_eth.condition_orders SET status=$1, updated_at=NOW() "
+                    "WHERE id=$2 AND account_id=$3 AND symbol=$4 AND strategy_name=$5 AND status='OPEN'",
+                    "EXECUTED", order["id"], self.account_id, symbol, strategy_name,
+                )
+                return (True, None) if affected == "UPDATE 1" else (False, "订单状态已变化")
             try:
                 if algo_id is not None:
                     await self.binance.cancel_algo_order(symbol, int(algo_id))
