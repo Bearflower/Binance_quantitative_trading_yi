@@ -236,6 +236,12 @@ class ProtectionCoordinator:
 
     async def ensure(self, epoch_id: int, position: Decimal,
                      stop_loss_low: Decimal, stop_loss_high: Decimal) -> bool:
+        from .request_budget import request_priority
+        with request_priority('protection'):
+            return await self._ensure(epoch_id,position,stop_loss_low,stop_loss_high)
+
+    async def _ensure(self, epoch_id: int, position: Decimal,
+                      stop_loss_low: Decimal, stop_loss_high: Decimal) -> bool:
         """Confirm a close-all stop for the current exchange net position."""
         if position == 0:
             known = {row["client_algo_id"]: row for row in self.store.active_protections()}
@@ -301,8 +307,11 @@ class ProtectionCoordinator:
             self.store.conn.execute("""UPDATE protection SET status='NEW',
                 exchange_algo_id=? WHERE client_algo_id=?""",
                 (str(matching[0].get("algoId", "")), client_id))
+            from .quota_wait import record_native_confirmation
+            record_native_confirmation(self.store,epoch_id,position,matching[0])
             return True
 
+        confirmation=None
         existing = self.store.conn.execute("SELECT * FROM protection WHERE client_algo_id=?",
                                            (client_id,)).fetchone()
         if existing:
@@ -343,6 +352,7 @@ class ProtectionCoordinator:
                 exchange_algo_id=? WHERE client_algo_id=?""",
                 (str(confirmed.get("algoId", result.get("algoId", ""))), client_id))
 
+        confirmation=found if existing else confirmed
         # The replacement is confirmed before retiring stale/old-side stops.
         for old in open_rows:
             old_id = old["clientAlgoId"]
@@ -356,4 +366,6 @@ class ProtectionCoordinator:
                 raise  # cancel_stop tags unavailable post-DELETE confirmation as uncertain.
             except Exception:
                 return self._exit("old stop cancellation uncertain")
+        from .quota_wait import record_native_confirmation
+        record_native_confirmation(self.store,epoch_id,position,confirmation)
         return True

@@ -1,7 +1,7 @@
 """Serialize bounded edge moves without flattening or discarding old pairs."""
 import json
 import logging
-from .read_recovery import ExchangeReadUnavailable
+from .read_recovery import ExchangeReadUnavailable, QuotaDeferred
 import time
 from decimal import Decimal
 
@@ -443,6 +443,20 @@ class TrailingController:
                 self._record_order(client_id, row)
                 if row['status'] not in ('NEW', 'PARTIALLY_FILLED', 'FILLED'):
                     return self._waiting(move, RuntimeError('new edge order not accepted'))
+            except QuotaDeferred as exc:
+                if exc.method=='POST' and exc.before_transport and move['stage'] in ('SENDING','RESTORE_SENDING'):
+                    retry_stage='RESTORE_READY' if move['stage']=='RESTORE_SENDING' else 'ADD_READY'
+                    self.store.conn.execute('BEGIN IMMEDIATE')
+                    try:
+                        self.store.conn.execute("UPDATE order_intent SET status='PREPARED' WHERE client_order_id=? AND exchange_order_id IS NULL AND executed_qty='0'",(client_id,))
+                        self.state.stage(move['move_id'],retry_stage)
+                        self.store.conn.execute('COMMIT')
+                    except BaseException:self.store.conn.execute('ROLLBACK');raise
+                    move['stage']=retry_stage
+                    raise
+                if move['stage'] in ('SENDING','RESTORE_SENDING'):
+                    return self._waiting(move,exc)
+                raise
             except ExchangeReadUnavailable as exc:
                 if move['stage'] in ('SENDING','RESTORE_SENDING'):
                     return self._waiting(move, exc)

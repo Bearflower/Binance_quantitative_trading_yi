@@ -16,7 +16,10 @@ jobs:
         include:
           - role: executor
             image: trading-grid
-            base: ghcr.io/bearflower/trading-grid@sha256:651d87b10bc56620893f347b817521ae22ebf42724540bafc1f9d849a46aefed
+            base: ghcr.io/bearflower/trading-grid@sha256:3127fc0779f40565466012f39869eeb0e2842396a1c3470a68f52a7f263fe1b8
+          - role: realtime
+            image: trading-grid
+            base: ghcr.io/bearflower/trading-grid@sha256:51c4d6691d3433a907c4609f842ed1e51c0681cfc23d957fab5ec9094ef0bb0b
           - role: hrs
             image: trading-hrs
             base: ghcr.io/bearflower/trading-hrs@sha256:344152959fd2de776bab4f6742c845319c1bb838fc9bccaddc1e25331357dd85
@@ -26,6 +29,8 @@ jobs:
         run: |
           mkdir -p runtime-layer/overlay/strategies/grid/execution
           cp strategies/grid/execution/*.py runtime-layer/overlay/strategies/grid/execution/
+          mkdir -p runtime-layer/overlay/strategies/grid/realtime
+          cp strategies/grid/realtime/{feed,main}.py runtime-layer/overlay/strategies/grid/realtime/
           printf 'GIT_SHA=%s\nDEPLOY_ID=%08X\nBUILD_RUN_ID=%s\nBUILD_RUN_ATTEMPT=%s\n' \
             "$GITHUB_SHA" "$(( (GITHUB_RUN_NUMBER << 8) | GITHUB_RUN_ATTEMPT ))" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > runtime-layer/overlay/VERSION
           printf '%s\n' 'ARG BASE' 'FROM ${BASE}' 'COPY overlay/ /app/' > runtime-layer/Dockerfile
@@ -52,7 +57,7 @@ jobs:
           IMAGE: ghcr.io/bearflower/${{ matrix.image }}@${{ steps.build.outputs.digest }}
         run: |
           docker pull "$IMAGE"
-          for file in strategies/grid/execution/*.py; do
+          for file in strategies/grid/execution/*.py strategies/grid/realtime/{feed,main}.py; do
             expected=$(sha256sum "$file" | cut -d' ' -f1)
             actual=$(docker run --rm --network none --entrypoint sha256sum "$IMAGE" "/app/$file" | cut -d' ' -f1)
             test "$actual" = "$expected"
@@ -62,7 +67,7 @@ jobs:
               --entrypoint python "$IMAGE" -B -c 'import strategies.hrs.equity_service'
           else
             docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /app/logs:rw,mode=1777 \
-              --entrypoint python "$IMAGE" -B -c 'import strategies.grid.execution.main, strategies.grid.execution.read_recovery, strategies.grid.execution.risk_tracker, strategies.grid.execution.trailing'
+              --entrypoint python "$IMAGE" -B -c 'import strategies.grid.execution.main, strategies.grid.execution.read_recovery, strategies.grid.execution.risk_tracker, strategies.grid.execution.trailing, strategies.grid.realtime.main'
           fi
           printf '%s\n' "$IMAGE" > image-${{ matrix.role }}.txt
       - uses: actions/upload-artifact@v4

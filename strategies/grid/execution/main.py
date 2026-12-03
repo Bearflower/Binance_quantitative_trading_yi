@@ -7,7 +7,7 @@ configured process still requires a migrated journal and complete risk facts.
 import asyncio
 import json
 import logging
-from .read_recovery import ExchangeReadUnavailable, ProtectedReadRecovery, protected_read_boundary, READ_PAUSE
+from .read_recovery import QuotaDeferred, ExchangeReadUnavailable, ProtectedReadRecovery, protected_read_boundary, READ_PAUSE
 import os
 import time
 from decimal import Decimal
@@ -19,7 +19,8 @@ from shared.notification_time import beijing_time
 from .contracts import ExecutionSettings, decode_feasibility, decode_grid_params
 from .engine import GridEngine
 from .exchange import GridExchange
-from .request_budget import GridBinanceClient
+from .request_budget import GridBinanceClient, request_priority
+from .quota_wait import QuotaWait
 from .exposure import projected_exposure, validate_exposure
 from .fills import FillCoordinator, TradeUpdate
 from .planner import HardLimits, PlanLimitExceeded, build_plan
@@ -72,9 +73,9 @@ class ExecutorService:
             on_collect=self.read_recovery.collect_event)
         self.engine.startup_snapshot_allowed = lambda: (
             self.stream.ready and getattr(self.stream,'collecting',False) is True)
-        self.engine.submission_allowed = lambda: self.stream.ready
+        self.engine.submission_allowed = lambda: self._submission_allowed()
         if self.trailing is not None:
-            self.trailing.submission_allowed = lambda: self.stream.ready
+            self.trailing.submission_allowed = lambda: self._submission_allowed()
         self._risk_result = None
         self._last_risk_ms = 0
         self._account_checked_at = None
@@ -86,10 +87,17 @@ class ExecutorService:
         self._next_alert_attempt = 0.0
         self.signal_receipts = SignalReceiptWriter()
 
+    def _submission_allowed(self):
+        if not self.stream.ready or self.engine.quota_wait.active():return False
+        client=getattr(self.exchange,'client',None)
+        return not isinstance(client,GridBinanceClient) or client.request_budget.has_capacity(160,priority='normal')
+
     def _require_read_batch(self, weight):
         client = getattr(getattr(self,'exchange',self.engine.exchange), 'client', None)
-        if isinstance(client, GridBinanceClient) and not client.request_budget.has_capacity(weight):
-            raise ExchangeReadUnavailable('recovery_batch_budget')
+        if isinstance(client, GridBinanceClient) and not client.request_budget.has_capacity(weight,priority='safety'):
+            if client.request_budget.clock() < client.request_budget.hard_cooldown_until:
+                raise ExchangeReadUnavailable('server_backoff', http_status=client.request_budget.last_http_status)
+            raise QuotaDeferred('recovery_batch_budget')
 
     @protected_read_boundary('reconnect')
     async def _on_reconnect(self):
@@ -157,6 +165,9 @@ class ExecutorService:
     async def _on_idle(self):
         async with self.guard:
             if self.read_recovery.active():
+                return
+            epoch=self.store.active_epoch_id()
+            if epoch is not None and self._fresh_account_audit(epoch):
                 return
             self._account_checked_at = None
             if self.store.engine_state()["state"] == "LOCKED" and self.store.active_epoch_id() is None:
@@ -237,7 +248,8 @@ class ExecutorService:
 
     async def _risk(self, now_ms: int):
         if self._risk_result is None or now_ms - self._last_risk_ms >= 30_000:
-            self._risk_result = await self.risk_tracker.assess(now_ms)
+            with request_priority('safety'):
+                self._risk_result = await self.risk_tracker.assess(now_ms)
             self._last_risk_ms = now_ms
         return self._risk_result
 
@@ -296,6 +308,7 @@ class ExecutorService:
         client = getattr(getattr(self,'exchange',None),'client',None)
         if isinstance(client, GridBinanceClient):
             payload['request_budget'] = client.request_metrics()
+        payload['quota_deferred'] = bool(getattr(self.engine,'quota_wait',None) and self.engine.quota_wait.active())
         payload['stream_collecting'] = getattr(self.stream,'collecting',False) is True
         temporary = self.heartbeat.with_suffix(".tmp")
         temporary.write_text(json.dumps(payload), encoding="utf-8")
@@ -397,6 +410,15 @@ class ExecutorService:
         except Exception:
             logger.exception("grid executor alert delivery failed")
 
+    def _fresh_account_audit(self,epoch):
+        checked=getattr(self,'_account_checked_at',None)
+        return (checked is not None and self._quiet_account_window(epoch)
+                and not self.read_recovery.events() and not self.engine.quota_wait.active()
+                and not self.read_recovery.active() and self._account_epoch==epoch
+                and self._account_position is not None
+                and getattr(self,'_account_digest',None)==self.store.recovery_journal_digest()
+                and 0<=time.monotonic()-checked<QUIET_ACCOUNT_CHECK_SECONDS)
+
     def _quiet_account_window(self, epoch):
         if (not self.stream.ready or self.store.engine_state()['state'] != 'ACTIVE'
                 or self.store.active_epoch_id() != epoch or self.filters is None
@@ -413,14 +435,16 @@ class ExecutorService:
                     for fill in self.store.all_fills()), Decimal(0))
 
     async def _enforce_active_limits(self, epoch):
+        with request_priority('safety'):
+            return await self._enforce_active_limits_safety(epoch)
+
+    async def _enforce_active_limits_safety(self, epoch):
         # Only initialized trailing executors use bounded idle polling.
         if not hasattr(self, '_account_checked_at') or getattr(self, 'trailing', None) is None:
             return await self.engine.enforce_limits(epoch)
         quiet = self._quiet_account_window(epoch)
         checked_at = self._account_checked_at
-        fresh = (quiet and checked_at is not None and self._account_epoch == epoch
-                 and self._account_position is not None
-                 and 0 <= time.monotonic() - checked_at < QUIET_ACCOUNT_CHECK_SECONDS)
+        fresh = self._fresh_account_audit(epoch)
         if fresh:
             try:
                 mark = await self.exchange.mark_price()
@@ -455,13 +479,15 @@ class ExecutorService:
             self._account_position = self._journal_position()
             self._account_epoch = epoch
             self._account_checked_at = time.monotonic()
+            self._account_digest = self.store.recovery_journal_digest()
         return True
 
     async def _manage_trailing(self, epoch, *, move):
         try:
             self.trailing.ensure_epoch(epoch, self.filters)
             if not move:
-                return await self.trailing.guard(epoch)
+                with request_priority("safety"):
+                    return await self.trailing.guard(epoch)
             if hasattr(self, '_account_checked_at'):
                 moved = await self.trailing.tick(epoch, self.filters, reconcile_idle=False)
             else:
@@ -555,6 +581,10 @@ class ExecutorService:
                     logger.warning('grid signal receipt unavailable: %s', type(exc).__name__)
 
     async def _replay_read_events(self, epoch):
+        with request_priority("protection"):
+            return await self._replay_read_events_protected(epoch)
+
+    async def _replay_read_events_protected(self, epoch):
         for event in self.read_recovery.events():
             if epoch is None:
                 normalized = await self.engine.normalize_order_event(event)
@@ -580,6 +610,10 @@ class ExecutorService:
             epoch = self.store.active_epoch_id()
             state = self.store.engine_state()
             recovery = getattr(self, 'read_recovery', None)
+            quota=getattr(self.engine,'quota_wait',None)
+            if isinstance(quota,QuotaWait) and quota.active() and quota.expire(now_ms):
+                if epoch is not None:await self.engine.exit_all(epoch,trigger='quota_wait_deadline')
+                self._write_heartbeat(now_ms);return
             if recovery and recovery.active():
                 if not (self.stream.ready or getattr(self.stream, "collecting", False) is True) and recovery.visibility_lost():
                     await self.engine.exit_all(epoch, trigger='read_pause_visibility_lost')
@@ -598,18 +632,19 @@ class ExecutorService:
                     if not self.stream.ready:
                         self._write_heartbeat(now_ms)
                         return  # Bootstrap owns REST retries while collection continues.
-                    self._require_read_batch(200)
-                    self._risk_result = None
-                    risk = await self._risk(now_ms)
-                    if risk.status != RiskStatus.ALLOW:
-                        self.engine._lock('risk: '+','.join(risk.reasons))
-                        await self.engine.exit_all(epoch)
-                    elif self.stream.ready:
-                        if trailing and not await trailing.guard(epoch):
-                            self._write_heartbeat(int(time.time()*1000))
-                            return
-                        if await self._replay_read_events(epoch) and await self.engine.reconcile():
-                            recovery.confirm_recovery(now_ms=int(time.time()*1000))
+                    with request_priority('safety'):
+                        self._require_read_batch(200)
+                        self._risk_result = None
+                        risk = await self._risk(now_ms)
+                        if risk.status != RiskStatus.ALLOW:
+                            self.engine._lock('risk: '+','.join(risk.reasons))
+                            await self.engine.exit_all(epoch)
+                        elif self.stream.ready:
+                            if trailing and not await trailing.guard(epoch):
+                                self._write_heartbeat(int(time.time()*1000))
+                                return
+                            if await self._replay_read_events(epoch) and await self.engine.reconcile():
+                                recovery.confirm_recovery(now_ms=int(time.time()*1000))
                     self._write_heartbeat(int(time.time()*1000))
                     return
                 state = self.store.engine_state()
@@ -644,6 +679,31 @@ class ExecutorService:
                 await self.engine.exit_all(epoch)
                 self._write_heartbeat(int(time.time()*1000))
                 return
+            quota=getattr(self.engine,'quota_wait',None)
+            if isinstance(quota,QuotaWait) and quota.active():
+                if quota.expire(now_ms):
+                    if epoch is not None:await self.engine.exit_all(epoch,trigger='quota_wait_deadline')
+                    self._write_heartbeat(now_ms);return
+                pending=self.store.pending_decisions()
+                exit_signal=next((d for d in reversed(pending) if d['state'] in EXIT_STATES and d.get('executable')
+                    and 0<=now_ms-d['calculated_at_ms']<=90*60_000),None)
+                if exit_signal:
+                    await self.engine.exit_all(epoch,trigger='signal_exit:'+exit_signal['state'])
+                    self._write_heartbeat(now_ms);return
+                if not self.stream.ready:
+                    self._write_heartbeat(now_ms);return
+                with request_priority('safety'):
+                    self._require_read_batch(200)
+                    self._risk_result=None
+                    risk=await self._risk(now_ms)
+                    if risk.status!=RiskStatus.ALLOW:
+                        self.engine._lock('risk: '+','.join(risk.reasons))
+                        if epoch is not None:await self.engine.exit_all(epoch)
+                    elif epoch is not None and trailing and not await trailing.guard(epoch):
+                        self._write_heartbeat(int(time.time()*1000));return
+                    elif await self._replay_read_events(epoch) and await self.engine.reconcile():
+                        quota.confirm(now_ms=int(time.time()*1000))
+                self._write_heartbeat(int(time.time()*1000));return
             if (getattr(getattr(self,'stream',None),'collecting',False) is True
                     and not self.stream.ready):
                 self._write_heartbeat(now_ms)

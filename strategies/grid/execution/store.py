@@ -27,6 +27,8 @@ SETTLED_TECHNICAL_LOCKS = frozenset((
     "position changed during grid start",
     "exchange reads unavailable beyond protected window",
     "exchange reads unavailable without verified protection",
+    "internal quota wait exceeded recovery window",
+    "quota wait cannot confirm position protection",
 ))
 CLEANUP_LOCKS = frozenset((
     "locked epoch requires reconciliation", "locked epoch cleanup uncertain",

@@ -123,6 +123,7 @@ class RealtimeService:
                  sleep=asyncio.sleep, now_ms=feed_mod.now_ms):
         self._cfg = cfg
         self._conn = conn
+        self._quote_publisher = None
         self._feed = trade_feed
         self._reader = ReferenceReader(conn, cfg)
         self._delivery = Delivery(conn, cfg)
@@ -170,6 +171,8 @@ class RealtimeService:
             if feed_task is not None:
                 feed_task.cancel()
                 await asyncio.gather(feed_task, return_exceptions=True)
+            if self._quote_publisher is not None:
+                self._quote_publisher.close()
             if self._queue_audit is not None:
                 self._queue_audit.close(self._now())
 
@@ -419,8 +422,14 @@ class RealtimeService:
 
     async def _start_feed(self):
         if self._feed is None:
-            self._feed = feed_mod.TradeFeed(
-                self._cfg, on_health=self._on_feed_health)
+            quote_path = os.getenv("GRID_PUBLIC_QUOTE_PATH")
+            if quote_path and self._quote_publisher is None:
+                from strategies.grid.execution.market_quotes import QuotePublisher
+                self._quote_publisher = QuotePublisher(quote_path)
+            kwargs = dict(on_health=self._on_feed_health)
+            if self._quote_publisher is not None:
+                kwargs["quote_publisher"] = self._quote_publisher
+            self._feed = feed_mod.TradeFeed(self._cfg, **kwargs)
         self._trade_queue = asyncio.Queue(
             maxsize=self._cfg["delivery"]["queue_capacity"])
         return asyncio.create_task(self._pump_feed())

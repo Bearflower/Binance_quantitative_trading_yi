@@ -535,7 +535,8 @@ async def test_default_rest_fetch_200(cfg, monkeypatch):
     assert len(rows) == 1 and rows[0].agg_trade_id == 1
 
 
-def test_ws_connection_close_error_still_closes_session():
+@pytest.mark.asyncio
+async def test_ws_connection_close_error_still_closes_session():
     class BrokenWs:
         async def close(self):
             raise RuntimeError("ws close 失败")
@@ -550,6 +551,21 @@ def test_ws_connection_close_error_still_closes_session():
     session = Session()
     conn = feed_mod._WsConnection(BrokenWs(), session)
     with pytest.raises(RuntimeError):
-        import asyncio
-        asyncio.get_event_loop().run_until_complete(conn.close())
+        await conn.close()
     assert session.closed
+
+@pytest.mark.asyncio
+async def test_live_quote_publication_invalidates_on_disconnect_and_never_rest(cfg,tmp_path):
+    from strategies.grid.execution.market_quotes import QuotePublisher,QuoteReader
+    path=tmp_path/'quote.json';p=QuotePublisher(path,clock=lambda:1_000_000)
+    reader=QuoteReader(path,clock=lambda:1_000_000)
+    ws=FakeWs([_msg_text(_ws_payload(10)),_msg(aiohttp.WSMsgType.CLOSED)])
+    async def factory(url):return ws
+    feed=TradeFeed(cfg,ws_factory=factory,quote_publisher=p)
+    it=feed._consume_ws();assert (await it.__anext__()).agg_trade_id==10
+    # Force publication of the accepted live quote; REST refill never calls update.
+    p._write();assert reader.get('last') is not None
+    with pytest.raises(FeedInterrupted):await it.__anext__()
+    assert reader.get('last') is None and ws.closed
+    feed._rest_fetcher=lambda:None
+    p.close()

@@ -13,7 +13,7 @@ from tests.test_grid_execution.test_signal_execution_receipt import decision
 @pytest.mark.asyncio
 @pytest.mark.parametrize('initial_used',[0,195,240,380])
 @pytest.mark.parametrize('grid_count',[4,10,12])
-async def test_real_client_budget_survives_start_and_first_maintenance(tmp_path,monkeypatch,initial_used,grid_count,preflight_drop=False):
+async def test_real_client_budget_survives_start_and_first_maintenance(tmp_path,monkeypatch,initial_used,grid_count,preflight_drop=False,soft_window=False):
     orders={}
     async def transport(self,method,path,params=None,signed=True):
         if path.endswith('/dual'):return {'dualSidePosition':False}
@@ -46,7 +46,7 @@ async def test_real_client_budget_survives_start_and_first_maintenance(tmp_path,
     client=GridBinanceClient('test','test',use_unified_account=False)
     client.request_budget.used.append((client.request_budget.clock(),initial_used))
     ex=ClassicGridExchange(client)
-    path=tmp_path/'livebatch';migrate(path);store=DecisionStore(path)
+    path=tmp_path/'livebatch';migrate(path);store=DecisionStore(path);store.bind_account('classic:test')
     settings=ExecutionSettings(mode='live',max_margin_usdt=D(240),max_notional_usdt=D(2400),max_open_orders=13,expected_leverage=5,max_daily_loss_usdt=D(15),max_drawdown_usdt=D(30))
     service=ExecutorService(settings,store,ex,{'GRID_TRAILING_ENABLED':'true','GRID_EXECUTION_HEARTBEAT':str(tmp_path/'heart')})
     service.stream.ready=True;service.stream.collecting=True
@@ -64,6 +64,18 @@ async def test_real_client_budget_survives_start_and_first_maintenance(tmp_path,
             # Expiry of the old window permits a deferred plan, not a new signal.
             client.request_budget.used.clear()
             await service.tick()
+        if soft_window:
+            budget=client.request_budget
+            budget.used.clear();budget.used.append((budget.clock(),928))
+            budget.observe(200,{'X-MBX-USED-WEIGHT-1M':'2144'})
+            # This is the exact successful-response soft threshold, not HTTP429.
+            await service.tick()
+            assert store.engine_state()['state']=='ACTIVE',dict(store.engine_state())
+            assert len(store.active_orders())==11
+            assert not service.read_recovery.active()
+            assert not store.conn.execute("SELECT 1 FROM order_intent WHERE role='EXIT'").fetchone()
+            assert all(row['status']=='NEW' for row in orders.values())
+            return
         assert client.request_budget.has_capacity(160), 'start consumed first-maintenance headroom'
         await service.tick()
         await service.tick()
@@ -81,3 +93,8 @@ async def test_real_client_budget_survives_start_and_first_maintenance(tmp_path,
 @pytest.mark.asyncio
 async def test_connection_loss_during_initial_audit_cannot_choose_legacy_path(tmp_path,monkeypatch):
     await test_real_client_budget_survives_start_and_first_maintenance(tmp_path,monkeypatch,195,10,preflight_drop=True)
+
+
+@pytest.mark.asyncio
+async def test_1305_soft_ip_observation_cannot_liquidate_owned_flat_grid(tmp_path,monkeypatch):
+    await test_real_client_budget_survives_start_and_first_maintenance(tmp_path,monkeypatch,195,10,soft_window=True)

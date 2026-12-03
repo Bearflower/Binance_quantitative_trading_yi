@@ -107,7 +107,9 @@ class TradeFeed:
     def __init__(self, cfg: Dict, *, on_health: Optional[HealthCallback] = None,
                  ws_factory: Optional[WsFactory] = None,
                  rest_fetcher: Optional[RestFetcher] = None,
-                 sleep: SleepFunc = asyncio.sleep):
+                 sleep: SleepFunc = asyncio.sleep, quote_publisher=None):
+        self._publisher = quote_publisher
+        self._generation = None
         self._cfg = cfg
         self._symbol = cfg["symbol"]
         self._on_health = on_health
@@ -144,9 +146,11 @@ class TradeFeed:
 
     async def _consume_ws(self) -> AsyncIterator[AggTrade]:
         """单次 WS 连接消费；停顿超时/连接关闭抛 FeedInterrupted。"""
-        ws = await self._ws_factory(ws_url(self._symbol))
+        self._generation = self._publisher.begin() if self._publisher else None
+        ws = None
         timeout = self._cfg["transport"]["heartbeat_seconds"]
         try:
+            ws = await self._ws_factory(ws_url(self._symbol))
             while True:
                 trade = await self._read_one(ws, timeout)
                 if trade is None:
@@ -154,11 +158,16 @@ class TradeFeed:
                 if self._last_id is not None and trade.agg_trade_id <= self._last_id:
                     continue
                 self._last_id = trade.agg_trade_id
+                if self._publisher:
+                    self._publisher.update(self._generation,self._symbol,"last",trade.price,trade.trade_time_ms)
                 self._backoff = self._cfg["transport"]["reconnect_initial_seconds"]
                 await self._set_health(True, "")
                 yield trade
         finally:
-            await self._close_ws(ws)
+            if self._publisher:
+                self._publisher.invalidate(self._generation)
+            if ws is not None:
+                await self._close_ws(ws)
 
     async def _read_one(self, ws, timeout: float) -> Optional[AggTrade]:
         """读一条消息并解析；非文本跳过，关闭/超时/静默抛 FeedInterrupted。"""
@@ -205,6 +214,8 @@ class TradeFeed:
         self._backoff = min(self._backoff * 2, cap)
 
     async def _set_health(self, healthy: bool, reason: str) -> None:
+        if not healthy and self._publisher:
+            self._publisher.invalidate(self._generation)
         if self._on_health is not None:
             await self._on_health(healthy, reason)
 

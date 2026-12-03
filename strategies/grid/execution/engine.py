@@ -10,7 +10,9 @@ import hashlib
 import json
 import time
 import logging
-from .read_recovery import ExchangeReadUnavailable, ProtectedReadRecovery
+from .read_recovery import ExchangeReadUnavailable, ProtectedReadRecovery, QuotaDeferred
+from .quota_wait import QuotaWait
+from .request_budget import request_priority
 
 from shared.binance_api import BinanceAPIError
 
@@ -54,6 +56,7 @@ class GridEngine:
         self.limits = limits
         self.trailing = None
         self.read_recovery = ProtectedReadRecovery(self)
+        self.quota_wait = QuotaWait(self)
 
     def _lock(self, reason: str) -> bool:
         # The store persists each distinct cause and prevents cleanup from
@@ -209,6 +212,8 @@ class GridEngine:
                     return False
                 if self.trailing.pending(epoch_id):
                     return True
+            if filters is None or (getattr(self,'submission_allowed',None) and not self.submission_allowed()):
+                return True
             for client_id in self.pending_obligations(epoch_id, levels, filters):
                 if not await self._replenish(client_id, levels, filters):
                     return False
@@ -242,6 +247,8 @@ class GridEngine:
         return pending
 
     async def recover_obligations(self, epoch_id, filters, *, allow_moving=False):
+        allowed=getattr(self,'submission_allowed',None)
+        if allowed is not None and not allowed():return
         if self.trailing is not None and not allow_moving and self.trailing.pending(epoch_id):
             return
         context = self.store.epoch(epoch_id)
@@ -266,10 +273,14 @@ class GridEngine:
             await self.exit_all(epoch_id)
 
     async def _replenish(self, source_client_id, levels, filters):
+        with request_priority("normal"):
+            return await self._replenish_normal(source_client_id, levels, filters)
+
+    async def _replenish_normal(self, source_client_id, levels, filters):
         allowed = getattr(self, 'submission_allowed', None)
         if allowed is not None and not allowed():
             return True
-        if self.read_recovery.active():
+        if self.read_recovery.active() or self.quota_wait.active():
             return True
         if self.limits is not None and self.store.engine_state()["state"] != "ACTIVE":
             return True
@@ -343,9 +354,14 @@ class GridEngine:
             self._lock("reverse exposure evidence unavailable")
             await self.exit_all(self.store.active_epoch_id())
             return False
-        result = await self.exchange.place_limit(
-            prepared.side, prepared.quantity, prepared.price,
-            prepared.client_order_id)
+        try:
+            with request_priority('normal'):
+                result = await self.exchange.place_limit(
+                    prepared.side, prepared.quantity, prepared.price, prepared.client_order_id)
+        except QuotaDeferred as exc:
+            if exc.before_transport and exc.method=='POST':
+                self.store.discard_prepared_reverse(prepared.client_order_id)
+            raise
         if result.get("status") != "NEW":
             return self._lock("reverse order was not passive")
         self.store.record_order(prepared.client_order_id,
@@ -626,51 +642,59 @@ class GridEngine:
             token = "%s:%s:%s" % (epoch_id, order.level_index, order.side)
             client_id = "eg-" + hashlib.sha256(token.encode()).hexdigest()[:24]
             try:
-                if snapshot_batch and self.limits is not None:
-                    await self._check_start_snapshot(plan.orders[order_index:])
-                else:
-                    await self.check_limits([{
-                        "role": "ENTRY", "side": order.side, "price": str(order.price),
-                        "quantity": str(order.quantity), "executed_qty": "0"}])
-                self.store.prepare_order(epoch_id, order.level_index, "ENTRY",
-                                         order.side, order.price, order.quantity,
-                                         client_id)
-                if snapshot_batch:
-                    self._start_snapshot_fence()
-                result = await self.exchange.place_limit(
-                    order.side, order.quantity, order.price, client_id)
-                if result.get("clientOrderId", client_id) != client_id:
-                    raise ValueError("exchange client order ID mismatch")
-                status = result.get("status")
-                if status in ("PARTIALLY_FILLED", "FILLED") and (
-                        result.get("symbol") != "ETHUSDT"
-                        or result.get("clientOrderId") != client_id
-                        or result.get("side") != order.side
-                        or Decimal(str(result.get("origQty", "0"))) != order.quantity):
-                    self._lock("startup fill response identity mismatch")
-                    return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
-                if status not in ("NEW", "PARTIALLY_FILLED", "FILLED"):
-                    self._lock("opening order was not passive")
-                    return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
-                executed = Decimal(str(result.get("executedQty", "0")))
-                if (not executed.is_finite() or not 0 <= executed <= order.quantity
-                        or (status == "FILLED" and executed != order.quantity)):
-                    raise ValueError("invalid startup executed quantity")
-                self.store.record_order(client_id, str(result["orderId"]),
-                                        status, executed)
-                positions = await self.exchange.position()
-                if len(positions) != 1 or positions[0].get("positionSide") != "BOTH":
-                    self._lock("position unavailable during grid start")
-                    return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
-                if Decimal(str(positions[0]["positionAmt"])) != 0 or executed != 0:
-                    # A GTX order can trade while the remaining batch is being
-                    # submitted. Exact REST fills must explain the net position,
-                    # and exchange protection must be confirmed before continuing.
-                    self.store.set_engine_state("ACTIVE")
-                    if not await self.reconcile():
+                with request_priority('committed' if order_index else 'normal'):
+                    if snapshot_batch and self.limits is not None:
+                        await self._check_start_snapshot(plan.orders[order_index:])
+                    else:
+                        await self.check_limits([{
+                            "role": "ENTRY", "side": order.side, "price": str(order.price),
+                            "quantity": str(order.quantity), "executed_qty": "0"}])
+                    self.store.prepare_order(epoch_id, order.level_index, "ENTRY",
+                                             order.side, order.price, order.quantity,
+                                             client_id)
+                    if snapshot_batch:
+                        self._start_snapshot_fence()
+                    result = await self.exchange.place_limit(
+                        order.side, order.quantity, order.price, client_id)
+                    if result.get("clientOrderId", client_id) != client_id:
+                        raise ValueError("exchange client order ID mismatch")
+                    status = result.get("status")
+                    if status in ("PARTIALLY_FILLED", "FILLED") and (
+                            result.get("symbol") != "ETHUSDT"
+                            or result.get("clientOrderId") != client_id
+                            or result.get("side") != order.side
+                            or Decimal(str(result.get("origQty", "0"))) != order.quantity):
+                        self._lock("startup fill response identity mismatch")
                         return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
-                    logger.info("grid startup fill reconciled: epoch=%s client_order_id=%s",
-                                epoch_id, client_id)
+                    if status not in ("NEW", "PARTIALLY_FILLED", "FILLED"):
+                        self._lock("opening order was not passive")
+                        return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
+                    executed = Decimal(str(result.get("executedQty", "0")))
+                    if (not executed.is_finite() or not 0 <= executed <= order.quantity
+                            or (status == "FILLED" and executed != order.quantity)):
+                        raise ValueError("invalid startup executed quantity")
+                    self.store.record_order(client_id, str(result["orderId"]),
+                                            status, executed)
+                    positions = await self.exchange.position()
+                    if len(positions) != 1 or positions[0].get("positionSide") != "BOTH":
+                        self._lock("position unavailable during grid start")
+                        return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
+                    if Decimal(str(positions[0]["positionAmt"])) != 0 or executed != 0:
+                        # A GTX order can trade while the remaining batch is being
+                        # submitted. Exact REST fills must explain the net position,
+                        # and exchange protection must be confirmed before continuing.
+                        self.store.set_engine_state("ACTIVE")
+                        if not await self.reconcile():
+                            return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
+                        logger.info("grid startup fill reconciled: epoch=%s client_order_id=%s",
+                                    epoch_id, client_id)
+            except QuotaDeferred as exc:
+                if exc.method=='POST' and exc.before_transport:
+                    self.store.conn.execute("UPDATE order_intent SET status='CANCELED' WHERE client_order_id=? AND exchange_order_id IS NULL AND executed_qty='0'",(client_id,))
+                if order_index==0 and not self.store.active_orders() and self.store.engine_state()['state']=='FLAT':
+                    self.store.close_epoch(epoch_id)
+                    return False
+                raise
             except MakerOrderRejected:
                 self.store.record_maker_rejection(client_id)
                 logger.info('grid startup maker order rejected: epoch=%s client_order_id=%s', epoch_id, client_id)
@@ -690,8 +714,10 @@ class GridEngine:
             except Exception:
                 self._lock("opening order result unknown: %s" % client_id)
                 return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
-        if snapshot_batch and not await self._finish_start_snapshot():
-            return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
+        if snapshot_batch:
+            with request_priority('committed'):
+                if not await self._finish_start_snapshot():
+                    return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
         self.store.set_engine_state("ACTIVE")
         if self.trailing is not None:
             self.trailing.ensure_epoch(epoch_id, verified_filters)
@@ -1065,6 +1091,10 @@ class GridEngine:
         return True
 
     async def exit_all(self, epoch_id: int, *, trigger=None) -> bool:
+        with request_priority('protection'):
+            return await self._exit_all(epoch_id,trigger=trigger)
+
+    async def _exit_all(self, epoch_id: int, *, trigger=None) -> bool:
         """Cancel owned grid orders, flatten confirmed residual, then clear stops.
 
         A lost close response never causes an unverified second market order.
@@ -1252,6 +1282,7 @@ class GridEngine:
             if not was_locked:
                 self.store.set_engine_state("FLAT")
             self.store.close_epoch(epoch_id)
+            self.quota_wait.retire("epoch_closed")
             self.store.conn.execute("COMMIT")
         except Exception:
             self.store.conn.execute("ROLLBACK")

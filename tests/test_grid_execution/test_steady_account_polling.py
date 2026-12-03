@@ -185,3 +185,20 @@ async def test_wrong_side_new_receipt_cannot_reuse_verified_quiet_window(steady)
     clock.now = 5
     await service.tick()
     assert store.engine_state()['state'] == 'LOCKED'
+
+@pytest.mark.asyncio
+async def test_idle_reuses_only_unexpired_complete_quiet_audit(steady):
+    service,_,_,_,clock,counts=steady
+    await warm(steady)
+    clock.now=5;await service._on_idle()
+    assert counts['open_orders']==counts['open_stops']==0
+    clock.now=31;await service._on_idle()
+    assert counts['open_orders']>0 and counts['open_stops']>0
+
+@pytest.mark.asyncio
+async def test_pending_raw_event_prevents_idle_audit_reuse(steady):
+    service,_,_,_,clock,counts=steady
+    await warm(steady)
+    service.read_recovery.collect_event(receipt())
+    clock.now=5;await service._on_idle()
+    assert counts['open_orders']>0 and counts['open_stops']>0

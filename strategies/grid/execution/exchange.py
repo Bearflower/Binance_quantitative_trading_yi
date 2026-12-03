@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import time
 from decimal import Decimal
 from typing import Any, Dict
@@ -11,7 +12,7 @@ from shared.readonly_client import ReadOnlyViolationError
 from .contracts import ExecutionSettings, subaccount_pm
 from .planner import ExchangeFilters
 from .request_budget import GridBinanceClient, GridObserverClient
-from .read_recovery import ExchangeReadUnavailable
+from .read_recovery import ExchangeReadUnavailable, QuotaDeferred
 
 
 class AccountModeError(RuntimeError):
@@ -48,6 +49,8 @@ class GridExchange:
     def __init__(self, client: BinanceClient, wallet_client=None):
         if client.use_unified_account != self.pm:
             raise AccountModeError("grid adapter and client disagree on PM mode")
+        from .market_quotes import QuoteReader
+        self.public_quotes = QuoteReader(os.getenv("GRID_PUBLIC_QUOTE_PATH"))
         self.client = client
         self.wallet_client = wallet_client
         self._listen_key = None
@@ -100,8 +103,8 @@ class GridExchange:
                          algo: bool = False) -> Dict[str, Any]:
         try:
             return await self.client._request_once("POST", path, params, signed=True)
-        except ReadOnlyViolationError:
-            raise
+        except (ReadOnlyViolationError,QuotaDeferred):
+            raise  # Known-unsent scheduling must not become an ambiguous POST.
         except Exception as exc:
             if (isinstance(exc, BinanceAPIError) and exc.code == -5022
                     and not algo and params.get('type') == 'LIMIT'
@@ -263,6 +266,9 @@ class GridExchange:
         return own
 
     async def ticker_price(self) -> Decimal:
+        cached = self.public_quotes.get("last")
+        if cached is not None:
+            return cached
         result = await self.client._request("GET", "/fapi/v2/ticker/price",
                                             {"symbol": "ETHUSDT"}, signed=False)
         if result.get("symbol") != "ETHUSDT":
@@ -366,7 +372,7 @@ class GridExchange:
         # previous conservative admission floor.
         required = (max(300 + 60 * order_count, 770 + 12 * order_count)
                     if planning else max(220 + 52 * order_count, 700 + 12 * order_count))
-        return budget is None or budget.has_capacity(required)
+        return budget is None or budget.can_plan(required)
 
     async def verify_account(self, leverage: int) -> ExchangeFilters:
         self._one_way_checked_at = None
@@ -389,6 +395,12 @@ class GridExchange:
         await self.account_info()
         await self.position()
         info = await self.client._request("GET", "/fapi/v1/exchangeInfo", signed=False)
+        budget=getattr(self.client,'request_budget',None)
+        if budget is not None:
+            caps=[row.get('limit') for row in info.get('rateLimits',[]) if
+                  row.get('rateLimitType')=='REQUEST_WEIGHT' and row.get('interval')=='MINUTE'
+                  and row.get('intervalNum')==1 and type(row.get('limit')) is int and row['limit']>0]
+            if caps:budget.hard_ip_limit=min(caps)
         symbols = [item for item in info.get("symbols", []) if item.get("symbol") == "ETHUSDT"]
         if len(symbols) != 1 or symbols[0].get("status") != "TRADING":
             raise AccountModeError("ETHUSDT symbol unavailable")

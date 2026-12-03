@@ -21,12 +21,21 @@ LOG = logging.getLogger(__name__)
 class ExchangeReadUnavailable(RuntimeError):
     """Only the GET transport boundary may mint this non-secret category."""
 
-    status_code = 429  # No immediate retries above the existing request budget.
+    status_code = None  # Only an observed server response may supply HTTP status.
 
-    def __init__(self, kind, *, api_code=None, endpoint=None):
+    def __init__(self, kind, *, api_code=None, endpoint=None, http_status=None):
         self.kind, self.api_code = kind, api_code
+        self.http_status = self.status_code = http_status
         self.endpoint = endpoint.split("?", 1)[0] if endpoint else None
         super().__init__("exchange GET temporarily unavailable: " + kind)
+
+
+class QuotaDeferred(ExchangeReadUnavailable):
+    """A known internal scheduling decision, never a server rejection."""
+    def __init__(self, kind, *, endpoint=None, method='GET', before_transport=True):
+        super().__init__(kind, endpoint=endpoint)
+        self.method, self.before_transport = method.upper(), before_transport
+        self.args = ('grid internal quota scheduling deferred: ' + kind,)
 
 
 def _now_ms():
@@ -342,30 +351,43 @@ def protected_read_boundary(kind):
     def decorate(method):
         @wraps(method)
         async def guarded(self, *args, **kwargs):
+            from .request_budget import request_priority
+            from .quota_wait import QuotaWait
+            priority={'event':'protection','disconnect':'protection','reconnect':'safety','idle':'safety'}.get(kind,'normal')
             try:
-                result = await method(self, *args, **kwargs)
+                with request_priority(priority):
+                    result = await method(self, *args, **kwargs)
                 if kind == 'event' and result is not False:
                     recovery = getattr(self, 'read_recovery', None)
-                    if recovery:
-                        recovery.ack_event(args[0])
+                    if recovery:recovery.ack_event(args[0])
                 return result
+            except QuotaDeferred as exc:
+                async with self.guard:
+                    q=getattr(self.engine,'quota_wait',None)
+                    if q is None:q=self.engine.quota_wait=QuotaWait(self.engine)
+                    if getattr(exc,'uncertain_write',False):
+                        self.engine._lock('write result unknown during quota scheduling')
+                    elif getattr(exc,'hard_backoff',False):
+                        self.engine.read_recovery.defer(exc,event=args[0] if kind=='event' else None,
+                            stream_ready=self.stream.ready or getattr(self.stream,'collecting',False) is True)
+                    else:
+                        q.defer(exc,visible=self.stream.ready or getattr(self.stream,'collecting',False) is True)
+                    self._account_checked_at=None
+                    self._risk_result=None
+                    self._write_heartbeat(_now_ms())
+                if kind=='reconnect':raise
+                return False
             except ExchangeReadUnavailable as exc:
                 async with self.guard:
                     recovery = getattr(self, "read_recovery", None)
                     if recovery is None:
-                        recovery = self.read_recovery = ProtectedReadRecovery(
-                            self.engine
-                        )
-                    recovery.defer(
-                        exc,
-                        event=args[0] if kind == "event" else None,
-                        stream_ready=(self.stream.ready or getattr(self.stream, "collecting", False) is True),
-                    )
+                        recovery = self.read_recovery = ProtectedReadRecovery(self.engine)
+                    recovery.defer(exc,event=args[0] if kind == "event" else None,
+                        stream_ready=(self.stream.ready or getattr(self.stream, "collecting", False) is True))
                     self._account_checked_at = None
                     self._risk_result = None
                     self._write_heartbeat(_now_ms())
-                if kind == "reconnect":
-                    raise
+                if kind == "reconnect":raise
                 return False
 
         return guarded
