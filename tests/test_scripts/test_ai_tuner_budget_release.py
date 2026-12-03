@@ -64,4 +64,4 @@ def test_protected_services_cannot_restart_during_release():
 
 def test_hrs_imports_only_available_modules():
     row=next(r for r in plan()['targets'] if r['name']=='hrs')
-    assert row['modules']==['ai_tuner.engine.request_budget']
+    assert row['modules']==[]  # HRS compiles/hashes the unused AI files without loading engine/__init__.py

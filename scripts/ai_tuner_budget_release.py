@@ -63,7 +63,7 @@ def validate_plan(doc):
         require(row.get('environment') == expected, 'environment scope mismatch')
         modules = [path[:-3].replace('/', '.') for path in paths]
         if row['name'] == 'hrs':
-            modules = ['ai_tuner.engine.request_budget']
+            modules = []
         require(row.get('modules') == modules, 'import scope mismatch')
     return doc
 

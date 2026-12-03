@@ -29,9 +29,7 @@
         "ai_tuner/main.py",
         "ai_tuner/engine/request_budget.py"
       ],
-      "modules": [
-        "ai_tuner.engine.request_budget"
-      ],
+      "modules": [],
       "environment": {}
     }
   ],
