@@ -1,0 +1,63 @@
+name: AI Tuner durable risk alerts
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: risk-alerts-repair
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt -r ai_tuner/requirements.txt
+      - run: python -m pytest -q ai_tuner/tests/test_evidence_jobs.py ai_tuner/tests/test_classic_account_risk.py ai_tuner/tests/test_reduced_trial.py tests/test_accounting/test_classic_attribution.py tests/test_accounting/test_reconcile_income_attribution.py tests/test_scripts/test_patrol_release_runtime.py ai_tuner/tests/test_um_margin_evidence.py tests/test_allocation_remediation/test_activity_evidence.py ai_tuner/tests/test_risk_incidents.py tests/test_scripts/test_risk_alert_release.py
+      - run: python -m compileall -q deployment/ai-tuner-risk-alerts ai_tuner/monitor/evidence_jobs.py
+
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [ai-tuner, hrs]
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 deployment/ai-tuner-risk-alerts/prepare.py
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: image
+        with:
+          context: .risk-alerts-build/${{ matrix.name }}
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/bearflower/trading-${{ matrix.name }}:risk-alerts-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify image identity and files
+        env:
+          IMAGE: ghcr.io/bearflower/trading-${{ matrix.name }}@${{ steps.image.outputs.digest }}
+          SERVICE: ${{ matrix.name }}
+        run: |
+          docker pull "$IMAGE"
+          docker run --rm -i --network none --read-only --entrypoint python "$IMAGE" -B -c 'import hashlib,json,sys; r=json.load(sys.stdin); assert all(hashlib.sha256(open("/app/"+p,"rb").read()).hexdigest()==h for p,h in r.items())' < ".risk-alerts-build/$SERVICE/expected.json"
+          if [ "$SERVICE" = ai-tuner ]; then
+            docker run --rm --network none --read-only --tmpfs /tmp --entrypoint python "$IMAGE" -B -c 'import ai_tuner.monitor.evidence_jobs'
+          else
+            docker run --rm --network none --read-only --tmpfs /tmp --entrypoint python "$IMAGE" -B -c 'import ast; ast.parse(open("/app/ai_tuner/monitor/evidence_jobs.py").read()); import strategies.hrs.equity_service'
+          fi
+          printf '%s\n' "$IMAGE" > "$SERVICE-image.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: risk-alerts-${{ matrix.name }}
+          path: '*-image.txt'

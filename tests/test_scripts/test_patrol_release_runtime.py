@@ -4,7 +4,7 @@ import importlib.util
 from pathlib import Path
 import pytest
 
-@pytest.fixture(params=['patrol-errors', 'market-cap-identities', 'ai-tuner-risk-notifications', 'ai-tuner-trial-classic'])
+@pytest.fixture(params=['patrol-errors', 'market-cap-identities', 'ai-tuner-risk-notifications', 'ai-tuner-trial-classic', 'ai-tuner-risk-alerts'])
 def module(request):
     path=Path(__file__).resolve().parents[2]/'deployment'/request.param/'activate.py'
     spec=importlib.util.spec_from_file_location('release_activate',path)

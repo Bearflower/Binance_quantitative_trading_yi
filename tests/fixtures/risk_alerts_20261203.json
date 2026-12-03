@@ -1,0 +1,959 @@
+{
+  "source": "production_classic_account_risk_point",
+  "full_sample_count": 1437,
+  "omitted_samples": "healthy_only",
+  "rows": [
+    {
+      "at_ms": 1796171831932,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796185873603,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796185933668,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796185987678,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "post_cutoff_fill",
+          "pending": [
+            "post_cutoff_fill"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796186053071,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796186112939,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796198413846,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796198473540,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796198529813,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "post_cutoff_fill",
+          "pending": [
+            "post_cutoff_fill"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796198593462,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796198657763,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796204740433,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796204800298,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796204848823,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796204908802,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796204981022,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796205040505,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796205819540,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796205880228,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796205929293,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796205989123,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796206060532,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796206120748,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796212066853,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796212124935,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796212182164,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "post_cutoff_fill",
+          "pending": [
+            "post_cutoff_fill"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796212245672,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796212305320,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796220285679,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796220345445,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796220399650,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796220465272,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796220526198,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796220706921,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796220766229,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796220819835,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796220886656,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796220945709,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796223945356,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796224005254,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796224059532,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796224127205,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796224186620,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796227185694,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796227245539,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796227299559,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796227365235,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796227425417,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796230246355,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796230305811,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796230359532,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796230426269,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796230486234,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796231145737,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796231205162,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796231259533,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796231325406,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796231386363,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796231505369,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796231565927,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796231620753,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796231685221,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796231744924,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796238405375,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796238465331,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796238519637,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796238585573,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796238645566,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796253825847,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796253885745,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796253939333,
+      "summary": {
+        "status": "BLOCKED_DATA",
+        "reasons": [
+          "current_income_attribution_pending"
+        ],
+        "income_attribution": {
+          "reason": "classic_native_watermark_stale",
+          "pending": [
+            "classic_native_watermark_stale"
+          ]
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796254005947,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796254066340,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    },
+    {
+      "at_ms": 1796258146071,
+      "summary": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "reasons": [],
+        "income_attribution": {
+          "reason": null,
+          "pending": []
+        },
+        "known_breach": null
+      }
+    }
+  ]
+}

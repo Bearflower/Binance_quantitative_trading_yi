@@ -176,3 +176,59 @@ def test_funding_replay_from_existing_flat_baseline():
     repeat = plan_reconciliation([funding], [opening], [_trade()], [], [], [], [old], replay)
     assert repeat["conflicts"] == []
     assert repeat["derived_rows"] == []
+
+
+@pytest.mark.asyncio
+async def test_classic_symbols_share_one_snapshot_with_its_original_observation_time(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setenv('TRADE_ACCOUNT_ID','default')
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS','1000')
+    clock=[2.0]
+    monkeypatch.setattr('scripts.reconcile_income_attribution.time.time',lambda:clock[0])
+    class Client:
+        use_unified_account=False
+        get_position=AsyncMock(return_value=[
+            dict(symbol='AAAUSDT',positionSide='BOTH',positionAmt='1'),
+            dict(symbol='BBBUSDT',positionSide='BOTH',positionAmt='0')])
+        _request=AsyncMock(return_value=[])
+    client=Client()
+    first=await verified_position_at_cutoff(client,'AAAUSDT',1500)
+    clock[0]=2.2
+    second=await verified_position_at_cutoff(client,'BBBUSDT',1500)
+    assert first[0]==Decimal(1) and second[0]==Decimal(0)
+    client.get_position.assert_awaited_once_with()
+    assert first[2]['snapshot_observed_ms']==second[2]['snapshot_observed_ms']==2000
+    assert all(call.args[2]['endTime']==2000 for call in client._request.await_args_list)
+    clock[0]=2.3
+    await verified_position_at_cutoff(client,'AAAUSDT',1600)
+    assert client.get_position.await_count==2  # another cutoff needs another proof
+    clock[0]=20.0
+    await verified_position_at_cutoff(client,'AAAUSDT',1600)
+    assert client.get_position.await_count==3  # no long-lived account snapshot cache
+
+
+@pytest.mark.asyncio
+async def test_classic_shared_snapshot_still_blocks_cutoff_gap_fills(monkeypatch):
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS','1000')
+    monkeypatch.setenv('TRADE_ACCOUNT_ID','default')
+    monkeypatch.setattr('scripts.reconcile_income_attribution.time.time',lambda:2.0)
+    class Client:
+        use_unified_account=False
+        get_position=AsyncMock(return_value=[dict(symbol='AAAUSDT',positionSide='BOTH',positionAmt='1')])
+        _request=AsyncMock(return_value=[{'id':1}])
+    assert (await verified_position_at_cutoff(Client(),'AAAUSDT',1500))[1]=='post_cutoff_fill'
+
+
+@pytest.mark.asyncio
+async def test_missing_symbol_in_batch_needs_explicit_signed_position(monkeypatch):
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS','1000')
+    monkeypatch.setenv('TRADE_ACCOUNT_ID','default')
+    monkeypatch.setattr('scripts.reconcile_income_attribution.time.time',lambda:2.0)
+    class Client:
+        use_unified_account=False
+        get_position=AsyncMock(side_effect=[[],[dict(symbol='AAAUSDT',positionSide='BOTH',positionAmt='0')]])
+        _request=AsyncMock(return_value=[])
+    client=Client()
+    result=await verified_position_at_cutoff(client,'AAAUSDT',1500)
+    assert result[0]==Decimal(0) and result[1] is None
+    assert [call.args for call in client.get_position.await_args_list]==[(),('AAAUSDT',)]

@@ -122,9 +122,26 @@ async def verified_position_at_cutoff(client, symbol, cutoff_ms):
     cutover = account_cutover_ms(os.environ.get("TRADE_ACCOUNT_ID", "default"))
     if not pm and (cutover is None or cutoff_ms < cutover):
         return None, "position_snapshot_crosses_account_mode", None
-    positions = (await client._request("GET", "/papi/v1/um/positionRisk", {}, signed=True)
-                 if pm else await client.get_position(symbol))
-    observed_ms = int(time.time() * 1000)
+    if pm:
+        positions = await client._request("GET", "/papi/v1/um/positionRisk", {}, signed=True)
+        observed_ms = int(time.time() * 1000)
+    else:
+        # One exact cutoff shares one signed account inventory. Keep its real
+        # observation timestamp: subsequent symbols must not relabel it as newer.
+        cached = getattr(client, '_attribution_position_snapshot', None)
+        now_ms = int(time.time() * 1000)
+        if (isinstance(cached, tuple) and cached[0] == cutoff_ms
+                and 0 <= now_ms-cached[1] <= 15000):
+            _, observed_ms, positions = cached
+        else:
+            positions = await client.get_position()
+            observed_ms = int(time.time() * 1000)
+            client._attribution_position_snapshot = (cutoff_ms, observed_ms, positions)
+        # Absence in an account inventory cannot prove a flat symbol. Ask for
+        # an explicit symbol row, retaining the original fail-closed check below.
+        if isinstance(positions, list) and not any(row.get('symbol') == symbol for row in positions):
+            positions = await client.get_position(symbol)
+            observed_ms = int(time.time() * 1000)
     if not isinstance(positions, list) or observed_ms <= cutoff_ms:
         return None, "position_snapshot_invalid", None
     if observed_ms - cutoff_ms > 6 * 24 * 60 * 60 * 1000:

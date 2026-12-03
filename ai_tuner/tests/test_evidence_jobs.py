@@ -250,12 +250,16 @@ async def test_classic_shadow_reports_live_approval_separately(tmp_path, monkeyp
 
 @pytest.mark.asyncio
 async def test_risk_alert_exposes_attribution_reason_and_symbol(tmp_path, monkeypatch):
+    clock=[time.time()]
+    monkeypatch.setattr(m.time, 'time', lambda: clock[0])
     obj = job(tmp_path)
     risk = dict(status='BLOCKED_DATA', reasons=['current_income_attribution_pending'],
                 income_attribution=dict(reason='post_cutoff_fill', symbol='XRPUSDT',
                                         pending=['post_cutoff_fill']))
     monkeypatch.setattr(m, 'collect_account_risk', AsyncMock(return_value=risk))
-    await obj.sample_risk()
+    for _ in range(3):
+        await obj.sample_risk()
+        clock[0]+=60
     message = obj.messenger.send_alert.await_args.args[1]
     assert 'post_cutoff_fill' in message and 'XRPUSDT' in message
     assert '新成交' in message and '下次采样' in message
@@ -264,6 +268,8 @@ async def test_risk_alert_exposes_attribution_reason_and_symbol(tmp_path, monkey
 @pytest.mark.asyncio
 @pytest.mark.parametrize('ready', ['VERIFIED', m.READY])
 async def test_risk_recovery_is_delivered_once_and_failed_delivery_is_retried(tmp_path, monkeypatch, ready):
+    clock=[time.time()]
+    monkeypatch.setattr(m.time, 'time', lambda: clock[0])
     obj = job(tmp_path)
     collect = AsyncMock(return_value=dict(status=ready, reasons=[]))
     monkeypatch.setattr(m, 'collect_account_risk', collect)
@@ -273,24 +279,27 @@ async def test_risk_recovery_is_delivered_once_and_failed_delivery_is_retried(tm
     await obj.sample_risk()
     collect.return_value = dict(status=ready, reasons=[], max_drawdown_ratio='0.0094', limit_ratio='0.05')
     obj.messenger.send_alert.side_effect = [False, True, True]
-    await obj.sample_risk()
-    await obj.sample_risk()
-    await obj.sample_risk()
+    for _ in range(4):
+        clock[0]+=60
+        await obj.sample_risk()
     assert obj.messenger.send_alert.await_count == 3  # error, failed recovery, delivered recovery
     assert '恢复' in obj.messenger.send_alert.await_args.args[0]
     assert '不改变' in obj.messenger.send_alert.await_args.args[1]  # no implied allocation activation
 
 
 @pytest.mark.asyncio
-async def test_attribution_reason_change_is_not_hidden_by_generic_gate(tmp_path, monkeypatch):
+async def test_transient_reason_changes_share_one_continuous_incident(tmp_path, monkeypatch):
+    clock=[time.time()]
+    monkeypatch.setattr(m.time, 'time', lambda: clock[0])
     obj = job(tmp_path)
     collect = AsyncMock()
     monkeypatch.setattr(m, 'collect_account_risk', collect)
-    for reason in ['post_cutoff_fill', 'post_cutoff_fill', 'classic_native_watermark_stale']:
+    for reason in ['post_cutoff_fill', 'post_cutoff_fill', 'classic_native_watermark_stale', 'post_cutoff_fill']:
         collect.return_value = dict(status='BLOCKED_DATA', reasons=['current_income_attribution_pending'],
                                    income_attribution=dict(reason=reason, symbol='XRPUSDT', pending=[reason]))
         await obj.sample_risk()
-    assert obj.messenger.send_alert.await_count == 2
+        clock[0]+=60
+    assert obj.messenger.send_alert.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -304,3 +313,59 @@ async def test_structured_attribution_rejection_exposes_only_reason_and_symbol(t
     message = obj.messenger.send_alert.await_args.args[1]
     assert 'unknown_order_owner' in message and 'ETHUSDT' in message
     assert 'private-proof' not in message
+
+
+@pytest.mark.asyncio
+async def test_transient_risk_does_not_flood_but_remains_blocked_across_restart(tmp_path, monkeypatch):
+    clock=[time.time()]
+    monkeypatch.setattr(m.time,'time',lambda:clock[0])
+    gap=dict(status='BLOCKED_DATA',reasons=['current_income_attribution_pending'],
+             income_attribution=dict(reason='classic_native_watermark_stale',pending=['classic_native_watermark_stale']))
+    collect=AsyncMock(return_value=gap)
+    monkeypatch.setattr(m,'collect_account_risk',collect)
+    obj=job(tmp_path)
+    assert (await obj.sample_risk())['status']=='BLOCKED_DATA'
+    obj.messenger.send_alert.assert_not_awaited()
+    clock[0]+=60
+    assert (await obj.sample_risk())['status']=='BLOCKED_DATA'
+    obj.messenger.send_alert.assert_not_awaited()
+    assert len(list((tmp_path/'risk-health').rglob('*.json')))==2
+    obj=job(tmp_path)  # threshold must survive restart
+    clock[0]+=60
+    await obj.sample_risk()
+    obj.messenger.send_alert.assert_awaited_once()
+    collect.return_value=dict(status='VERIFIED',reasons=[])
+    clock[0]+=60
+    await obj.sample_risk()
+    assert obj.messenger.send_alert.await_count==1
+    clock[0]+=60
+    await obj.sample_risk()
+    assert obj.messenger.send_alert.await_count==2
+
+
+@pytest.mark.asyncio
+async def test_classic_collection_exception_keeps_safe_api_code_without_raw_error(tmp_path,monkeypatch):
+    from shared.binance_api import BinanceAPIError
+    from shared.accounting import classic_attribution
+    obj=job(tmp_path);obj.classic=True
+    monkeypatch.setattr(m,'read_history_acceptance',AsyncMock(return_value=SimpleNamespace(receipt_sha256='receipt',revision=2)))
+    monkeypatch.setattr(classic_attribution,'reconcile_classic_attribution',AsyncMock(side_effect=BinanceAPIError(-1003,'secret-request')))
+    result=await obj.sample_risk()
+    assert result['collection_error_code']==-1003
+    assert 'secret-request' not in json.dumps(result)
+    obj.messenger.send_alert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_upgrade_keeps_legacy_delivered_alert_until_stable_recovery(tmp_path,monkeypatch):
+    clock=[time.time()]
+    monkeypatch.setattr(m.time,'time',lambda:clock[0])
+    m.NotificationState(tmp_path/'account-risk-notified.json').mark_delivered(
+        json.dumps(['BLOCKED_DATA',['current_income_attribution_pending']]),datetime.now(BEIJING))
+    monkeypatch.setattr(m,'collect_account_risk',AsyncMock(return_value=dict(status='VERIFIED',reasons=[])))
+    obj=job(tmp_path)
+    await obj.sample_risk();obj.messenger.send_alert.assert_not_awaited()
+    clock[0]+=60
+    await obj.sample_risk();obj.messenger.send_alert.assert_awaited_once()
+    clock[0]+=60
+    await obj.sample_risk();obj.messenger.send_alert.assert_awaited_once()

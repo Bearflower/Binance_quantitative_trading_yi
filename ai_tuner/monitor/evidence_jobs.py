@@ -21,6 +21,7 @@ from ai_tuner.monitor.account_risk import classic_budget_block, collect_account_
 from ai_tuner.monitor.classic_account_risk import collect_classic_risk, READY, risk_allows_allocation
 from shared.accounting.history_tolerance import read_history_acceptance
 from ai_tuner.monitor.reduced_trial import BEIJING, NotificationState
+from ai_tuner.monitor.risk_incidents import advance, delivered as incident_delivered, HEALTHY
 from shared.accounting.pm_equity_bridge import observe_pm_equity
 from shared.accounting.account_cutover import account_cutover_ms
 from shared.accounting.published_report import read_published_report
@@ -108,6 +109,9 @@ class EvidenceJobs:
                     known_breach=previous.get('known_breach'), limit_ratio='0.05',
                     max_drawdown_ratio=previous.get('max_drawdown_ratio'),
                     reasons=['classic_risk_collection_failed:'+type(exc).__name__])
+                # Preserve a safe classifier, never signed URLs or raw messages.
+                if type(getattr(exc, 'code', None)) is int:
+                    result['collection_error_code'] = exc.code
         else:
             result = await collect_account_risk(self.db, self.pm, self.wallet, budget)
         if not self.classic and pin is None and result.get('baseline'):
@@ -123,6 +127,11 @@ class EvidenceJobs:
             summary['exchange_account_initial_margin_usd'] = account_initial_margin(
                 result.get('evidence'), result.get('as_of_ms'))
         atomic_report(self.state_dir / 'account-risk-latest.json', summary)
+        await self._notify_risk(summary)
+        return summary
+
+    async def _notify_risk(self, summary):
+        """Financial gates consume the immediate snapshot, not this notice state."""
         attribution = summary.get('income_attribution') or {}
         details = sorted({str(r).split(':')[0] for r in attribution.get('pending', [])
                           if isinstance(r, str)})
@@ -132,41 +141,71 @@ class EvidenceJobs:
                          | ({str(attribution['symbol'])} if attribution.get('symbol') else set()))
         if attribution.get('reason'):
             details = sorted(set(details) | {str(attribution['reason'])})
-        signature_parts = [summary['status'], sorted({str(r).split(':')[0]
+        signature_parts = [summary['status'], sorted({str(r) if str(r).startswith('classic_risk_collection_failed:') else str(r).split(':')[0]
                            for r in summary.get('reasons', [])})]
         # Keep volatile timestamps/proofs out of the durable delivery identity.
         if details:
             signature_parts.append([details, symbols])
+        if type(summary.get('collection_error_code')) is int:
+            signature_parts.append(summary['collection_error_code'])
         signature = json.dumps(signature_parts, sort_keys=True)
         state = NotificationState(self.state_dir / 'account-risk-notified.json')
-        if summary['status'] not in ('VERIFIED', READY) and state.changed(signature):
+        checkpoint_path = self.state_dir / 'account-risk-incident.json'
+        if checkpoint_path.is_symlink() or checkpoint_path.parent.is_symlink():
+            raise ValueError('unsafe risk incident state path')
+        now_ms = int(time.time()*1000)
+        try:
+            checkpoint = json.loads(checkpoint_path.read_text())
+            if not isinstance(checkpoint, dict) or checkpoint.get('version') != 1:
+                raise ValueError('invalid risk incident state')
+        except FileNotFoundError:
+            checkpoint = {}
+            previous = state._read()
+            if previous.get('signature'):
+                old_signature = previous['signature']
+                old_status = json.loads(old_signature)[0]
+                if old_status not in HEALTHY:
+                    checkpoint = dict(active_alert=True, alert_signature=old_signature,
+                        last_data_alert_ms=int(datetime.fromisoformat(previous['delivered_at']).timestamp()*1000))
+        checkpoint, event = advance(checkpoint, summary, signature, now_ms)
+        sent = False
+        if event == 'fault':
             detail_text = (f"归因明细: {', '.join(details)}；交易对: {', '.join(symbols) or '未指定'}\n"
                            if details else '')
             followup = ('截止水位后出现新成交，本轮证据待追平；下次采样自动重验，持续阻断需复审。'
                         if details == ['post_cutoff_fill'] else '本轮证据未就绪，持续阻断需复审。')
-            delivered = await self.messenger.send_alert(
+            api_detail = (f"API 错误码: {summary['collection_error_code']}\n"
+                          if 'collection_error_code' in summary else '')
+            sent = await self.messenger.send_alert(
                 '【AI Tuner 主账户回撤预算】',
                 f"账户模式 {'经典合约' if self.classic else 'PM'}，网格另评\n结论: {summary['status']}\n"
                 f"最大采样回撤: {summary.get('max_drawdown_ratio')}；预算: {summary.get('limit_ratio')}\n"
                 f"证据问题: {', '.join(summary.get('reasons', []))}\n"
-                f'{detail_text}{followup}\n'
-                '只读考核；本次通知不改变自动分配审批或其他门禁。', level='error')
-            if delivered:
-                state.mark_delivered(signature, datetime.now(BEIJING))
-        elif summary['status'] in ('VERIFIED', READY) and state.changed(signature):
-            previous_signature = state._read().get('signature')
-            if previous_signature:
-                previous_status = json.loads(previous_signature)[0]
-                if previous_status not in ('VERIFIED', READY):
-                    delivered = await self.messenger.send_alert(
-                        '【AI Tuner 主账户回撤预算恢复】',
-                        f"结论: {summary['status']}；此前证据阻断已解除\n"
-                        f"最大采样回撤: {summary.get('max_drawdown_ratio')}；预算: {summary.get('limit_ratio')}\n"
-                        '只读考核；不改变自动分配审批或其他门禁。', level='info')
-                    if not delivered:
-                        return summary
-            state.mark_delivered(signature, datetime.now(BEIJING))
-        return summary
+                f'{detail_text}{api_detail}{followup}\n'
+                '只读考核；本次通知不改变自动分配审批或其他门禁。',
+                level='warning' if checkpoint.get('transient') else 'error')
+        elif event == 'recovery':
+            sent = await self.messenger.send_alert(
+                '【AI Tuner 主账户回撤预算恢复】',
+                f"结论: {summary['status']}；连续两轮证据正常，此前阻断已解除\n"
+                f"最大采样回撤: {summary.get('max_drawdown_ratio')}；预算: {summary.get('limit_ratio')}\n"
+                '只读考核；不改变自动分配审批或其他门禁。', level='info')
+        if sent:
+            checkpoint = incident_delivered(checkpoint, event, signature, now_ms)
+            state.mark_delivered(signature, datetime.fromtimestamp(now_ms/1000, BEIJING))
+        atomic_report(checkpoint_path, checkpoint)
+        if summary['status'] not in HEALTHY or event:
+            end = attribution.get('coverage_end_ms')
+            health = dict(observed_ms=now_ms, financial_as_of_ms=summary.get('as_of_ms'),
+                status=summary['status'], reasons=summary.get('reasons', []),
+                attribution_reasons=details, symbols=symbols,
+                collection_error_code=summary.get('collection_error_code'),
+                coverage_end_ms=end,
+                watermark_age_ms=now_ms-end if type(end) is int else None,
+                notice_event=event, notice_delivered=bool(sent))
+            digest = hashlib.sha256(json.dumps(health, sort_keys=True).encode()).hexdigest()[:12]
+            day = datetime.fromtimestamp(now_ms/1000, BEIJING).date().isoformat()
+            atomic_report(self.state_dir / 'risk-health' / day / f'{now_ms}-{digest}.json', health)
 
     async def sample_equity_valuation(self):
         sampled_at = datetime.now(BEIJING)

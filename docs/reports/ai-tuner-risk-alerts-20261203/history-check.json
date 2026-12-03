@@ -1,0 +1,17 @@
+{
+  "samples": 1437,
+  "start_ms": 1796171831932,
+  "end_ms": 1796258146071,
+  "source_sha256": "8280be5394ba3b3343c2c3be4693eddcc7ec5b5a51356170b2f33059348996a9",
+  "blocked_samples": {
+    "post_cutoff_fill": 3,
+    "classic_native_watermark_stale": 13
+  },
+  "old_notices": {
+    "fault": 14,
+    "recovery": 14
+  },
+  "new_notices": {},
+  "financial_samples_unchanged": true,
+  "scope": "local_notification_simulation_of_persisted_financial_samples_only_no_messages_sent"
+}
