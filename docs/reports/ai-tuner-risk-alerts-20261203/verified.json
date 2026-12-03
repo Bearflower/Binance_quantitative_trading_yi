@@ -1,0 +1,38 @@
+{
+  "source": "149ebc4eb68c40f9b9f1bb35a449dfe5ecf0118e",
+  "deploy_id": "00000301",
+  "run_id": "47009357275",
+  "preexisting_health": {
+    "trading_system-grid-dashboard-exporter": "unhealthy"
+  },
+  "services": [
+    {
+      "name": "ai-tuner",
+      "image": "ghcr.io/bearflower/trading-ai-tuner@sha256:c7a1722c6f02e516dd6dfcbca9c13f6b6f43e724804cc8de5366a19131f77784",
+      "new_id": "fa46afa14e27d70c075a827dd995e19d691b7cba73835e76181f0e8739b82015",
+      "started_at": "2026-12-03T01:15:03.202322034Z",
+      "files": {
+        "ai_tuner/monitor/evidence_jobs.py": "15c3c1e66954ab3f4975b3fdfcf2f85801c3d5b19f09153e9f32b9da01a99008",
+        "scripts/reconcile_income_attribution.py": "b95c04e020973a53eae689b20e9c505a4fb6f2c5e7a504e50a76049b428f47e1",
+        "ai_tuner/monitor/risk_incidents.py": "473ebedf3a90340ac217b18ee0bcfd9bd0aab772289b04d3ab7fc7d2cbd8b95c"
+      },
+      "md5": "d13922c356bd39b0f8f9805d46e73069  /app/ai_tuner/monitor/evidence_jobs.py\n05f120c9db599dae923762ed2fdf72f6  /app/scripts/reconcile_income_attribution.py\nbe17e6aab9c363800c967b4cf57965c1  /app/ai_tuner/monitor/risk_incidents.py",
+      "version": "GIT_SHA=149ebc4eb68c40f9b9f1bb35a449dfe5ecf0118e\nDEPLOY_ID=00000301\nBUILD_RUN_ID=47009357275\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-03T01:11:46.459304993Z"
+    },
+    {
+      "name": "trading_system-hrs",
+      "image": "ghcr.io/bearflower/trading-hrs@sha256:e9103827d038f8b363d09c577bfcbacc50f196071c58bd174f79663d800051b2",
+      "new_id": "0b5eb25c65f30ddf4a9d2a925b9efd70f677ddd477cc154edd2b9d5322e07442",
+      "started_at": "2026-12-03T01:15:40.76208982Z",
+      "files": {
+        "ai_tuner/monitor/evidence_jobs.py": "15c3c1e66954ab3f4975b3fdfcf2f85801c3d5b19f09153e9f32b9da01a99008",
+        "scripts/reconcile_income_attribution.py": "b95c04e020973a53eae689b20e9c505a4fb6f2c5e7a504e50a76049b428f47e1",
+        "ai_tuner/monitor/risk_incidents.py": "473ebedf3a90340ac217b18ee0bcfd9bd0aab772289b04d3ab7fc7d2cbd8b95c"
+      },
+      "md5": "d13922c356bd39b0f8f9805d46e73069  /app/ai_tuner/monitor/evidence_jobs.py\n05f120c9db599dae923762ed2fdf72f6  /app/scripts/reconcile_income_attribution.py\nbe17e6aab9c363800c967b4cf57965c1  /app/ai_tuner/monitor/risk_incidents.py",
+      "version": "GIT_SHA=149ebc4eb68c40f9b9f1bb35a449dfe5ecf0118e\nDEPLOY_ID=00000301\nBUILD_RUN_ID=47009357275\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-03T01:11:42.970288493Z"
+    }
+  ]
+}

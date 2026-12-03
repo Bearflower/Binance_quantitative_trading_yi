@@ -1,0 +1,47 @@
+{
+  "services": [
+    {
+      "name": "ai-tuner",
+      "started_at": "2026-12-03T01:15:03.202322034Z",
+      "healthy": true
+    },
+    {
+      "name": "trading_system-hrs",
+      "started_at": "2026-12-03T01:15:40.76208982Z",
+      "healthy": true
+    }
+  ],
+  "as_of_ms": 1796260634100,
+  "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+  "reasons": [],
+  "proof_symbols": 10,
+  "unique_snapshot_times": 1,
+  "notification_state": {
+    "failure_count": 0,
+    "first_failure_ms": null,
+    "first_healthy_ms": 1796258850419,
+    "healthy_count": 6,
+    "version": 1
+  },
+  "preexisting_health": {
+    "trading_system-grid-dashboard-exporter": "unhealthy"
+  },
+  "post_samples": [
+    {
+      "at_ms": 1796260513895,
+      "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+      "reasons": []
+    },
+    {
+      "at_ms": 1796260579434,
+      "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+      "reasons": []
+    },
+    {
+      "at_ms": 1796260634100,
+      "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+      "reasons": []
+    }
+  ],
+  "new_notices_delivered": false
+}
