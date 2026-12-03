@@ -216,13 +216,13 @@ async def _classic_facts(exchange, fills, cache_path):
     for order_id, expected in pending.items():
         rows = await exchange.client.get_user_trades("ETHUSDT", order_id=order_id, limit=1000)
         if not isinstance(rows, list) or len(rows) >= 1000:
-            raise ValueError("classic order trades incomplete")
+            raise SnapshotValidationError("classic order trades incomplete")
         for row in rows:
             if row["symbol"] != "ETHUSDT" or str(row["orderId"]) != order_id:
-                raise ValueError("classic trade identity mismatch")
+                raise SnapshotValidationError("classic trade identity mismatch")
             tid = str(row["id"])
             if tid not in expected and (order_id, tid) not in known:
-                raise ValueError("signed classic fill missing from journal")
+                raise SnapshotConflict("signed classic fill missing from journal")
             if tid in expected:
                 facts.append({"epoch_id": expected[tid], "order_id": order_id, "trade_id": tid,
                               "side": row["side"], "quantity": row["qty"], "price": row["price"],
@@ -265,7 +265,7 @@ async def _collect_once(execution_db, notification_db, heartbeat_path, exchange,
         identity = await exchange.journal_identity()
         binding = _read_sqlite(execution_db, "SELECT value FROM schema_meta WHERE key='account_identity'")
         if binding != [{"value": identity}]:
-            raise ValueError("classic snapshot journal identity mismatch")
+            raise SnapshotValidationError("classic snapshot journal identity mismatch")
         if funding_cache_path:
             key = hashlib.sha256(identity.encode()).hexdigest()[:20]
             first_epoch = epochs[0]["created_at_ms"] if epochs else 0
@@ -278,11 +278,14 @@ async def _collect_once(execution_db, notification_db, heartbeat_path, exchange,
     observed_ms = now_ms + int(max(0, time.monotonic() - started) * 1000)
     if not 0 <= observed_ms - int(engine["updated_at_ms"]) <= 120_000:
         raise SnapshotPending("executor heartbeat stale")
+    if (classic and engine.get("account_identity") is None
+            and engine.get("stream_ready") is False and engine.get("state") in ("FLAT", "LOCKED")):
+        raise SnapshotPending("executor identity initialization pending")
     if engine.get("account_identity", "pm") != (identity if classic else "pm"):
-        raise ValueError("executor heartbeat identity mismatch")
+        raise SnapshotValidationError("executor heartbeat identity mismatch")
     positions = await exchange.position()
     if len(positions) != 1:
-        raise ValueError("grid position unavailable")
+        raise SnapshotValidationError("grid position unavailable")
     orders = await exchange.open_orders()
     funding = (await cached_funding(exchange, funding_cache_path,
                                     int(epochs[0]["created_at_ms"]), now_ms)

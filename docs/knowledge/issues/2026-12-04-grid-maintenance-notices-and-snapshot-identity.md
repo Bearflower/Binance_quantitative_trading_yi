@@ -1,0 +1,9 @@
+# 维护记录误报与仪表盘身份初始化
+
+2026-12-04生产核验：executor唯一ERROR是前一天15:30:40的维护锁历史；exporter近24小时20条ValueError集中在前一天维护窗，末条15:31:30，之后快照恢复新鲜并保持53笔核实成交。总217条属于容器历史累计，不能当作当前持续故障。保留原始日志；发布时正常增量重建，禁止清日志掩盖问题。
+
+复现：人工维护期间执行器不启动用户流，心跳account_identity为null、stream_ready=false。旧导出器将尚未初始化的身份当成真实身份不一致，抛出匿名ValueError。现在仅经典账户、身份null、not-ready且FLAT/LOCKED时返回SnapshotPending，绝不发布未经核实的收益；其它身份冲突使用带固定安全原因的SnapshotValidationError，拒绝发布。新成交抢先于journal读时仅有界重采样，持续缺失仍错误。
+
+维护通知只接收显式schema_meta.grid_operator_pause契约：reason必须与当前operator锁完全一致，lock_at_ms等于engine_state.updated_at_ms，verified_flat=true，automatic_resume=false，并要求无活动轮次/订单/保护且journal净仓0。缺字段、旧marker或其它锁原因继续ERROR，不能用operator前缀笼统降级。维护通知INFO且发送成功后metadata持久去重；不能先标成功再请求webhook。
+
+维护恢复通知要求grid_operator_recovery审计与当前FLAT时间、journal digest匹配，两次签名核验、riskALLOW、新信号cutoff均已登记；stream ready、当前riskALLOW且无读/配额/事件等待。只在15分钟内发送，历史审计不重放。通知只陈述恢复核验与等待新信号，不暗示已有新成交。通知功能不更改交易状态、锁定或订单。

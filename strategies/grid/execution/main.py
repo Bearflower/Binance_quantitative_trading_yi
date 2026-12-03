@@ -384,6 +384,9 @@ class ExecutorService:
         return bool(hold)
 
     async def _alert_if_needed(self):
+        from .maintenance_notices import maintenance_notice
+        if await maintenance_notice(self):
+            return
         if await self._read_notice_if_needed():
             return
         state = self.store.engine_state()

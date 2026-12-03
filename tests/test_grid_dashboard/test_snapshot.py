@@ -379,3 +379,32 @@ async def test_arbitrary_transport_validation_message_is_not_logged(monkeypatch,
     output = capsys.readouterr()
     assert "signature=" not in output.err
     assert "unavailable: ValueError" in output.err
+
+@pytest.mark.asyncio
+async def test_maintenance_without_initialized_identity_waits_without_publishing(tmp_path):
+    from unittest.mock import AsyncMock
+    from types import SimpleNamespace
+    from strategies.grid.execution import dashboard_snapshot as module
+    from strategies.grid.execution.store import DecisionStore
+    execution=tmp_path/'execution';migrate(execution);store=DecisionStore(execution);store.bind_account('classic:sub');store.close()
+    heartbeat=tmp_path/'heart';heartbeat.write_text(json.dumps(dict(updated_at_ms=1900,state='LOCKED',stream_ready=False,account_identity=None)))
+    ex=SimpleNamespace(pm=False,journal_identity=AsyncMock(return_value='classic:sub'),position=AsyncMock())
+    with pytest.raises(module.SnapshotPending,match='identity initialization'):
+        await collect(execution,None,heartbeat,ex,2000)
+    ex.position.assert_not_awaited()
+    heartbeat.write_text(json.dumps(dict(updated_at_ms=1900,state='FLAT',stream_ready=True,account_identity='classic:other')))
+    with pytest.raises(module.SnapshotValidationError,match='identity mismatch'):
+        await collect(execution,None,heartbeat,ex,2000)
+
+@pytest.mark.asyncio
+async def test_ready_executor_cannot_claim_pending_identity(tmp_path):
+    from unittest.mock import AsyncMock
+    from types import SimpleNamespace
+    from strategies.grid.execution import dashboard_snapshot as module
+    from strategies.grid.execution.store import DecisionStore
+    execution=tmp_path/'execution';migrate(execution);store=DecisionStore(execution);store.bind_account('classic:sub');store.close()
+    heartbeat=tmp_path/'heart';heartbeat.write_text(json.dumps(dict(updated_at_ms=1900,state='FLAT',stream_ready=True,account_identity=None)))
+    ex=SimpleNamespace(pm=False,journal_identity=AsyncMock(return_value='classic:sub'))
+    with pytest.raises(module.SnapshotValidationError,match='identity mismatch') as err:
+        await collect(execution,None,heartbeat,ex,2000)
+    assert not isinstance(err.value,module.SnapshotPending)
