@@ -56,3 +56,20 @@ async def test_retry_uses_fresh_collection_clock(monkeypatch):
     monkeypatch.setattr(mod.asyncio,'sleep',AsyncMock())
     assert await mod.collect(None,None,None,None,1000)=={'ok':True}
     assert seen==[1000,11000]
+
+@pytest.mark.asyncio
+async def test_exporter_defers_without_an_extra_regular_poll_sleep(monkeypatch,tmp_path):
+    import asyncio
+    from unittest.mock import AsyncMock
+    exchange=SimpleNamespace(close=AsyncMock())
+    monkeypatch.setattr(mod.GridExchange,'readonly_from_env',lambda env:exchange)
+    monkeypatch.setattr(mod,'collect',AsyncMock(side_effect=[GridObserverDeferred('defer'),{'verified':True}]))
+    monkeypatch.setattr(mod,'write_snapshot',lambda *args:None)
+    delays=[]
+    async def sleep(delay):
+        delays.append(delay)
+        if len(delays)==2:raise asyncio.CancelledError()
+    monkeypatch.setattr(mod.asyncio,'sleep',sleep)
+    with pytest.raises(asyncio.CancelledError):await mod.main()
+    assert delays==[5,30]
+    exchange.close.assert_awaited_once()

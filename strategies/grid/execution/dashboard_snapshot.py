@@ -314,6 +314,9 @@ async def main():
     waiting = None
     try:
         while True:
+            # Dashboard is observational; halve routine REST demand and retry
+            # local deferrals promptly without issuing a request during cooldown.
+            delay = 30
             try:
                 now_ms = int(time.time() * 1000)
                 snapshot = await collect(
@@ -330,8 +333,7 @@ async def main():
                 if waiting != str(exc):
                     print("grid dashboard snapshot waiting: " + str(exc), flush=True)
                 waiting = str(exc)
-                if isinstance(exc, GridObserverDeferred):
-                    await asyncio.sleep(45)
+                delay = 5 if isinstance(exc, GridObserverDeferred) else 15
             except Exception as exc:
                 # Local validation reasons are fixed, non-secret descriptions.
                 # Do not stringify arbitrary transport exceptions (signed URLs).
@@ -341,7 +343,7 @@ async def main():
                 print("ERROR:grid dashboard snapshot unavailable: " + reason,
                       file=sys.stderr, flush=True)
                 waiting = reason
-            await asyncio.sleep(15)
+            await asyncio.sleep(delay)
     finally:
         await exchange.close()
 
