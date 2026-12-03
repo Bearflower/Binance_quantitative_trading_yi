@@ -131,7 +131,9 @@ def candidate_body(old, image_id, source, spec):
         env['HRS_RELEASE_SHA'] = source
     labels = {key:value for key,value in (body.get('Labels') or {}).items()
               if not (key.startswith('codex.') and key.endswith('.source'))}
-    labels.update({'codex.hrs_evidence_close.source':source, 'org.opencontainers.image.revision':source})
+    labels.update({'codex.hrs_evidence_close.source':source, 'org.opencontainers.image.revision':source,
+                   'codex.hrs_evidence_close.service':spec['name'],
+                   'codex.hrs_evidence_close.base_image':spec['base_image']})
     body['Labels'] = labels
     body['Env'] = [k+'='+v for k,v in env.items()]
     host = copy.deepcopy(old['HostConfig'])
@@ -179,7 +181,19 @@ def register(rows, state, success):
         for row in rows:
             item = inspect(row['old']['Id'] if success else row['new_id'])
             require(not item['State']['Running'] and item['HostConfig']['RestartPolicy']['Name']=='no', 'retirement must be stopped with restart disabled')
-            value['entries'].append(lifecycle_entry(item, successor=row['spec']['container'], lifecycle='retired', reason='HRS evidence close '+('verified predecessor' if success else 'failed candidate'), evidence=str(state / ('verified.json' if success else 'rollback.json'))))
+            status = item['State']
+            require(status.get('OOMKilled') is False and not status.get('Error')
+                    and type(status.get('ExitCode')) is int, 'retirement contains invalid or failed runtime evidence')
+            if status.get('Status') == 'created':
+                require(not success and status['ExitCode'] == 0
+                        and status.get('StartedAt') in ('', '0001-01-01T00:00:00Z'),
+                        'standby must be a never-started candidate')
+                lifecycle = 'standby'
+            else:
+                require(status.get('Status') == 'exited', 'retirement requires an exited service')
+                require(success or status['ExitCode'] == 0, 'failed candidate exit requires explicit review')
+                lifecycle = 'retired'
+            value['entries'].append(lifecycle_entry(item, successor=row['spec']['container'], lifecycle=lifecycle, reason='HRS evidence close '+('verified predecessor' if success else 'failed candidate'), evidence=str(state / ('verified.json' if success else 'rollback.json'))))
         ids = run('docker','ps','-aq').split()
         _, _, issues = partition(json.loads(run('docker','inspect',*ids)), value)
         require(not issues, 'retirement registry validation failed')
