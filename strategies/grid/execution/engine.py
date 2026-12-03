@@ -10,6 +10,7 @@ import hashlib
 import json
 import time
 import logging
+from .read_recovery import ExchangeReadUnavailable, ProtectedReadRecovery
 
 from shared.binance_api import BinanceAPIError
 
@@ -48,6 +49,7 @@ class GridEngine:
         self.exchange = exchange
         self.limits = limits
         self.trailing = None
+        self.read_recovery = ProtectedReadRecovery(self)
 
     def _lock(self, reason: str) -> bool:
         # The store persists each distinct cause and prevents cleanup from
@@ -118,10 +120,14 @@ class GridEngine:
             except PlanLimitExceeded:
                 self._lock("position exposure exceeds budget")
                 await self.exit_all(epoch_id)
+            except ExchangeReadUnavailable:
+                raise
             except Exception:
                 self._lock("exposure evidence unavailable after pause")
                 await self.exit_all(epoch_id)
             return False
+        except ExchangeReadUnavailable:
+            raise
         except Exception:
             self._lock("exposure evidence unavailable")
             await self.exit_all(epoch_id)
@@ -135,12 +141,19 @@ class GridEngine:
         The caller must serialize this with decision handling and reconnect
         reconciliation under the lifetime execution lock.
         """
+        received_at = time.monotonic()
         if raw_event.get("e") != "ORDER_TRADE_UPDATE":
             return True
         try:
             raw_event = await self.normalize_order_event(raw_event)
             update = TradeUpdate.parse(raw_event)
             inserted_fill = FillCoordinator(self.store).record(raw_event)
+            if inserted_fill:
+                exchange_ms = raw_event.get('T')
+                exchange_ms = exchange_ms if type(exchange_ms) is int and exchange_ms>0 else None
+                logger.info('grid fill journaled: epoch=%s client_order_id=%s trade_id=%s exchange_ms=%s journal_ms=%s elapsed_ms=%s',
+                            epoch_id, update.client_order_id, update.trade_id, exchange_ms,
+                            int(time.time()*1000), int((time.monotonic()-received_at)*1000))
             source = self.store.get_order(update.client_order_id)
             if source["role"] == "STOP" and source["epoch_id"] == epoch_id:
                 self.store.settle_stop(epoch_id)
@@ -173,6 +186,9 @@ class GridEngine:
             amount = Decimal(str(positions[0]["positionAmt"]))
             protected = await ProtectionCoordinator(self.store, self.exchange).ensure(
                 epoch_id, amount, stop_loss_low, stop_loss_high)
+            if inserted_fill:
+                logger.info('grid fill protection checked: epoch=%s trade_id=%s protected=%s elapsed_ms=%s',
+                            epoch_id, update.trade_id, protected, int((time.monotonic()-received_at)*1000))
             if not protected:
                 await self.exit_all(epoch_id)
                 return False
@@ -193,6 +209,8 @@ class GridEngine:
                 if not await self._replenish(client_id, levels, filters):
                     return False
             return True
+        except ExchangeReadUnavailable:
+            raise
         except Exception as exc:
             self.store.record_event_failure(raw_event, exc)
             logging.getLogger(__name__).exception("grid order event processing failed")
@@ -237,11 +255,15 @@ class GridEngine:
                 if not await self._replenish(client_id, levels, filters):
                     await self.exit_all(epoch_id)
                     return
+        except ExchangeReadUnavailable:
+            raise
         except Exception:
             self._lock("pending fill obligation recovery failed")
             await self.exit_all(epoch_id)
 
     async def _replenish(self, source_client_id, levels, filters):
+        if self.read_recovery.active():
+            return True
         if self.limits is not None and self.store.engine_state()["state"] != "ACTIVE":
             return True
         if self.trailing is not None:
@@ -305,6 +327,8 @@ class GridEngine:
             context = self.store.epoch(self.store.active_epoch_id())
             return await self.pause(context["id"], stop_loss_low=Decimal(context["stop_loss_low"]),
                                     stop_loss_high=Decimal(context["stop_loss_high"]), trigger="reverse_order_budget")
+        except ExchangeReadUnavailable:
+            raise
         except Exception:
             self.store.discard_prepared_reverse(prepared.client_order_id)
             self._lock("reverse exposure evidence unavailable")
@@ -319,9 +343,10 @@ class GridEngine:
                                 str(result["orderId"]), "NEW",
                                 Decimal(str(result.get("executedQty", "0"))))
         logger.info(
-            "grid pair placed: epoch=%s source_client_order_id=%s client_order_id=%s exchange_order_id=%s side=%s price=%s quantity=%s",
+            "grid pair placed: epoch=%s source_client_order_id=%s client_order_id=%s exchange_order_id=%s side=%s price=%s quantity=%s since_latest_journal_fill_ms=%s",
             self.store.active_epoch_id(), source_client_id, prepared.client_order_id,
             result["orderId"], prepared.side, prepared.price, prepared.quantity,
+            int(time.time()*1000)-max((f['created_at_ms'] for f in self.store.fills(source_client_id)),default=int(time.time()*1000)),
         )
         return True
 
@@ -421,7 +446,10 @@ class GridEngine:
                     # It may have filled during disconnect. Require its exact
                     # terminal exchange record before using the remaining qty.
                     resolved_by = "status_query"
-                    response = await self.exchange.query_order(client_id)
+                    try:
+                        response = await self.exchange.query_order(client_id)
+                    except ExchangeReadUnavailable:
+                        return self._lock('pause cancellation uncertain')
                 executed = Decimal(str(response["executedQty"]))
                 if (response.get("clientOrderId") != client_id
                         or (intent["exchange_order_id"] and str(response["orderId"]) != intent["exchange_order_id"])
@@ -449,6 +477,8 @@ class GridEngine:
             logger.info("grid pause checked: epoch=%s trigger=%s position_qty=%s reconciled=%s state=%s",
                         epoch_id, trigger, amount, reconciled, self.store.engine_state()["state"])
             return reconciled
+        except ExchangeReadUnavailable:
+            raise
         except Exception as exc:
             logger.warning("grid pause failed: epoch=%s trigger=%s stage=%s client_order_id=%s type=%s api_code=%s",
                            epoch_id, trigger, stage, client_id, type(exc).__name__,
@@ -497,6 +527,8 @@ class GridEngine:
         except PlanLimitExceeded:
             self.store.acknowledge(decision["decision_id"])
             return True
+        except ExchangeReadUnavailable:
+            raise
         except Exception:
             return self._lock("account verification failed")
 
@@ -571,6 +603,8 @@ class GridEngine:
                 if await self.exit_all(epoch_id):
                     self.store.acknowledge_after_action(decision["decision_id"], epoch_id)
                 return False
+            except ExchangeReadUnavailable:
+                raise
             except Exception:
                 self._lock("opening order result unknown: %s" % client_id)
                 return await self._secure_locked_epoch(epoch_id, stop_low, stop_high)
@@ -589,6 +623,8 @@ class GridEngine:
         """立即撤销本策略挂单，并保护尚未确认平仓的余量。"""
         try:
             await self.exit_all(epoch_id)
+        except ExchangeReadUnavailable:
+            raise
         except Exception:
             self._lock("locked epoch cleanup uncertain")
         try:
@@ -599,6 +635,8 @@ class GridEngine:
             if amount != 0:
                 await ProtectionCoordinator(self.store, self.exchange).ensure(
                     epoch_id, amount, stop_loss_low, stop_loss_high)
+        except ExchangeReadUnavailable:
+            raise
         except Exception:
             self._lock("locked position protection uncertain")
         # 保护协调器可能请求 EXITING；本路径不能自动解除锁定。
@@ -633,6 +671,12 @@ class GridEngine:
         if self.store.engine_state()["state"] == "LOCKED":
             return False
         market_state = decision["state"]
+        if self.read_recovery.active():
+            from .policy import EXIT_STATES
+            if (market_state in EXIT_STATES and decision.get('executable')
+                    and 0<=now_ms-decision['calculated_at_ms']<=90*60_000):
+                return await self.exit_all(epoch_id, trigger='signal_exit:'+market_state)
+            return False
         age_ms = now_ms - decision["calculated_at_ms"]
         if (not decision.get("executable") or age_ms < 0
                 or age_ms > 90 * 60_000):
@@ -695,8 +739,12 @@ class GridEngine:
     async def reconcile(self, *, allow_locked: bool = False) -> bool:
         """Compare account-wide ETHUSDT facts with owned, durable intents."""
         for attempt in range(1, 4):
+            observed_ms = int(time.time() * 1000)
+            self._read_protection_candidate = None
             try:
                 matched = await self._reconcile_facts(allow_locked=allow_locked)
+                if matched:
+                    self.read_recovery.record_verified(self._read_protection_candidate, observed_ms)
                 if matched and attempt > 1:
                     logger.info("grid position snapshot reconciled: epoch=%s attempt=%s",
                                 self.store.active_epoch_id(), attempt)
@@ -712,6 +760,8 @@ class GridEngine:
                 # Refresh the complete view under the existing execution guard
                 # before considering the funds unmatched.
                 await asyncio.sleep(0.15 * attempt)
+            except ExchangeReadUnavailable:
+                raise
             except Exception as exc:
                 # Retain bounded diagnostics, never signed URLs or exception text.
                 detail = {"type": type(exc).__name__,
@@ -808,6 +858,8 @@ class GridEngine:
                                            intent["exchange_order_id"],
                                            str(trade["id"]), Decimal(str(trade["qty"])),
                                            Decimal(str(trade["price"])))
+            except ExchangeReadUnavailable:
+                raise
             except Exception:
                 return self._lock("trade backfill failed")
             known = sum((Decimal(fill["quantity"]) for fill in self.store.fills(
@@ -851,7 +903,7 @@ class GridEngine:
                             identity_conflict = True
                             return False
                     trigger = Decimal(str(row.get("triggerPrice", "0")))
-                    return (row.get("symbol") == "ETHUSDT"
+                    valid = (row.get("symbol") == "ETHUSDT"
                             and row.get("clientAlgoId") == intent["client_algo_id"]
                             and row.get("side") == side == intent["side"]
                             and row.get("algoStatus") == "NEW"
@@ -864,6 +916,9 @@ class GridEngine:
                             and trigger == Decimal(intent["trigger_price"])
                             and (not context_has_bounds
                                  or (bounds_valid and trigger == expected_trigger)))
+                    if valid:
+                        self._read_protection_candidate = dict(row)
+                    return valid
                 except (ValueError, ArithmeticError):
                     return False
 
@@ -879,6 +934,8 @@ class GridEngine:
                         row = None
                         try:
                             row = await self.exchange.query_stop(intent["client_algo_id"])
+                        except ExchangeReadUnavailable:
+                            raise
                         except Exception as exc:
                             logging.getLogger(__name__).warning(
                                 "grid stop query unavailable: epoch=%s client_algo_id=%s error_type=%s",
@@ -907,6 +964,8 @@ class GridEngine:
                         try:
                             ensured = await ProtectionCoordinator(self.store, self.exchange).ensure(
                                 epoch_id, position, low, high)
+                        except ExchangeReadUnavailable:
+                            raise
                         except Exception as exc:
                             ensured = False
                             logging.getLogger(__name__).warning(
@@ -926,18 +985,21 @@ class GridEngine:
 
         A lost close response never causes an unverified second market order.
         """
-        try:
-            await self.sync_triggered_stops()
-        except Exception:
-            # Keep reducing known exposure even while stop ownership is unresolved.
-            self._lock("stop child reconciliation uncertain")
         state = self.store.engine_state()
-        was_locked = state["state"] == "LOCKED"
         trigger = trigger or state["lock_reason"] or "exit_cleanup"
         if state["state"] != "EXITING":
             logger.info("grid exit started: epoch=%s trigger=%s state=%s", epoch_id, trigger, state["state"])
-        if not was_locked:
-            self.store.set_engine_state("EXITING")
+        if state["state"] != "LOCKED":
+            # Persist the exit intent before any awaited read. A hard exit must
+            # never be downgraded to a protected hold if that read is unavailable.
+            self.store.set_engine_state("EXITING", trigger)
+        try:
+            await self.sync_triggered_stops()
+        except ExchangeReadUnavailable:
+            raise
+        except Exception:
+            self._lock("stop child reconciliation uncertain")
+        was_locked = self.store.engine_state()["state"] == "LOCKED"
         # A prior MARKET close can survive a process restart. Query it first;
         # canceling it as though it were a resting grid order is unsafe.
         for intent in self.store.active_orders():
@@ -1000,6 +1062,8 @@ class GridEngine:
                     raise ValueError("unknown cancellation lacks exact original order")
                 self.store.record_order(client_id, venue_id, response["status"], executed)
                 log_cancel_result(intent, response, trigger=trigger, resolved_by=resolved_by)
+            except ExchangeReadUnavailable:
+                raise
             except Exception as exc:
                 logger.warning("grid exit cancel unconfirmed: epoch=%s trigger=%s client_order_id=%s "
                                "exchange_order_id=%s resolved_by=%s type=%s api_code=%s",
@@ -1019,6 +1083,8 @@ class GridEngine:
                 if len(positions) != 1 or positions[0].get("positionSide") != "BOTH":
                     return self._lock("cannot verify position while exiting")
                 amount = Decimal(str(positions[0]["positionAmt"]))
+            except ExchangeReadUnavailable:
+                raise
             except Exception:
                 return self._lock("position unavailable while exiting")
             if amount == 0:
@@ -1030,6 +1096,8 @@ class GridEngine:
                 self.store.prepare_order(epoch_id, -1 - attempt, "EXIT", side,
                                          Decimal(1), abs(amount), client_id)
                 response = await self.exchange.close_position(side, abs(amount), client_id)
+            except ExchangeReadUnavailable:
+                raise
             except Exception:
                 response = None
             response = await self._resolve_close(client_id, response)
@@ -1062,6 +1130,8 @@ class GridEngine:
         # the next algo snapshot still lags. Reconcile before attempting DELETE.
         try:
             await self.sync_triggered_stops()
+        except ExchangeReadUnavailable:
+            raise
         except Exception:
             return self._lock("stop state unavailable after flatten")
         for protection in self.store.active_protections():
@@ -1075,6 +1145,8 @@ class GridEngine:
             try:
                 await self.exchange.cancel_stop(client_id)
                 self.store.record_protection(client_id, "CANCELED")
+            except ExchangeReadUnavailable:
+                raise
             except Exception as exc:
                 return self._pending_stop_cleanup(cleanup, client_id, exc)
         try:
@@ -1085,6 +1157,8 @@ class GridEngine:
                     or ordinary or algo or self.store.active_orders()
                     or self.store.active_protections()):
                 return self._lock("exchange not flat after exit")
+        except ExchangeReadUnavailable:
+            raise
         except Exception:
             return self._lock("flat verification failed")
         if not await self.reconcile(allow_locked=True):
@@ -1106,6 +1180,8 @@ class GridEngine:
                 return response
             try:
                 response = await self.exchange.query_order(client_id)
+            except ExchangeReadUnavailable:
+                raise
             except Exception:
                 response = None
             await asyncio.sleep(0.2)

@@ -7,6 +7,7 @@ configured process still requires a migrated journal and complete risk facts.
 import asyncio
 import json
 import logging
+from .read_recovery import ExchangeReadUnavailable, ProtectedReadRecovery, protected_read_boundary, READ_PAUSE
 import os
 import time
 from decimal import Decimal
@@ -55,6 +56,7 @@ class ExecutorService:
             self.engine.trailing = TrailingController(self.engine)
         self.trailing = self.engine.trailing
         self.position_recovery = PositionLockRecovery(store, exchange)
+        self.read_recovery = self.engine.read_recovery
         self.stream_recovery = StreamRecovery(self.trailing) if self.trailing else None
         self.risk_tracker = RiskTracker(store, exchange, RiskLimits(
             settings.max_daily_loss_usdt, settings.max_drawdown_usdt))
@@ -79,6 +81,7 @@ class ExecutorService:
         self._next_alert_attempt = 0.0
         self.signal_receipts = SignalReceiptWriter()
 
+    @protected_read_boundary('reconnect')
     async def _on_reconnect(self):
         async with self.guard:
             self._account_checked_at = None
@@ -102,6 +105,7 @@ class ExecutorService:
                     await self.engine.exit_all(epoch)
                 raise RuntimeError("exchange reconciliation failed on reconnect")
 
+    @protected_read_boundary('disconnect')
     async def _on_disconnect(self):
         async with self.guard:
             self._account_checked_at = None
@@ -121,6 +125,7 @@ class ExecutorService:
                     self.engine._lock("user stream disconnected without stop context")
                     await self.engine.exit_all(epoch)
 
+    @protected_read_boundary('idle')
     async def _on_idle(self):
         async with self.guard:
             self._account_checked_at = None
@@ -132,6 +137,7 @@ class ExecutorService:
                     await self.engine.exit_all(epoch)
                 raise RuntimeError("user stream idle reconciliation failed")
 
+    @protected_read_boundary('event')
     async def _on_event(self, event: dict):
         if event.get("e") in ("ACCOUNT_UPDATE", "ACCOUNT_CONFIG_UPDATE"):
             async with self.guard:
@@ -162,6 +168,8 @@ class ExecutorService:
                 try:
                     event = await self.engine.normalize_order_event(event)
                     FillCoordinator(self.store).record(event)
+                except ExchangeReadUnavailable:
+                    raise
                 except Exception as exc:
                     self.store.record_event_failure(event, exc)
                     logger.exception("grid late order event reconciliation failed")
@@ -251,6 +259,7 @@ class ExecutorService:
         payload = {"updated_at_ms": now_ms, "account_identity": getattr(self, "account_identity", None),
                    "state": self.store.engine_state()["state"],
                    "stream_ready": self.stream.ready,
+                   "read_deferred": bool(getattr(self, 'read_recovery', None) and self.read_recovery.active()),
                    "risk_status": (self._risk_result.status.value
                                    if self._risk_result else "UNKNOWN")}
         temporary = self.heartbeat.with_suffix(".tmp")
@@ -291,7 +300,44 @@ class ExecutorService:
         self.store.acknowledge_through(target["decision_id"])
         return True
 
+    async def _read_notice_if_needed(self):
+        recovery = getattr(self, 'read_recovery', None)
+        state = self.store.engine_state()
+        if recovery is None or state['state'] in ('LOCKED','EXITING'):
+            return False
+        hold = recovery.active()
+        if hold:
+            token = str(hold['started_ms'])+':pause'
+            message = (f"【ETHUSDT 实盘网格】数据读取暂停 · 第 {hold['epoch']} 轮\n"
+                       f"时间（北京时间） {beijing_time()}\n"
+                       f"读取暂不可用，已禁止新增与补单；保留净仓及原生止损。\n"
+                       f"核验截止 {beijing_time(hold['deadline_ms'])}；期间原有委托仍可能成交。")
+        else:
+            row = self.store.conn.execute("SELECT value FROM schema_meta WHERE key LIKE 'grid_read_recovery:%' ORDER BY rowid DESC LIMIT 1").fetchone()
+            if row is None:
+                return False
+            restored = json.loads(row[0])
+            token = str(restored['started_ms'])+':resume'
+            message = (f"【ETHUSDT 实盘网格】数据读取恢复 · 第 {restored['epoch']} 轮\n"
+                       f"核验时间（北京时间） {beijing_time(restored['recovered_ms'])}\n"
+                       f"两次独立核验通过，保留原轮次及配对价；当前状态 {state['state']}。")
+        key = 'grid_read_notice:'+token
+        if recovery.get(key) is not None:
+            return bool(hold)
+        clock = time.monotonic()
+        if token == getattr(self, '_read_notice_attempt', None) and clock < getattr(self, '_read_notice_after', 0):
+            return bool(hold)
+        self._read_notice_attempt, self._read_notice_after = token, clock+30
+        try:
+            if await self.alert_sender(message) is True:
+                recovery.put(key, {'sent_at_ms': int(time.time()*1000)})
+        except Exception as exc:
+            logger.warning('grid read notice deferred: type=%s', type(exc).__name__)
+        return bool(hold)
+
     async def _alert_if_needed(self):
+        if await self._read_notice_if_needed():
+            return
         state = self.store.engine_state()
         if state["state"] != "LOCKED":
             self._last_alert_token = None
@@ -355,6 +401,8 @@ class ExecutorService:
                 self._account_checked_at = None
                 # Use the existing fresh REST pause/exit policy on an exceeded budget.
                 return await self.engine.enforce_limits(epoch)
+            except ExchangeReadUnavailable:
+                raise
             except Exception:
                 self._account_checked_at = None
                 self.engine._lock('local exposure evidence unavailable')
@@ -387,6 +435,8 @@ class ExecutorService:
             if moved and state['state'] == 'ACTIVE' and state['lock_reason'] in RECOVERABLE_PAUSES:
                 await self.stream_recovery.restore(epoch, self.filters)
             return moved
+        except ExchangeReadUnavailable:
+            raise
         except Exception:
             logger.exception('grid movement handling failed')
             self.engine._lock('grid movement handling failed')
@@ -457,6 +507,7 @@ class ExecutorService:
         logger.info("grid handoff interrupted; retaining original epoch: epoch=%s", epoch)
         self.store.acknowledge_after_action(decision["decision_id"], epoch)
 
+    @protected_read_boundary('tick')
     async def tick(self):
         try:
             await self._tick()
@@ -468,12 +519,61 @@ class ExecutorService:
                 except Exception as exc:
                     logger.warning('grid signal receipt unavailable: %s', type(exc).__name__)
 
+    async def _replay_read_events(self, epoch):
+        for event in self.read_recovery.events():
+            if epoch is None:
+                normalized = await self.engine.normalize_order_event(event)
+                FillCoordinator(self.store).record(normalized)
+            else:
+                context = self.store.epoch(epoch)
+                if not context or not context['levels_json'] or self.filters is None:
+                    self.engine._lock('read event recovery has no grid context')
+                    return False
+                if not await self.engine.on_order_update(
+                        event, epoch_id=epoch,
+                        levels=tuple(Decimal(v) for v in json.loads(context['levels_json'])),
+                        filters=self.filters, stop_loss_low=Decimal(context['stop_loss_low']),
+                        stop_loss_high=Decimal(context['stop_loss_high'])):
+                    return False
+            self.read_recovery.ack_event(event)
+        return True
+
     async def _tick(self):
         now_ms = int(time.time() * 1000)
         trailing = getattr(self, 'trailing', None)
         async with self.guard:
             epoch = self.store.active_epoch_id()
             state = self.store.engine_state()
+            recovery = getattr(self, 'read_recovery', None)
+            if recovery and recovery.active():
+                if not recovery.expire(now_ms):
+                    # Act on confirmed exit signals before waiting for any API.
+                    pending_exits = self.store.pending_decisions()
+                    exit_decision = next((d for d in reversed(pending_exits)
+                        if d['state'] in EXIT_STATES and (len(pending_exits)>1 or
+                            (d.get('executable') and 0<=now_ms-d['calculated_at_ms']<=90*60_000))), None)
+                    if exit_decision:
+                        await self.engine.exit_all(epoch, trigger='signal_exit:'+exit_decision['state'])
+                        self._write_heartbeat(int(time.time()*1000))
+                        return
+                    self._risk_result = None
+                    risk = await self._risk(now_ms)
+                    if risk.status != RiskStatus.ALLOW:
+                        self.engine._lock('risk: '+','.join(risk.reasons))
+                        await self.engine.exit_all(epoch)
+                    elif self.stream.ready:
+                        if trailing and not await trailing.guard(epoch):
+                            self._write_heartbeat(int(time.time()*1000))
+                            return
+                        if await self._replay_read_events(epoch) and await self.engine.reconcile():
+                            recovery.confirm_recovery(now_ms=int(time.time()*1000))
+                    self._write_heartbeat(int(time.time()*1000))
+                    return
+                state = self.store.engine_state()
+            if recovery and recovery.events() and epoch is None and state['state']=='FLAT':
+                if not await self._replay_read_events(None):
+                    self._write_heartbeat(int(time.time()*1000))
+                    return
             if epoch is None and state["state"] == "LOCKED":
                 recoverable = self.position_recovery.can_recover(state)
                 if recoverable and self.stream.ready and self.position_recovery.due(now_ms):
@@ -486,7 +586,8 @@ class ExecutorService:
                         await self.position_recovery.check(state, risk, self.stream, int(time.time() * 1000))
                 self._write_heartbeat(int(time.time() * 1000))
                 return
-            risk = await self._risk(now_ms)
+            # Established exit intents reduce exposure and must not depend on
+            # account/income reads becoming available first.
             cleanup_wait = (state["state"] == "LOCKED" or
                             (state["state"] == "EXITING" and state["lock_reason"] ==
                              "awaiting stop terminal confirmation"))
@@ -494,18 +595,17 @@ class ExecutorService:
                     and time.monotonic() < getattr(self, "_cleanup_after", 0)):
                 self._write_heartbeat(now_ms)
                 return
-            if epoch is not None and cleanup_wait:
-                self._cleanup_after = time.monotonic() + 60
+            if epoch is not None and state['state'] in ('LOCKED','EXITING'):
+                if cleanup_wait:
+                    self._cleanup_after = time.monotonic()+60
+                await self.engine.exit_all(epoch)
+                self._write_heartbeat(int(time.time()*1000))
+                return
+            risk = await self._risk(now_ms)
             if risk.status != RiskStatus.ALLOW:
                 self.engine._lock("risk: " + ",".join(risk.reasons))
                 if epoch is not None:
                     await self.engine.exit_all(epoch)
-                self._write_heartbeat(now_ms)
-                return
-            if epoch is not None and self.store.engine_state()["state"] in ("LOCKED", "EXITING"):
-                await self.engine.exit_all(epoch)
-                # A delayed REPLAN exit must retain its pending decision.
-                # Actual stop settlement already sets its own signal cutoff.
                 self._write_heartbeat(now_ms)
                 return
             if epoch is not None and not await self._enforce_active_limits(epoch):
@@ -585,6 +685,8 @@ class ExecutorService:
                         epoch, stop_loss_low=stop_low,
                         stop_loss_high=stop_high, trigger="plan_budget"):
                     self.store.acknowledge_after_action(decision["decision_id"], epoch)
+            except ExchangeReadUnavailable:
+                raise
             except Exception as exc:
                 logger.exception("grid decision failed: %s", type(exc).__name__)
                 self.engine._lock("decision handling failed")
@@ -605,7 +707,10 @@ class ExecutorService:
                 await self._alert_if_needed()
                 await asyncio.sleep(5)
             if self.store.engine_state()["state"] != "LOCKED":
-                await self._on_reconnect()
+                try:
+                    await self._on_reconnect()
+                except ExchangeReadUnavailable:
+                    pass  # The persisted hold/exit intent is serviced by the loop.
             stream_task = asyncio.create_task(self.stream.run_forever())
             try:
                 while not self._waiting_for_operator():
@@ -650,7 +755,8 @@ def healthcheck(env: Mapping[str, str]) -> int:
         data = json.loads(path.read_text(encoding="utf-8"))
         age_ms = int(time.time() * 1000) - int(data["updated_at_ms"])
         return 0 if (0 <= age_ms <= 120_000 and data["state"] != "LOCKED"
-                     and data["risk_status"] == "ALLOW" and data["stream_ready"]) else 1
+                     and data["risk_status"] == "ALLOW" and data["stream_ready"]
+                     and not data.get("read_deferred", False)) else 1
     except (OSError, ValueError, KeyError, TypeError):
         return 1
 

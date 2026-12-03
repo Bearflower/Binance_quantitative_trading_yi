@@ -1,6 +1,7 @@
 """Serialize bounded edge moves without flattening or discarding old pairs."""
 import json
 import logging
+from .read_recovery import ExchangeReadUnavailable
 import time
 from decimal import Decimal
 
@@ -28,6 +29,8 @@ class TrailingController:
         self._last_idle_audit = {}
 
     def can_submit(self, epoch):
+        if self.engine.read_recovery.active():
+            return False
         if (self.store.engine_state()['state'] != 'ACTIVE' or self.store.active_epoch_id() != epoch
                 or self.store.stopped_epoch(epoch)):
             return False
@@ -334,6 +337,8 @@ class TrailingController:
                     if not self._record_order(cancel_id, row):
                         return self._waiting(move, RuntimeError('cancel is not terminal'))
                     log_cancel_result(intent, row, trigger=f"grid_move:{move['move_id']}", resolved_by=resolved_by)
+                except ExchangeReadUnavailable as exc:
+                    return self._waiting(move, exc)
                 except Exception as exc:
                     return self._waiting(move, exc)
             self.state.stage(move['move_id'], 'CANCELED'); move['stage'] = 'CANCELED'
@@ -438,6 +443,10 @@ class TrailingController:
                 self._record_order(client_id, row)
                 if row['status'] not in ('NEW', 'PARTIALLY_FILLED', 'FILLED'):
                     return self._waiting(move, RuntimeError('new edge order not accepted'))
+            except ExchangeReadUnavailable as exc:
+                if move['stage'] in ('SENDING','RESTORE_SENDING'):
+                    return self._waiting(move, exc)
+                raise
             except Exception as exc:
                 return self._waiting(move, exc)
             # Protect any immediate REST-discovered fills before recording the

@@ -1,6 +1,7 @@
 """Build complete PM account evidence for the pure risk guard."""
 
 import json
+from .read_recovery import ExchangeReadUnavailable
 import os
 from decimal import Decimal
 
@@ -123,6 +124,8 @@ class RiskTracker:
                     now_ms, verified=True, transfer_fingerprint=(continuity["manifest_sha256"] if continuity and day == continuity["day"] else "none"))
                 self._historical_peak = result.next_peak_equity_usdt
             return result
+        except ExchangeReadUnavailable:
+            raise
         except Exception:
             return RiskAssessment(RiskStatus.UNKNOWN_LOCKED,
                                   ("equity_or_income_evidence_unavailable",))

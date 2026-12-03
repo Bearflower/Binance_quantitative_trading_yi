@@ -6,10 +6,15 @@ other processes on the same IP; server headers provide the shared-IP backstop.
 import asyncio
 import time
 from email.utils import parsedate_to_datetime
+from contextvars import ContextVar
 from collections import deque
 import aiohttp
 from shared.binance_api import BinanceClient, BinanceAPIError
+from .read_recovery import ExchangeReadUnavailable
 from shared.readonly_client import ReadOnlyBinanceClient, ReadOnlyViolationError
+
+
+_HTTP_STATUS = ContextVar('grid_request_http_status', default=None)
 
 
 def request_weight(method, endpoint, params=None):
@@ -94,6 +99,7 @@ class GridBinanceClient(BinanceClient):
         if self.session is None or self.session.closed:
             trace = aiohttp.TraceConfig()
             async def observed(session, context, params):
+                _HTTP_STATUS.set(params.response.status)
                 self.request_budget.observe(params.response.status, params.response.headers)
             trace.on_request_end.append(observed)
             self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30),
@@ -101,13 +107,26 @@ class GridBinanceClient(BinanceClient):
                 trace_configs=[trace])
 
     async def _request_once(self, method, endpoint, params=None, signed=True):
+        reading = method.upper() == 'GET' and not getattr(self, 'observer_read_only', False)
+        if reading and not self.request_budget.has_capacity(request_weight(method, endpoint, params)):
+            raise ExchangeReadUnavailable('request_budget', endpoint=endpoint)
         await self.request_budget.acquire(request_weight(method, endpoint, params))
+        status_token = _HTTP_STATUS.set(None)
         try:
             return await super()._request_once(method, endpoint, params, signed)
-        except BinanceAPIError as exc:
-            if exc.code == -1003:
+        except Exception as exc:
+            code = exc.code if isinstance(exc, BinanceAPIError) else None
+            if code == -1003:
                 self.request_budget.observe(429, {})
+            status = getattr(exc, 'status_code', None) or getattr(exc, 'status', None) or _HTTP_STATUS.get()
+            transient = (code in (-1003, -1001, -1007)
+                         or status in (418, 429, 500, 502, 503, 504)
+                         or isinstance(exc, (asyncio.TimeoutError, aiohttp.ClientConnectionError)))
+            if reading and transient:
+                raise ExchangeReadUnavailable(type(exc).__name__, api_code=code, endpoint=endpoint) from None
             raise
+        finally:
+            _HTTP_STATUS.reset(status_token)
 
 
 class GridObserverDeferred(RuntimeError):
@@ -117,6 +136,7 @@ class GridObserverDeferred(RuntimeError):
 
 
 class GridObserverClient(ReadOnlyBinanceClient, GridBinanceClient):
+    observer_read_only = True
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.request_budget.ip_soft_limit = 1500

@@ -1,6 +1,6 @@
 # 网格终态保护单身份擦除与导出器误判过期
 
-2026-12-03，生产 executor 在北京时间07:25:59发生 `exchange reconciliation failed`，清理第16轮后空仓，但自动恢复持续等待 `protection identity unavailable`。原始异常被旧 reconcile 吞掉，无法确认最初失败类型。12月2日23:24:59的 -1003 与该锁定相隔8小时，不能当作直接因果证据。
+2026-12-03，生产 executor 在北京时间07:24:59.611锁定 `exchange reconciliation failed`，07:25:59.849主动市价清仓第16轮后，自动恢复持续等待 `protection identity unavailable`。后续深查纠正：Docker日志前缀2026-12-02T23:24:59Z是UTC，对应北京时间12月3日07:24:59，并非前晚北京时间。429/-1003（used_weight=2467）的Docker时间与grid_lock_origin.at_ms=1796253899611对齐到同一毫秒。此前“相隔8小时”的记录错误，已纠正。旧reconcile吞掉异常栈，无法还原具体调用栈，但限流、锁定、60秒冷却后清仓的证据链已对齐。
 
 根因之一：`record_protection(client_id, 'CANCELED')` 将已有 exchange_algo_id 写成NULL。修复保留已知ID并拒绝冲突ID；历史缺失只从exact clientAlgoId查询返回、所有字段匹配、已终态的STOP_MARKET/MARK_PRICE/BOTH/closePosition保护单恢复ID。所有父单检查通过后原子写入，保留审计元数据。依旧要求完整成交、净仓、全账户普通单/条件单一致，连续两次复核及现有恢复限频，不放宽硬风控。
 

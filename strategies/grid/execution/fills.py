@@ -5,6 +5,7 @@ reconcile user-stream events against REST after gaps, disconnects and restarts.
 """
 
 import hashlib
+from .read_recovery import ExchangeReadUnavailable
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_FLOOR
 from typing import Mapping, Optional, Tuple
@@ -259,6 +260,8 @@ class ProtectionCoordinator:
                         return self._exit("unresolved stop intent while flat")
                     self.store.record_protection(row["client_algo_id"], "CANCELED",
                                                  str(found.get("algoId") or row["exchange_algo_id"]))
+            except ExchangeReadUnavailable:
+                raise
             except Exception:
                 return self._exit("flat stop cleanup uncertain")
             return True
@@ -283,6 +286,8 @@ class ProtectionCoordinator:
             client_id = "eg-s-" + digest
         try:
             open_rows = await self.exchange.open_stops()
+        except ExchangeReadUnavailable:
+            raise
         except Exception:
             return self._exit("cannot confirm exchange stop protection")
         if any(row.get("symbol") != "ETHUSDT" or row.get("clientAlgoId") not in known
@@ -304,6 +309,10 @@ class ProtectionCoordinator:
             # A prepared/unknown POST is not safe to submit twice.
             try:
                 found = await self.exchange.query_stop(client_id)
+            except ExchangeReadUnavailable:
+                if existing['status']=='NEW' and existing['exchange_algo_id']:
+                    raise
+                return self._exit("stop result unknown")
             except Exception:
                 return self._exit("stop result unknown")
             if not found or found.get("algoStatus") != "NEW":
@@ -343,6 +352,8 @@ class ProtectionCoordinator:
                 await self.exchange.cancel_stop(old_id)
                 self.store.conn.execute("UPDATE protection SET status='CANCELED' WHERE client_algo_id=?",
                                         (old_id,))
+            except ExchangeReadUnavailable:
+                raise  # cancel_stop tags unavailable post-DELETE confirmation as uncertain.
             except Exception:
                 return self._exit("old stop cancellation uncertain")
         return True

@@ -11,6 +11,7 @@ from shared.readonly_client import ReadOnlyViolationError
 from .contracts import ExecutionSettings, subaccount_pm
 from .planner import ExchangeFilters
 from .request_budget import GridBinanceClient, GridObserverClient
+from .read_recovery import ExchangeReadUnavailable
 
 
 class AccountModeError(RuntimeError):
@@ -208,7 +209,10 @@ class GridExchange:
             if exc.code != -2011:
                 raise
             for attempt in range(4):
-                found = await self.query_stop(client_id)
+                try:
+                    found = await self.query_stop(client_id)
+                except ExchangeReadUnavailable:
+                    raise StopCancellationUncertain('DELETE -2011; terminal confirmation read unavailable') from None
                 if (found.get("clientAlgoId") == client_id
                         and found.get("algoStatus") in ("CANCELED", "EXPIRED", "REJECTED")
                         and not found.get("actualOrderId")):
