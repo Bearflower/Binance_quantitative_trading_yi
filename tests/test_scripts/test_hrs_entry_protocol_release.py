@@ -50,8 +50,8 @@ def test_only_exact_immutable_two_production_bases_are_overlaid(tmp_path):
             assert (f'RUN test ! -e /app/{path}' if before is None else before) in docker
             assert (folder/path).read_bytes()==(ROOT/path).read_bytes()
         assert 'DEPLOY_ID=00000301' in (folder/'VERSION').read_text()
-    assert p['services'][0]['base_image'].endswith('f7244d7dcb1476186796206a3f369c002043243102f05ae063236cd886924c61')
-    assert p['services'][1]['base_image'].endswith('1a3be1daf00120cee0d1e0d159f07a0b1c6c2484ed781f88a220991b3b0bb1c4')
+    assert p['services'][0]['base_image'].endswith('1e346b4a5651ac0c41db8bae97b77e5ef21a2f5afde5b01734d36740169ffe26')
+    assert p['services'][1]['base_image'].endswith('005f1e6a3040fbd494b2f5ce488260493a444094750fbef2a629807d40bc861b')
 
 
 @pytest.mark.parametrize('bad',['scope','hash','env','slot','container','base'])
@@ -144,13 +144,15 @@ def test_stopped_predecessor_uses_archives_for_existing_and_absence_without_star
     assert len(requests)==2 and all(method=='GET' and '/archive?path=' in url for method,url in requests)
 
 
-def test_successful_v3_bases_pin_identical_verified_reader_sources():
+def test_successful_v4_bases_pin_verified_reader_sources_and_original_contract():
     p=plan();read='ai_tuner/allocation/activity_evidence.py'
     hrs,ai=p['services']
     digest=hashlib.sha256((ROOT/read).read_bytes()).hexdigest()
     assert hrs['files'][read]==ai['files'][read]==digest
     for spec in p['services']:
-        assert all(before==hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path,before in spec['files'].items())
+        assert all(before==hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path,before in spec['files'].items()
+                   if path!='strategies/hrs/entry_protocol_contract.py')
+    assert ai['files']['strategies/hrs/entry_protocol_contract.py']=='9dd655150c0934e0cb65093b69878daba1874745f08a018cd02afedb49c12b38'
 
 
 def test_slot_cannot_replace_unexpected_existing_runtime_identity():
@@ -180,7 +182,7 @@ def test_guard_manifest_is_exact_installed_eleven_files_preserving_base_shared_c
     guard=json.loads((folder/'guard-files.json').read_text())
     assert set(guard)==set(GUARD_FILES) and len(guard)==11
     unchanged=p['untouched_guard_files']
-    assert len(unchanged)==4
+    assert len(unchanged)==5
     for path,digest in unchanged.items():
         assert guard[path]==digest
         docker=(folder/'Dockerfile').read_text()
@@ -233,3 +235,27 @@ def test_docker_inherited_reviewed_image_labels_match_strict_expected_clone(serv
     staged['Config']['Labels']['unreviewed.image.label']='drift'
     with pytest.raises(ReleaseError,match='configuration differs'):
         driver.validate_runtime(staged,body)
+
+
+
+def test_consumer_contract_patch_never_changes_approved_hrs_guard_profile(tmp_path):
+    import shutil
+    mod=load('prepare');p=plan();contract='strategies/hrs/entry_protocol_contract.py'
+    root=tmp_path/'candidate'
+    for path in set().union(*(s['files'] for s in p['services'])):
+        target=root/path;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(ROOT/path,target)
+    patched=(root/contract).read_bytes()+b'\n# equivalent Python 3.10 parsing correction\n'
+    (root/contract).write_bytes(patched)
+    mod.prepare(root,tmp_path/'build',p,dict(GITHUB_SHA='a'*40,GITHUB_RUN_NUMBER='3',GITHUB_RUN_ID='42',GITHUB_RUN_ATTEMPT='1'))
+    hrs=tmp_path/'build'/'hrs';ai=tmp_path/'build'/'ai-tuner'
+    assert contract not in p['services'][0]['files']
+    assert not (hrs/contract).exists()
+    assert 'COPY '+contract+' ' not in (hrs/'Dockerfile').read_text()
+    old='9dd655150c0934e0cb65093b69878daba1874745f08a018cd02afedb49c12b38'
+    assert p['untouched_guard_files'][contract]==old
+    assert old in (hrs/'Dockerfile').read_text()
+    guards=json.loads((hrs/'guard-files.json').read_text())
+    assert len(guards)==11 and guards[contract]==old
+    assert (ai/contract).read_bytes()==patched
+    assert 'COPY '+contract+' /app/'+contract in (ai/'Dockerfile').read_text()
+    assert json.loads((ai/'expected.json').read_text())[contract]==hashlib.sha256(patched).hexdigest()

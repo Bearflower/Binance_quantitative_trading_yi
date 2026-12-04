@@ -28,8 +28,10 @@ def normalize(value, _key=None):
     if isinstance(value, datetime) or (isinstance(value, str) and _key and (
             _key.endswith('_at') or _key in ('producer_started_at', 'event_time'))):
         if isinstance(value, str):
-            value = re.sub(r'(?<=\d{2}:\d{2}:\d{2}\.)[0-9]{1,6}(?=Z|[+-]|$)',
-                           lambda match: match[0].ljust(6, '0'), value)
+            # Docker nanoseconds truncate to the same microseconds on every
+            # reader, including Python 3.10's stricter ISO timestamp parser.
+            value = re.sub(r'(?<=\d{2}:\d{2}:\d{2}\.)[0-9]+(?=Z|[+-]|$)',
+                           lambda match: match[0][:6].ljust(6, '0'), value)
             value = datetime.fromisoformat(value.replace('Z', '+00:00'))
         if value.tzinfo is None:
             raise ValueError('aware timestamp required')
