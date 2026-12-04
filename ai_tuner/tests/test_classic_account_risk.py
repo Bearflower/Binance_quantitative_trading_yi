@@ -122,3 +122,24 @@ def test_other_account_or_revision_attribution_is_not_reused(field,value):
     proof={'ready':True,'coverage_end_ms':T,'account_id':'default','receipt_sha256':'a'*64}
     proof[field]=value
     assert apply_attribution_gate(assess_classic_risk(policy(),observation()),proof)['status']=='BLOCKED_DATA'
+
+
+def test_attribution_aging_during_capture_has_explicit_transient_reason_without_mutating_receipt():
+    from ai_tuner.monitor.classic_account_risk import assess_classic_risk, apply_attribution_gate
+    from ai_tuner.monitor.risk_incidents import transient_failure
+    proof=dict(ready=True,coverage_end_ms=T-120001,account_id='default',receipt_sha256='a'*64,pending=[])
+    r=apply_attribution_gate(assess_classic_risk(policy(),observation()),proof)
+    assert r['status']=='BLOCKED_DATA'
+    assert r['income_attribution']['reason']=='classic_native_watermark_stale'
+    assert transient_failure(r)
+    assert proof['ready'] is True and proof['pending']==[]
+
+
+@pytest.mark.parametrize('field,value',[('account_id','other'),('receipt_sha256','f'*64),('coverage_end_ms',T+1)])
+def test_stale_classification_never_hides_identity_or_future_time(field,value):
+    from ai_tuner.monitor.classic_account_risk import assess_classic_risk,apply_attribution_gate
+    from ai_tuner.monitor.risk_incidents import transient_failure
+    proof=dict(ready=True,coverage_end_ms=T-120001,account_id='default',receipt_sha256='a'*64,pending=[])
+    proof[field]=value
+    r=apply_attribution_gate(assess_classic_risk(policy(),observation()),proof)
+    assert not transient_failure(r)

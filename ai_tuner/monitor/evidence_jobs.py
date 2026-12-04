@@ -45,6 +45,10 @@ def atomic_report(path: Path, value: dict):
         temporary.unlink(missing_ok=True)
 
 
+# Bound the whole classic observation, not each individual HTTP request.
+# Leave time before the next minute tick; cancellation rolls back DB contexts.
+CLASSIC_SAMPLE_TIMEOUT_SECONDS = 45.0
+
 class EvidenceJobs:
     def __init__(self, db, pm, wallet, messenger, config, state_dir: Path):
         self.db, self.pm, self.wallet, self.messenger = db, pm, wallet, messenger
@@ -96,12 +100,8 @@ class EvidenceJobs:
         if self.classic:
             previous = self.latest_risk()
             try:
-                self._classic_policy = await read_history_acceptance(self.db, budget['account_id'])
-                attribution = None
-                if self._classic_policy is not None:
-                    from shared.accounting.classic_attribution import reconcile_classic_attribution
-                    attribution = await reconcile_classic_attribution(self.db, self.pm, acceptance=self._classic_policy)
-                result = await collect_classic_risk(self.db, self.pm, budget['account_id'], attribution=attribution)
+                result = await asyncio.wait_for(self._capture_classic_risk(budget),
+                                                timeout=CLASSIC_SAMPLE_TIMEOUT_SECONDS)
             except Exception as exc:
                 result = classic_budget_block(budget['account_id'])
                 result.update(status='SAFETY_REVIEW' if previous.get('known_breach') else 'BLOCKED_DATA',
@@ -129,6 +129,14 @@ class EvidenceJobs:
         atomic_report(self.state_dir / 'account-risk-latest.json', summary)
         await self._notify_risk(summary)
         return summary
+
+    async def _capture_classic_risk(self, budget):
+        self._classic_policy = await read_history_acceptance(self.db, budget['account_id'])
+        attribution = None
+        if self._classic_policy is not None:
+            from shared.accounting.classic_attribution import reconcile_classic_attribution
+            attribution = await reconcile_classic_attribution(self.db, self.pm, acceptance=self._classic_policy)
+        return await collect_classic_risk(self.db, self.pm, budget['account_id'], attribution=attribution)
 
     async def _notify_risk(self, summary):
         """Financial gates consume the immediate snapshot, not this notice state."""

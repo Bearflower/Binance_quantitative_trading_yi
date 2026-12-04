@@ -369,3 +369,47 @@ async def test_upgrade_keeps_legacy_delivered_alert_until_stable_recovery(tmp_pa
     await obj.sample_risk();obj.messenger.send_alert.assert_awaited_once()
     clock[0]+=60
     await obj.sample_risk();obj.messenger.send_alert.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_classic_sample_deadline_cancels_work_and_persists_block_without_immediate_notice(tmp_path,monkeypatch):
+    import asyncio
+    import shared.accounting.classic_attribution as attribution_module
+    obj=job(tmp_path); obj.classic=True
+    obj._classic_policy=SimpleNamespace(receipt_sha256='a'*64)
+    monkeypatch.setattr(m,'CLASSIC_SAMPLE_TIMEOUT_SECONDS',.01,raising=False)
+    monkeypatch.setattr(m,'read_history_acceptance',AsyncMock(return_value=obj._classic_policy))
+    cancelled=[]
+    async def waiting(*a,**kw):
+        try: await asyncio.sleep(.1)
+        finally: cancelled.append(True)
+    monkeypatch.setattr(attribution_module,'reconcile_classic_attribution',waiting)
+    collect=AsyncMock(return_value=dict(status='VERIFIED',reasons=[]))
+    monkeypatch.setattr(m,'collect_classic_risk',collect)
+    result=await obj.sample_risk()
+    assert result['status']=='BLOCKED_DATA'
+    assert result['reasons']==['classic_risk_collection_failed:TimeoutError']
+    assert cancelled==[True]
+    collect.assert_not_awaited()
+    obj.messenger.send_alert.assert_not_awaited()
+    assert json.loads((tmp_path/'account-risk-latest.json').read_text())['status']=='BLOCKED_DATA'
+
+
+@pytest.mark.asyncio
+async def test_deadline_in_native_capture_preserves_known_breach(tmp_path,monkeypatch):
+    import asyncio
+    import shared.accounting.classic_attribution as attribution_module
+    obj=job(tmp_path);obj.classic=True;obj._classic_policy=SimpleNamespace(receipt_sha256='a'*64)
+    monkeypatch.setattr(obj,'latest_risk',lambda:dict(known_breach={'id':'breach'},max_drawdown_ratio='0.06'))
+    monkeypatch.setattr(m,'CLASSIC_SAMPLE_TIMEOUT_SECONDS',.01)
+    monkeypatch.setattr(m,'read_history_acceptance',AsyncMock(return_value=obj._classic_policy))
+    monkeypatch.setattr(attribution_module,'reconcile_classic_attribution',AsyncMock(return_value={'ready':True}))
+    cancelled=[]
+    async def waiting(*a,**kw):
+        try: await asyncio.sleep(1)
+        finally: cancelled.append(True)
+    monkeypatch.setattr(m,'collect_classic_risk',waiting)
+    result=await obj.sample_risk()
+    assert result['status']=='SAFETY_REVIEW' and result['known_breach']=={'id':'breach'}
+    assert result['max_drawdown_ratio']=='0.06' and cancelled==[True]
+    obj.messenger.send_alert.assert_awaited_once()

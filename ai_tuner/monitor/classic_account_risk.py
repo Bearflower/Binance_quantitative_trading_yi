@@ -188,6 +188,19 @@ def risk_allows_allocation(risk, policy, now_ms):
 
 def apply_attribution_gate(result, attribution):
     """Persist ownership readiness alongside the financial state, before INSERT."""
+    # A receipt can be fresh when replay finishes and stale after native capture
+    # waits for request admission. Record that gate separately from the immutable
+    # receipt; never misclassify wrong identity, future time or owner rejections.
+    if (isinstance(attribution, dict) and attribution.get('ready') is True
+            and attribution.get('account_id') == result['account_id']
+            and attribution.get('receipt_sha256') == result['acceptance_sha256']
+            and not attribution.get('pending') and not attribution.get('rejected')
+            and not attribution.get('reason')
+            and type(attribution.get('coverage_end_ms')) is int
+            and type(result.get('as_of_ms')) is int
+            and result['as_of_ms'] - attribution['coverage_end_ms'] > MAX_AGE_MS):
+        attribution = dict(attribution, ready=False,
+            reason='classic_native_watermark_stale', pending=['classic_native_watermark_stale'])
     result['income_attribution'] = attribution
     end = attribution.get('coverage_end_ms') if isinstance(attribution, dict) else None
     if (not isinstance(attribution, dict) or attribution.get('ready') is not True

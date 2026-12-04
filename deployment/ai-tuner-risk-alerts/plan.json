@@ -4,21 +4,19 @@
     {
       "name": "ai-tuner",
       "container": "ai-tuner",
-      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:616da8c70c38f7ffd31d39e9bb03a00f70c79bf5f214d9ae8e7631a23febbef6",
+      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:fc1af0ef4f646726fc76da9adc60fdca467cf53012102ea2821da21715b4bb67",
       "files": {
-        "ai_tuner/monitor/evidence_jobs.py": "8986a62a58df114da14fbdd5ff299e8bde42d9487b69a626d119a65a22cacad8",
-        "scripts/reconcile_income_attribution.py": "3042f3734e1872f4d45f74c677caed25747f3f15427cac3007ecfff1682d5a3d",
-        "ai_tuner/monitor/risk_incidents.py": null
+        "ai_tuner/monitor/evidence_jobs.py": "15c3c1e66954ab3f4975b3fdfcf2f85801c3d5b19f09153e9f32b9da01a99008",
+        "ai_tuner/monitor/classic_account_risk.py": "118fc058fead3e43c8846866d518fb7d28c66e834c81141b91ab95f9b8ba2483"
       }
     },
     {
       "name": "hrs",
       "container": "trading_system-hrs",
-      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:c5fc9b2b2b0e941e7ce3f6ed8256bad6baeea2888b31e5fb2b64cb55ebe75dc8",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:344152959fd2de776bab4f6742c845319c1bb838fc9bccaddc1e25331357dd85",
       "files": {
-        "ai_tuner/monitor/evidence_jobs.py": "8986a62a58df114da14fbdd5ff299e8bde42d9487b69a626d119a65a22cacad8",
-        "scripts/reconcile_income_attribution.py": "3042f3734e1872f4d45f74c677caed25747f3f15427cac3007ecfff1682d5a3d",
-        "ai_tuner/monitor/risk_incidents.py": null
+        "ai_tuner/monitor/evidence_jobs.py": "15c3c1e66954ab3f4975b3fdfcf2f85801c3d5b19f09153e9f32b9da01a99008",
+        "ai_tuner/monitor/classic_account_risk.py": "118fc058fead3e43c8846866d518fb7d28c66e834c81141b91ab95f9b8ba2483"
       }
     }
   ]
