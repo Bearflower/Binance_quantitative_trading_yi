@@ -33,6 +33,10 @@ def verify_business(row, state):
     return None
 
 
+def source_path(spec, path):
+    return BUNDLE / path
+
+
 def require(condition,message):
     if not condition:
         raise RuntimeError(message)
@@ -207,7 +211,7 @@ def main():
                 require(metadata['Config'].get('Labels',{}).get('org.opencontainers.image.revision')==source,'镜像来源不匹配')
                 version=run('docker','run','--rm','--network','none','--entrypoint','cat',image,'/app/VERSION')
                 require(version.splitlines()==['GIT_SHA='+source,'DEPLOY_ID='+deploy_id,'BUILD_RUN_ID='+run_id,'BUILD_RUN_ATTEMPT='+attempt],'版本文件不匹配')
-                expected={p:hashlib.sha256((BUNDLE/p).read_bytes()).hexdigest() for p in spec['files']}
+                expected={p:hashlib.sha256(source_path(spec,p).read_bytes()).hexdigest() for p in spec['files']}
                 body=prepare_candidate(build_container_body(old,metadata['Id'],source),old,spec,metadata,source)
                 ident=create_container(name+'-alerts-ready-'+source[:8],body)
                 row=dict(spec=spec,old=old,new_id=ident,body=body,expected=expected,version=version,image=image,image_created=metadata['Created'])
@@ -241,7 +245,7 @@ def main():
                 logs=output.stdout+'\n'+output.stderr
                 require(not re.search(r'ModuleNotFoundError|hrs_equity_denial_not_persisted|permission denied|deadlock detected',logs,re.I),'新业务日志出现阻断异常')
                 row['md5']=run('docker','exec',name,'md5sum',*['/app/'+p for p in row['expected']])
-                require({p.removeprefix('/app/'):h for h,p in (line.split() for line in row['md5'].splitlines())}=={p:hashlib.md5((BUNDLE/p).read_bytes()).hexdigest() for p in row['expected']},'运行文件 MD5 不匹配')
+                require({p.removeprefix('/app/'):h for h,p in (line.split() for line in row['md5'].splitlines())}=={p:hashlib.md5(source_path(row['spec'],p).read_bytes()).hexdigest() for p in row['expected']},'运行文件 MD5 不匹配')
                 verify_business(row,state)
                 row['started_at']=current['State']['StartedAt']
                 row['old_retired']=inspect(old['Id'])

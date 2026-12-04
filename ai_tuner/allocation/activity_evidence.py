@@ -405,13 +405,16 @@ def project_activity_evidence(reservations, observations, fills, cursors, facts,
             continue
         if _ms(row['observed_at']) < end_ms and raw['status'] not in _TERMINAL:
             gap('entry_order_observation_stale', (sid,))
-        if not _covered(cursors, account_id, symbol, start_ms, end_ms):
-            gap('user_trades_coverage_incomplete', (sid,))
         terminal_at = raw.get('updateTime')
         if raw['status'] in _TERMINAL and (
                 _ms(row['observed_at']) < start_ms
                 or (type(terminal_at) is int and 0 < terminal_at < start_ms)):
+            # Authenticated terminal orders ended before this window. Their old
+            # symbols do not require fresh fills today; the reviewed protocol's
+            # full symbol universe is still checked independently above.
             continue
+        if not _covered(cursors, account_id, symbol, start_ms, end_ms):
+            gap('user_trades_coverage_incomplete', (sid,))
         if symbol in bad_symbols:
             continue
         matched = [f for f in fills if f['symbol'] == symbol and str(f.get('order_id')) == str(raw['orderId'])]

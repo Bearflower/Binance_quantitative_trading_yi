@@ -1,0 +1,52 @@
+"""Scoped release must preserve per-service production differences."""
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+def load(name):
+    spec = importlib.util.spec_from_file_location('trial_' + name, ROOT / 'deployment/trial-activity' / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_exact_patch_matches_main_and_preserves_other_runtime_changes():
+    module = load('patch')
+    main = (ROOT / 'ai_tuner/allocation/activity_evidence.py').read_text()
+    assert main.count(module.NEW) == 1
+    old = main.replace(module.NEW, module.OLD)
+    assert module.patch(old) == main
+    assert module.patch('# production-specific optimization\n' + old) == '# production-specific optimization\n' + main
+    for invalid in (main, old + module.OLD, ''):
+        with pytest.raises(ValueError):
+            module.patch(invalid)
+
+
+def test_build_uses_exact_base_patch_instead_of_overwriting_production_reader(tmp_path):
+    module = load('prepare')
+    plan = json.loads((ROOT / 'deployment/trial-activity/plan.json').read_text())
+    module.prepare(ROOT, tmp_path / 'build', plan, dict(
+        GITHUB_SHA='a'*40, GITHUB_RUN_NUMBER='3', GITHUB_RUN_ATTEMPT='1', GITHUB_RUN_ID='42'))
+    for spec in plan['services']:
+        folder = tmp_path / 'build' / spec['name']
+        dockerfile = (folder / 'Dockerfile').read_text()
+        assert 'FROM ' + spec['base_image'] in dockerfile
+        assert 'COPY ai_tuner/' not in dockerfile
+        assert spec['files'][module.FILE] in dockerfile and spec['after_sha256'] in dockerfile
+        assert json.loads((folder / 'expected.json').read_text()) == {module.FILE: spec['after_sha256']}
+        assert 'DEPLOY_ID=00000301' in (folder / 'VERSION').read_text()
+
+
+def test_patch_rejects_wrong_hash_without_touching_source(tmp_path):
+    target = tmp_path / 'reader.py'
+    target.write_text('original')
+    result = subprocess.run([sys.executable, str(ROOT/'deployment/trial-activity/patch.py'),
+                             str(target), '0'*64, '1'*64], capture_output=True)
+    assert result.returncode != 0
+    assert target.read_text() == 'original'

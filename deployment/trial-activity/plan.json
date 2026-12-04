@@ -1,0 +1,25 @@
+{
+  "permission_manifest_sha256": "0b4c666937ff4080e4c16dfd0274e4d1f7418bf6b749c33b725193cfab245ecb",
+  "services": [
+    {
+      "name": "ai-tuner",
+      "container": "ai-tuner",
+      "container_id": "e0e02c952d6a21149aa8900b5d9924bd26fe3095bdb5aa7fe172e05b6c7a178f",
+      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:585732c45816160f1de424cd78f517a9e80bc1e4943b845d0c62922a72f1b23d",
+      "files": {
+        "ai_tuner/allocation/activity_evidence.py": "1b30b5850dcdaefc1f01b69e8c5a41f1cc7372f77c9beef0305fc07e5e749b8e"
+      },
+      "after_sha256": "9cd9dd03a7d658c36d95d9788f4f07604fe05a179d98d6c1ccb14c1e320e01c4"
+    },
+    {
+      "name": "hrs",
+      "container": "trading_system-hrs",
+      "container_id": "2ff72b02fdf8784d95aab39a31724bde45edeee4d2e44ef7473029eb57e306a8",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:81c587c9b32030be83092af7ba98c719c296588cd76240d5d5c41b1d135ed2ba",
+      "files": {
+        "ai_tuner/allocation/activity_evidence.py": "55de95c94b3634914dbac9e0f74635989220e70ffa8ec1da02e6e92dd2ace097"
+      },
+      "after_sha256": "16f3059c83eed015661e3b5fe1f473b9162710d75c75f2d05629a60668d5ab54"
+    }
+  ]
+}

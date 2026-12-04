@@ -694,3 +694,34 @@ async def test_pg_classic_orders_keep_strategy_and_pm_provenance(pg_activity, mo
         ("hrs", "signed_pm_get_order_v1", "10"),
         *[(s, "signed_classic_get_order_v1", str(20 + i)) for i, s in enumerate(strategies)],
     ]
+
+@pytest.mark.parametrize('observed_ms,terminal_ms,expected_complete', [
+    (90, None, True),
+    (400, 90, True),
+    (400, 100, False),
+    (400, 200, False),
+])
+def test_inactive_old_symbol_needs_no_current_window_fill_cursor(
+        observed_ms, terminal_ms, expected_complete):
+    """Past terminal orders cannot expand today's reviewed entry universe."""
+    intent = reservation()
+    intent['symbol'] = 'OLDUSDT'
+    order = terminal(observation(), observed_ms)
+    order['symbol'] = 'OLDUSDT'
+    order['raw_payload']['symbol'] = 'OLDUSDT'
+    if terminal_ms is not None:
+        order['raw_payload']['updateTime'] = terminal_ms
+    order['payload_sha256'] = hashlib.sha256(json.dumps(
+        order['raw_payload'], sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    row = project([intent], [order], [], protocol_facts() + [batch(['old'])], [cursor()])
+    assert row['coverage_complete'] is expected_complete, row
+    assert ('user_trades_coverage_incomplete' in row['reasons']) is not expected_complete
+    assert row['owned_entry_fills'] == (0 if expected_complete else None)
+
+
+def test_past_terminal_order_cannot_replace_missing_protocol():
+    row = project([reservation()], [terminal(observation(), 90)], [],
+                  [batch(['old'])], [])
+    assert row['coverage_complete'] is False
+    assert row['owned_entry_fills'] is None
+    assert 'missing_protocol_cutover' in row['reasons']
