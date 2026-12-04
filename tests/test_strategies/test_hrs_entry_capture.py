@@ -31,6 +31,9 @@ def capture(monkeypatch, client):
     db = SimpleNamespace(fetch_one=AsyncMock(return_value=fact))
     monkeypatch.setattr(mod, 'runtime_claim', AsyncMock(return_value=dict(account_id='default', slot_id='hrs-main',
         generation=1, boot_id='boot', admission_id='admission', profile_hash='a'*64)))
+    monkeypatch.setattr(mod, 'persist_transport_receipt', AsyncMock(return_value=dict(
+        receipt_id='11111111-1111-1111-1111-111111111111', admitted_at='2026-12-04T00:00:00Z')), raising=False)
+    monkeypatch.setattr(mod, 'runtime_receipt_valid', lambda claim, client: True, raising=False)
     return mod, db, row, fact
 
 
@@ -248,3 +251,61 @@ async def test_actual_postgres_capture_requires_every_enabled_catalog_guard(clie
             mod.enforce_transport(client,'POST','/fapi/v1/order',order())
         source=await conn.fetchrow(mod.CAPTURE_SELECT,'default','risk_test')
         assert source['created_by']==source['capture_owner']=='postgres'
+
+
+@pytest.mark.asyncio
+async def test_durable_transport_receipt_commits_before_scope_and_http(client,capture,monkeypatch):
+    mod,db,row,fact=capture
+    events=[]
+    async def persisted(db_arg,client_arg,row_arg,claim_arg,source_arg,**kwargs):
+        assert db_arg is db and client_arg is client
+        assert row_arg==row and source_arg==fact
+        assert kwargs==dict(side='SELL',order_type='LIMIT')
+        events.append('committed')
+        return dict(receipt_id='11111111-1111-1111-1111-111111111111')
+    monkeypatch.setattr(mod,'persist_transport_receipt',persisted)
+    async def transport(*args,**kwargs):
+        assert events==['committed']
+        events.append('http')
+        return {}
+    monkeypatch.setattr(BinanceClient,'_request_once',transport)
+    async with mod.capture_entry(db,client,row,side='SELL',order_type='LIMIT') as receipt:
+        assert receipt.proof['receipt_id']=='11111111-1111-1111-1111-111111111111'
+        assert receipt.claim['slot_id']=='hrs-main'
+        await client._request_once('POST','/fapi/v1/order',order())
+    assert events==['committed','http']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure',[RuntimeError('commit failed'),LocalOrderValidationError('duplicate receipt')])
+async def test_durable_transport_receipt_failure_marks_unsent_and_never_http(client,capture,monkeypatch,failure):
+    from shared.order_submission_authorization import bind_submission_authorization
+    mod,db,row,_=capture
+    monkeypatch.setattr(mod,'persist_transport_receipt',AsyncMock(side_effect=failure))
+    base=AsyncMock();monkeypatch.setattr(BinanceClient,'_request_once',base)
+    with bind_submission_authorization(AsyncMock()) as attempt:
+        with pytest.raises(LocalOrderValidationError):
+            async with mod.capture_entry(db,client,row,side='SELL',order_type='LIMIT'):
+                await client._request_once('POST','/fapi/v1/order',order())
+        assert attempt.denied_before_transport and not attempt.transport_started
+    base.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('method,endpoint',[('POST','/fapi/v1/listenKey'),('PUT','/fapi/v1/listenKey'),
+    ('POST','/papi/v1/listenKey'),('PUT','/papi/v1/listenKey')])
+async def test_exact_listen_key_lifecycle_is_non_entry_control(client,monkeypatch,method,endpoint):
+    base=AsyncMock(return_value={});monkeypatch.setattr(BinanceClient,'_request_once',base)
+    await client._request_once(method,endpoint,{})
+    base.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_fenced_runtime_receipt_denied_before_preparation(client,capture,monkeypatch):
+    mod,db,row,_=capture
+    base=AsyncMock();monkeypatch.setattr(BinanceClient,'_request_once',base)
+    async with mod.capture_entry(db,client,row,side='SELL',order_type='LIMIT'):
+        monkeypatch.setattr(mod,'runtime_receipt_valid',lambda claim,client:False)
+        with pytest.raises(LocalOrderValidationError,match='runtime_fenced'):
+            await client._request_once('POST','/fapi/v1/order',order())
+    base.assert_not_awaited()

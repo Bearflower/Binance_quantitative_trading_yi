@@ -15,6 +15,7 @@ _ALGO = {'/fapi/v1/algoOrder', '/papi/v1/um/algo/order'}
 _SETTINGS = {'/fapi/v1/leverage', '/papi/v1/um/leverage', '/fapi/v1/marginType',
              '/papi/v1/um/marginType', '/fapi/v1/positionSide/dual',
              '/papi/v1/um/positionSide/dual', '/fapi/v1/multiAssetsMargin'}
+_LISTEN_KEYS = {'/fapi/v1/listenKey', '/papi/v1/listenKey'}
 _scope = ContextVar('hrs_entry_capture', default=None)
 
 # Query the actual catalogs, not a producer-authored audit flag. The INSERT
@@ -42,6 +43,16 @@ WHERE f.account_id=$1 AND f.kind IN ('intent','intent_state')
 async def runtime_claim(db, client):
     from .entry_protocol_runtime import runtime_claim as claim
     return await claim(db, client)
+
+
+async def persist_transport_receipt(db, client, row, claim, source_fact, *, side, order_type):
+    from .entry_protocol_runtime import persist_transport_receipt as persist
+    return await persist(db, client, row, claim, source_fact, side=side, order_type=order_type)
+
+
+def runtime_receipt_valid(claim, client):
+    from .entry_protocol_runtime import runtime_receipt_valid as valid
+    return valid(claim, client)
 
 
 def _deny(reason):
@@ -88,6 +99,8 @@ class _Receipt:
     slot: str
     task: object
     binding: tuple
+    claim: dict
+    proof: dict
     active: bool = True
     used: bool = False
 
@@ -126,7 +139,11 @@ async def capture_entry(db, client, row, *, side, order_type):
                 or _number(payload.get('price')) != _number(saved.get('price'))
                 or _object(payload.get('geometry')) != geometry):
             _deny('captured_geometry_changed')
-        receipt = _Receipt(client, account, slot, asyncio.current_task(), binding)
+        proof = await persist_transport_receipt(db, client, saved, claim, source,
+                                                side=side, order_type=order_type)
+        if not isinstance(proof, dict) or not proof.get('receipt_id'):
+            _deny('transport_receipt_unproven')
+        receipt = _Receipt(client, account, slot, asyncio.current_task(), binding, claim, proof)
     except BaseException as exc:
         reject_before_transport('POST', '/fapi/v1/order', params)
         if isinstance(exc, Exception) and not isinstance(exc, LocalOrderValidationError):
@@ -177,6 +194,8 @@ def enforce_transport(client, method, endpoint, params):
             return
         if method == 'POST' and endpoint in _SETTINGS:
             return
+        if method in ('POST', 'PUT') and endpoint in _LISTEN_KEYS:
+            return
         if method != 'POST' or endpoint not in _ORDINARY | _ALGO:
             _deny('unsupported_write')
         if _protective(params):
@@ -189,6 +208,8 @@ def enforce_transport(client, method, endpoint, params):
                 or receipt.account != client.entry_capture_account_id
                 or receipt.slot != client.entry_capture_slot):
             _deny('scope_missing_or_invalid')
+        if runtime_receipt_valid(receipt.claim, client) is not True:
+            _deny('runtime_fenced')
         if _binding(params) != receipt.binding:
             _deny('wire_geometry_changed')
         receipt.used = True
