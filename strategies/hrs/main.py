@@ -22,10 +22,38 @@ from strategies.hrs.equity_service import HrsEquityService
 from strategies.hrs.funding_inventory import FundingInventoryCollector
 from strategies.hrs.protection_observer import ProtectionObserver
 from strategies.hrs.cutover_state import verify_classic_restore
+from strategies.hrs.entry_protocol_runtime import runtime_claim as claim_entry_protocol_runtime
 from ai_tuner.snapshots.repository import SnapshotRepository
 
 
 logger = structlog.get_logger()
+entry_protocol_sleep = asyncio.sleep
+
+
+async def run_entry_protocol_registrar(db, client):
+    """Claim this process even without signals; never generate orders or policy."""
+    previous = None
+    while True:
+        try:
+            # runtime_claim commits on a separate pool connection. The account
+            # fence makes its idle boot claim serial with entries/publication.
+            async with db.pool.acquire() as conn:
+                async with conn.transaction():
+                    await conn.execute('SELECT pg_advisory_xact_lock(hashtextextended($1,7183))',
+                                       client.entry_capture_account_id)
+                    claim = await claim_entry_protocol_runtime(db, client)
+            state = ('ready', claim['generation'], claim['boot_id'])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Do not stop position exits, and do not expose database/key details.
+            state = ('unavailable', type(exc).__name__)
+        if state != previous:
+            logger.info('hrs_entry_protocol_runtime_state', state=state[0],
+                        generation=state[1] if state[0]=='ready' else None,
+                        reason_type=state[1] if state[0]!='ready' else None)
+            previous = state
+        await entry_protocol_sleep(15)
 
 
 def validate_equity_gate_configuration():
@@ -99,6 +127,10 @@ async def run_with_equity_service(strategy,db_manager,binance_client):
 async def run_with_protection_observer(strategy, db_manager, binance_client):
     recorder = getattr(strategy, 'decision_recorder', None)
     task = None
+    registrar = None
+    if getattr(binance_client, 'entry_capture_slot', None):
+        registrar = asyncio.create_task(run_entry_protocol_registrar(db_manager, binance_client),
+                                        name='hrs-entry-protocol-registrar')
     if recorder is not None:
         try:
             observer = ProtectionObserver(db_manager, binance_client, recorder,
@@ -109,9 +141,11 @@ async def run_with_protection_observer(strategy, db_manager, binance_client):
     try:
         return await run_with_equity_service(strategy, db_manager, binance_client)
     finally:
-        if task is not None:
-            task.cancel()
-            cleanup = asyncio.gather(task, return_exceptions=True)
+        tasks = [item for item in (task, registrar) if item is not None]
+        if tasks:
+            for item in tasks:
+                item.cancel()
+            cleanup = asyncio.gather(*tasks, return_exceptions=True)
             try:
                 await asyncio.shield(cleanup)
             except asyncio.CancelledError:
@@ -178,6 +212,16 @@ async def main():
             max_pool_size=int(os.getenv("DATABASE_MAX_POOL_SIZE", "20")),
         )
 
+        # Evidence commits must not compete for connections held by concurrent
+        # policy submissions waiting on the account fence.
+        entry_protocol_db = None
+        if getattr(binance_client, 'entry_capture_slot', None):
+            entry_protocol_db = DatabaseManager(
+                host=os.getenv('DATABASE_HOST'), port=int(os.getenv('DATABASE_PORT','5432')),
+                database=os.getenv('DATABASE_NAME'), user=os.getenv('DATABASE_USER'),
+                password=os.getenv('DATABASE_PASSWORD'), min_pool_size=1, max_pool_size=2)
+            db_manager.entry_protocol_db = entry_protocol_db
+
         snapshot_db_manager = None
         snapshot_db_user = os.getenv("AI_TUNER_SNAPSHOT_DB_USER")
         snapshot_db_password = os.getenv("AI_TUNER_SNAPSHOT_DB_PASSWORD")
@@ -230,10 +274,17 @@ async def main():
             logger.info("交易记录器初始化完成", strategy="HRS策略")
 
             try:
+                if entry_protocol_db is not None:
+                    try:
+                        await entry_protocol_db.connect()
+                    except Exception as exc:
+                        logger.warning('hrs_entry_protocol_storage_unavailable', error_type=type(exc).__name__)
                 await strategy.initialize()
                 logger.info("策略初始化完成，开始运行")
                 await run_with_protection_observer(strategy,db_manager,binance_client)
             finally:
+                if entry_protocol_db is not None:
+                    await entry_protocol_db.disconnect()
                 if snapshot_db_manager is not None:
                     await snapshot_db_manager.disconnect()
                 await db_manager.disconnect()
