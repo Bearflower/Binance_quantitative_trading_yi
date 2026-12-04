@@ -72,10 +72,14 @@ def validate_candidate_metadata(metadata,spec,source):
 
 def configure_driver():
     driver=load('hrs_protocol_activation_driver',ROOT/'deployment/ai-tuner-risk-alerts/activate.py')
+    plan=json.loads((ROOT/'deployment/hrs-entry-protocol/plan.json').read_text())
     original=driver.verify_predecessor
     def predecessor(old,spec):
         driver.require(old['Id']==spec['container_id'],'reviewed predecessor container changed')
         original(old,spec)
+        if spec['name']=='hrs':
+            driver.require(driver.sources(old['Id'],plan['untouched_guard_files'])==plan['untouched_guard_files'],
+                           'untouched guard source drift')
     driver.PLAN_RELATIVE='deployment/hrs-entry-protocol/plan.json';driver.STATE_PREFIX='hrs-entry-protocol-'
     driver.verify_predecessor=predecessor
     # The following hook supplies the complete scoped clone, bypassing the

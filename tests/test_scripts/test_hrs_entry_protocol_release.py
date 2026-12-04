@@ -150,3 +150,43 @@ def test_candidate_metadata_requires_this_service_base_and_ci_revision(field):
     if field=='created':meta['Created']=''
     else:meta['Config']['Labels'][key[field]]='wrong'
     with pytest.raises(RuntimeError,match='metadata'):mod.validate_candidate_metadata(meta,s,'a'*40)
+
+
+def test_guard_manifest_is_exact_installed_eleven_files_preserving_base_shared_client(tmp_path):
+    from strategies.hrs.entry_protocol_contract import GUARD_FILES
+    mod=load('prepare');p=plan()
+    mod.prepare(ROOT,tmp_path/'build',p,dict(GITHUB_SHA='a'*40,GITHUB_RUN_NUMBER='3',GITHUB_RUN_ID='42',GITHUB_RUN_ATTEMPT='1'))
+    folder=tmp_path/'build'/'hrs'
+    guard=json.loads((folder/'guard-files.json').read_text())
+    assert set(guard)==set(GUARD_FILES) and len(guard)==11
+    unchanged=p['untouched_guard_files']
+    assert len(unchanged)==4
+    for path,digest in unchanged.items():
+        assert guard[path]==digest
+        docker=(folder/'Dockerfile').read_text()
+        assert digest in docker and 'sha256sum /app/'+path in docker
+        assert 'COPY '+path+' ' not in docker
+        assert not (folder/path).exists()
+    assert guard['shared/binance_api.py']=='b0e075ca586e9f55ea06536ec1f09691bf5eea7c07d4963459671893cedb9421'
+    assert guard['shared/binance_api.py']!=hashlib.sha256((ROOT/'shared/binance_api.py').read_bytes()).hexdigest()
+    for path in set(GUARD_FILES)-set(unchanged):
+        assert guard[path]==hashlib.sha256((ROOT/path).read_bytes()).hexdigest()
+    assert not (tmp_path/'build'/'ai-tuner'/'guard-files.json').exists()
+
+
+@pytest.mark.parametrize('bad',['missing','extra','invalid'])
+def test_guard_base_manifest_must_pin_exact_unchanged_paths(bad):
+    mod=load('prepare');p=plan();pins=p['untouched_guard_files']
+    if bad=='missing':pins.pop('shared/binance_api.py')
+    elif bad=='extra':pins['shared/other.py']='a'*64
+    else:pins['shared/binance_api.py']=None
+    with pytest.raises(RuntimeError,match='guard'):mod.validate(p)
+
+
+def test_predecessor_unchanged_guard_drift_blocks_activation(monkeypatch):
+    mod=load('activate');driver=mod.configure_driver();p=plan();spec=p['services'][0]
+    old={'Id':spec['container_id'],'Image':'sha256:'+'e'*64,'State':{'Running':True}}
+    monkeypatch.setattr(driver,'run',lambda *a,**k:json.dumps([{'Id':old['Image'],'RepoDigests':[spec['base_image']]}]))
+    observed=dict(p['untouched_guard_files']);observed['shared/binance_api.py']='a'*64
+    monkeypatch.setattr(driver,'sources',lambda *args:observed)
+    with pytest.raises(RuntimeError,match='guard'):driver.verify_predecessor(old,spec)

@@ -14,6 +14,8 @@ HRS = tuple('strategies/hrs/'+name+'.py' for name in
 FILES = {'hrs': set(COMMON+HRS), 'ai-tuner': set(COMMON)}
 SERVICES = {'hrs':'trading_system-hrs','ai-tuner':'ai-tuner'}
 SLOT_KEY = 'HRS_ENTRY_PROTOCOL_SLOT'
+UNTOUCHED = {'shared/binance_api.py','shared/order_submission_authorization.py',
+             'shared/entry_risk_policy.py','strategies/hrs/decision_capture.py'}
 
 
 def require(value, message):
@@ -21,6 +23,10 @@ def require(value, message):
 
 
 def validate(plan):
+    guards=plan.get('untouched_guard_files')
+    require(isinstance(guards,dict) and set(guards)==UNTOUCHED
+            and all(isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for h in guards.values()),
+            'invalid untouched guard manifest')
     require(re.fullmatch('[a-f0-9]{64}',plan.get('permission_manifest_sha256','')), 'invalid permission manifest pin')
     require(len(plan['services'])==2 and {s['name'] for s in plan['services']}==set(SERVICES),'exact two-service scope required')
     for spec in plan['services']:
@@ -48,6 +54,9 @@ def prepare(root, output, plan, env):
     for spec in plan['services']:
         folder=output/spec['name'];folder.mkdir(parents=True,exist_ok=False)
         lines=['FROM '+spec['base_image']];hashes={}
+        if spec['name']=='hrs':
+            for path,digest in sorted(plan['untouched_guard_files'].items()):
+                lines.append('RUN test "$(sha256sum /app/'+path+' | cut -d\' \' -f1)" = '+digest)
         for path,before in spec['files'].items():
             target=folder/path;target.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(root/path,target)
@@ -61,6 +70,10 @@ def prepare(root, output, plan, env):
                 'LABEL codex.hrs_entry_protocol.base_image='+spec['base_image']]
         (folder/'Dockerfile').write_text('\n'.join(lines)+'\n')
         (folder/'expected.json').write_text(json.dumps(hashes,sort_keys=True))
+        if spec['name']=='hrs':
+            guard=dict(plan['untouched_guard_files'])
+            guard.update({p:hashes[p] for p in HRS+('strategies/hrs/entry_protocol_contract.py',)})
+            (folder/'guard-files.json').write_text(json.dumps(guard,sort_keys=True))
 
 
 if __name__=='__main__':

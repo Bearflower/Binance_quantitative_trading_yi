@@ -33,5 +33,11 @@
       },
       "runtime_env": {}
     }
-  ]
+  ],
+  "untouched_guard_files": {
+    "shared/binance_api.py": "b0e075ca586e9f55ea06536ec1f09691bf5eea7c07d4963459671893cedb9421",
+    "strategies/hrs/decision_capture.py": "7f7fec668f6e97a080a3f713b3f21347e933402712f9bfa0d053329c793c0919",
+    "shared/order_submission_authorization.py": "8746b9d74fb5bec3538b2a8730b008d757895fa3fc115ce0c32fd13330050dad",
+    "shared/entry_risk_policy.py": "37ac36fe8fd78cd64fdcc8077a7acd6b4020b9dfb780527c904ff8090d4e3c23"
+  }
 }
