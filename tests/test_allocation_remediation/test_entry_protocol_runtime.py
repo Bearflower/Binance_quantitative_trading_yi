@@ -11,6 +11,27 @@ from shared.binance_api import LocalOrderValidationError
 from tests.test_allocation_remediation.test_entry_protocol_storage import protocol_db,admit,DSN
 
 
+@pytest.mark.parametrize('unified,mode,valid',[
+    (False,'classic_um',True),(True,'portfolio_margin',True),
+    (False,'portfolio_margin',False),(True,'classic_um',False),(False,None,False)])
+def test_profile_binds_actual_client_account_mode(monkeypatch,unified,mode,valid):
+    from strategies.hrs import entry_protocol_runtime as mod
+    slot='11111111-1111-4111-8111-111111111111'
+    client=SimpleNamespace(entry_capture_account_id='default',entry_capture_slot=slot,use_unified_account=unified)
+    monkeypatch.setattr(mod,'_credential_fingerprint',lambda c:'b'*64)
+    monkeypatch.setattr(mod,'Path',lambda p:SimpleNamespace(read_text=lambda:slot))
+    profile=dict(source_version=mod.VERSION,account_id='default',credential_fingerprint='b'*64,
+        guard_files=mod.profile_fingerprint(mod.ROOT),host_boot_id=slot,release_sha='a'*40,
+        installation_baseline_digest='a'*64,daemon_epoch='c'*64,reviewed_by='unit-reviewer',account_mode=mode)
+    profile['profile_hash']=mod.profile_digest(profile)
+    row=dict(profile=profile,profile_kind='capture_boundary',profile_owner='postgres',profile_hash=profile['profile_hash'])
+    if valid:
+        mod._validate_profile(row,client)
+    else:
+        with pytest.raises(LocalOrderValidationError,match='profile_identity'):
+            mod._validate_profile(row,client)
+
+
 @pytest_asyncio.fixture
 async def runtime_db(protocol_db,monkeypatch):
     from strategies.hrs import entry_protocol_runtime as mod

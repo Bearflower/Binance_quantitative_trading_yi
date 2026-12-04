@@ -85,6 +85,8 @@ def _validate_profile(admission, client):
             or admission['profile_owner'] not in ('postgres','trading_migration_admin','trading_bootstrap_admin')
             or body.get('source_version') != VERSION or body.get('account_id') != account
             or body.get('credential_fingerprint') != _credential_fingerprint(client)
+            or type(getattr(client, 'use_unified_account', None)) is not bool
+            or body.get('account_mode') != ('portfolio_margin' if client.use_unified_account else 'classic_um')
             or body.get('profile_hash') != admission['profile_hash']
             or profile_digest(body) != admission['profile_hash']
             or not body.get('reviewed_by')
