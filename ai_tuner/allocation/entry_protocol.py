@@ -1,0 +1,204 @@
+"""Independent fail-closed recomputation of managed HRS protocol certificates.
+
+Transport receipts authorize a pre-HTTP attempt; they never establish execution.
+The managed-host admission discipline is the explicit trust boundary.
+"""
+from datetime import datetime
+from decimal import Decimal
+import re
+from uuid import UUID
+from strategies.hrs.entry_protocol_contract import (
+    CERT_VERSION, VERSION, GUARD_FILES, digest, normalize, profile_digest,
+)
+
+REVIEWER = 'entry_protocol_reviewer'
+
+
+def _require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def _ms(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    _require(isinstance(value, datetime) and value.tzinfo is not None, 'aware timestamp required')
+    return int(value.timestamp() * 1000)
+
+
+def _hex(value, size=64):
+    return isinstance(value, str) and re.fullmatch('[0-9a-f]{%d}' % size, value) is not None
+
+
+def _uuid(value):
+    return str(UUID(str(value)))
+
+
+def _prefix(rows, account, time_key, cutoff, identity):
+    result, seen = [], set()
+    for original in rows:
+        row = normalize(dict(original))
+        if row.get('account_id') != account:
+            continue
+        key = tuple(str(row[k]) for k in identity)
+        _require(key not in seen, 'duplicate immutable identity')
+        seen.add(key)
+        if _ms(row[time_key]) <= cutoff:
+            result.append(row)
+    return sorted(result, key=lambda row: tuple(str(row[k]) for k in identity))
+
+
+def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start_ms,
+                      end_ms, cutoff_ms, reviewed_by='host-entry-protocol-reviewer-v2'):
+    _require(all(type(v) is int for v in (start_ms, end_ms, cutoff_ms))
+             and 0 <= start_ms < end_ms and cutoff_ms >= end_ms + 120000, 'invalid horizon')
+    _require(isinstance(reviewed_by, str) and reviewed_by.strip(), 'reviewer required')
+    facts = [normalize(dict(f)) for f in facts]
+    # Reject conflicting or repeated source identities rather than silently selecting one.
+    keys = [(f.get('account_id'), str(f.get('id'))) for f in facts]
+    _require(len(set(keys)) == len(keys), 'duplicate source identity')
+    anchors = [f for f in facts if f.get('account_id') == account_id
+               and str(f.get('id')) == str(boundary_id) and f.get('kind') == 'capture_boundary']
+    _require(len(anchors) == 1, 'profile anchor missing')
+    boundary = anchors[0]
+    profile = boundary['payload']
+    _require(boundary.get('created_by') not in (None, 'trading_user', REVIEWER)
+             and _ms(boundary['observed_at']) < start_ms, 'privileged prospective anchor required')
+    _require(profile.get('source_version') == VERSION and profile.get('account_id') == account_id
+             and _hex(profile.get('credential_fingerprint'))
+             and profile.get('reviewed_by') and _hex(profile.get('release_sha'), 40)
+             and _hex(profile.get('installation_baseline_digest'))
+             and _hex(profile.get('daemon_epoch')) and _uuid(profile.get('host_boot_id'))
+             and isinstance(profile.get('guard_files'), dict)
+             and set(profile['guard_files']) == set(GUARD_FILES)
+             and all(_hex(v) for v in profile['guard_files'].values())
+             and profile.get('profile_hash') == profile_digest(profile), 'invalid enforced profile')
+    intents = []
+    clients = set()
+    for fact in facts:
+        if fact.get('account_id') != account_id or fact.get('kind') not in ('intent', 'legacy_intent'):
+            continue
+        payload = fact['payload']
+        if payload.get('strategy_id') != 'hrs' or _ms(fact['observed_at']) > cutoff_ms:
+            continue
+        _require(payload.get('account_id') == account_id and payload.get('client_order_id')
+                 and isinstance(payload.get('symbol'), str) and payload['symbol'].strip()
+                 and fact.get('created_by') not in (None, 'trading_user', REVIEWER)
+                 and Decimal(payload.get('quantity', '0')) > 0, 'invalid intent identity')
+        client = payload['client_order_id']
+        _require(client not in clients, 'duplicate intent identity')
+        clients.add(client)
+        intents.append(fact)
+    intents.sort(key=lambda f: int(f['id']))
+    evidence = runtime_evidence or {}
+    admissions = _prefix(evidence.get('admissions', []), account_id, 'admitted_at', cutoff_ms, ('slot_id', 'generation'))
+    boots = _prefix(evidence.get('boots', []), account_id, 'claimed_at', cutoff_ms, ('slot_id', 'generation'))
+    events = _prefix(evidence.get('events', []), account_id, 'observed_at', cutoff_ms, ('event_key',))
+    transports = _prefix(evidence.get('transports', []), account_id, 'admitted_at', cutoff_ms, ('receipt_id',))
+    _require(admissions and boots, 'admission and exclusive boot required')
+    by_runtime = {}
+    for row in admissions:
+        key = (_uuid(row['slot_id']), row['generation'])
+        _require(type(row['generation']) is int and row['generation'] > 0
+                 and row.get('created_by') == REVIEWER and _hex(row.get('container_id'))
+                 and str(row.get('profile_boundary_id')) == str(boundary_id)
+                 and row.get('profile_hash') == profile['profile_hash']
+                 and row.get('credential_fingerprint') == profile['credential_fingerprint']
+                 and _ms(row['producer_started_at']) <= _ms(row['admitted_at']), 'unreviewed runtime')
+        by_runtime[key] = row
+    by_boot = {}
+    for row in boots:
+        key = (_uuid(row['slot_id']), row['generation'])
+        _uuid(row['boot_id'])
+        _require(key in by_runtime and row.get('created_by') == 'trading_user'
+                 and row.get('credential_fingerprint') == profile['credential_fingerprint']
+                 and _ms(row['claimed_at']) >= _ms(by_runtime[key]['admitted_at']), 'invalid boot')
+        by_boot[key] = row
+    _require(set(by_runtime) == set(by_boot), 'unclaimed runtime')
+    # Negative evidence remains authoritative even when discovered after the committed cutoff.
+    for original in evidence.get('events', []):
+        row = normalize(dict(original))
+        if row.get('account_id') != account_id:
+            continue
+        if _ms(row['observed_at']) > cutoff_ms and row.get('kind') in ('observed', 'stopped'):
+            continue
+        _require(row.get('created_by') == REVIEWER and _hex(row.get('event_key'))
+                 and (row.get('slot_id'), row.get('generation')) in by_runtime
+                 and row.get('kind') in ('observed', 'stopped', 'missing', 'source_denied', 'continuity_gap'), 'invalid lifecycle event')
+        at = _ms(row['event_time'])
+        _require(_ms(row['observed_at']) >= at, 'future lifecycle event')
+        if row['kind'] in ('missing', 'source_denied', 'continuity_gap'):
+            payload = row.get('payload') or {}
+            left = payload.get('start_ms', at)
+            right = payload.get('end_ms', cutoff_ms)
+            _require(type(left) is int and type(right) is int and left <= right, 'invalid gap')
+            _require(right < start_ms or left >= end_ms, 'runtime continuity lost')
+        if row['kind'] == 'stopped':
+            _require(not start_ms <= at < end_ms, 'runtime stopped within interval')
+    for key, row in by_runtime.items():
+        stopped_before = any(e['kind'] == 'stopped' and e['slot_id'] == key[0]
+                             and e['generation'] == key[1] and _ms(e['event_time']) < start_ms
+                             and (e.get('payload') or {}).get('restart_disabled') is True
+                             for e in events)
+        _require(stopped_before or any(e['kind'] == 'observed' and e['slot_id'] == key[0]
+                     and e['generation'] == key[1] and _ms(e['event_time']) >= end_ms
+                     for e in events), 'terminal runtime observation missing')
+        predecessors = [r for k, r in by_runtime.items() if k[0] == key[0] and k[1] < key[1]]
+        if predecessors:
+            predecessor = max(predecessors, key=lambda r: r['generation'])
+            _require(any(e['kind'] == 'stopped' and e['slot_id'] == key[0]
+                         and e['generation'] == predecessor['generation']
+                         and (e.get('payload') or {}).get('restart_disabled') is True
+                         and _ms(e['event_time']) <= _ms(row['admitted_at']) for e in events), 'unsafe rearm')
+        _require(_ms(row['admitted_at']) <= start_ms and _ms(by_boot[key]['claimed_at']) <= start_ms,
+                 'runtime not eligible at interval start')
+    intent_by_id = {str(f['id']): f for f in facts
+                    if f.get('account_id') == account_id and f.get('kind') in ('intent', 'intent_state')
+                    and f['payload'].get('strategy_id') == 'hrs'
+                    and _ms(f['observed_at']) <= cutoff_ms}
+    transport_clients = set()
+    for row in transports:
+        key = (row.get('slot_id'), row.get('generation'))
+        fact = intent_by_id.get(str(row.get('intent_fact_id')))
+        _require(fact and key in by_boot and row.get('boot_id') == by_boot[key]['boot_id']
+                 and row.get('profile_hash') == profile['profile_hash']
+                 and row.get('created_by') == 'trading_user'
+                 and row.get('client_order_id') not in transport_clients
+                 and _ms(row['admitted_at']) >= max(_ms(fact['observed_at']), _ms(by_boot[key]['claimed_at'])), 'invalid transport attribution')
+        p = fact['payload']
+        _require(fact.get('created_by') not in (None, 'trading_user', REVIEWER)
+                 and p.get('state') == 'submitting' and p.get('client_order_id') in clients,
+                 'transport requires committed submitting intent')
+        geometry = p.get('geometry') or {}
+        side = str(geometry.get('side') or geometry.get('direction') or '').upper()
+        side = {'LONG': 'BUY', 'SHORT': 'SELL'}.get(side, side)
+        _require(row.get('client_order_id') == p['client_order_id'] and row.get('symbol') == p['symbol']
+                 and row.get('quantity') == p.get('quantity') and row.get('side') == side
+                 and row.get('order_type') in ('MARKET', 'LIMIT')
+                 and (row['order_type'] != 'LIMIT' or row.get('limit_price') == geometry.get('price')), 'transport intent mismatch')
+        transport_clients.add(row['client_order_id'])
+    body = dict(version=CERT_VERSION, account_id=account_id, strategy_ids=['hrs'], capture_boundary_id=boundary_id,
+                profile_hash=profile['profile_hash'], baseline_digest=profile['installation_baseline_digest'],
+                trust_scope='managed_hrs_runtime_admission_v2', symbol_scope='captured_intent_prefix',
+                start_ms=start_ms, end_ms=end_ms, cutoff_ms=cutoff_ms, horizon_method='account_advisory_7183',
+                reviewed_by=reviewed_by, all_entry_paths_before_submit=True, symbol_universe_complete=True,
+                symbols=sorted({f['payload']['symbol'] for f in intents}), intent_count=len(intents),
+                intent_sha256=digest(intents), runtime_sha256=digest(dict(admissions=admissions, boots=boots, events=events)),
+                transport_count=len(transports), transport_sha256=digest(transports))
+    return dict(body, source_id='entry-protocol-v2:sha256:' + digest(body))
+
+
+def validate_certificate(fact, facts, runtime_evidence, account_id):
+    try:
+        fact = normalize(dict(fact))
+        proof = fact['payload']
+        _require(fact.get('account_id') == account_id and fact.get('kind') == 'protocol_window'
+                 and fact.get('created_by') == REVIEWER and proof.get('version') == CERT_VERSION
+                 and proof.get('cutoff_ms') <= _ms(fact['observed_at']), 'untrusted certificate')
+        expected = build_certificate(facts, runtime_evidence, account_id=account_id,
+                                     boundary_id=proof['capture_boundary_id'], start_ms=proof['start_ms'],
+                                     end_ms=proof['end_ms'], cutoff_ms=proof['cutoff_ms'], reviewed_by=proof['reviewed_by'])
+        _require(proof == expected, 'certificate drift')
+        return proof
+    except (ValueError, TypeError, KeyError, ArithmeticError):
+        return None

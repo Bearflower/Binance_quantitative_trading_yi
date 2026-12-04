@@ -29,6 +29,8 @@ import uuid
 
 from shared.accounting.account_cutover import FILL_SOURCES, account_cutover_ms, coverage_watermark
 from shared.readonly_client import ReadOnlyBinanceClient
+from ai_tuner.allocation.entry_protocol import validate_certificate
+from strategies.hrs.entry_protocol_contract import CERT_VERSION
 
 STRATEGIES = frozenset(('btc_eth', 'btc_eth_aggressive', 'hrs', 'new_coin'))
 SOURCE = 'signed_pm_get_order_v1'
@@ -108,7 +110,7 @@ def _covered(cursors, account, symbol, start, end):
     return coverage_watermark(cursors, account, start, end, FILL_SOURCES, None, symbol) >= end
 
 
-def _entry_role(raw, fill, fills, cursors, facts, account, end):
+def _entry_role(raw, fill, fills, cursors, flat_by_symbol, account, end):
     """Return True only for exposure-increasing fills, False for verified closes."""
     if _bool(raw.get('reduceOnly')) is not False or _bool(raw.get('closePosition', False)) is not False:
         return None
@@ -120,10 +122,7 @@ def _entry_role(raw, fill, fills, cursors, facts, account, end):
     target_ms = _ms(fill['trade_time_utc'])
     scoped_fills = [(f, _ms(f['trade_time_utc'])) for f in fills if f['symbol'] == fill['symbol']]
     anchors = []
-    for fact in facts:
-        if fact.get('account_id') != account or fact.get('kind') != 'flat_position':
-            continue
-        payload = _obj(fact['payload'])
+    for payload in flat_by_symbol.get(fill['symbol'], ()):
         original = payload.get('raw_payload', {})
         left = payload.get('at_ms')
         right = payload.get('read_until_ms', left)
@@ -164,7 +163,7 @@ def _entry_role(raw, fill, fills, cursors, facts, account, end):
     return None
 
 
-def _approved_protocols(facts, account_id):
+def _approved_protocols(facts, account_id, runtime_evidence=None):
     boundaries = {str(f['id']): f for f in facts
                   if f.get('account_id') == account_id and f.get('kind') == 'capture_boundary'}
     protocols = []
@@ -172,6 +171,12 @@ def _approved_protocols(facts, account_id):
         if fact.get('account_id') != account_id or fact.get('kind') != 'protocol_window':
             continue
         proof = _obj(fact['payload'])
+        if ('version' in proof or 'trust_scope' in proof
+                or str(proof.get('source_id', '')).startswith('entry-protocol-v2:')):
+            verified = validate_certificate(fact, facts, runtime_evidence, account_id)
+            if verified is not None:
+                protocols.append(verified)
+            continue
         boundary = boundaries.get(str(proof.get('capture_boundary_id')))
         if (boundary and fact.get('created_by') not in (None, 'trading_user')
                 and proof.get('all_entry_paths_before_submit') is True
@@ -213,7 +218,7 @@ def _verified_never_submitted(current, facts, observations, protocols, account_i
                            or _ms(payload['created_at']) != created for _, payload in (first, last))
                     or not any(p['start_ms'] <= created < p['end_ms'] and owner in p.get('strategy_ids', [])
                                and p.get('symbol_universe_complete') is True
-                               and p.get('policy_revision') == reservation['revision']
+                               and (p.get('version') == CERT_VERSION or p.get('policy_revision') == reservation['revision'])
                                and symbol in p.get('symbols', []) for p in protocols)):
                 continue
             if any(o['outcome'] in ('ok', 'order_identity_conflict') for o in signed[client]):
@@ -231,7 +236,8 @@ def _verified_never_submitted(current, facts, observations, protocols, account_i
 
 def project_activity_evidence(reservations, observations, fills, cursors, facts,
                               account_id, start_ms, end_ms, strategy_ids, *, audit_healthy=True,
-                              verified_reductions=(), verified_openings=(), verified_execution_owners=()):
+                              verified_reductions=(), verified_openings=(), verified_execution_owners=(),
+                              runtime_evidence=None):
     """Project exact ownership and real fill timestamps into a positive subset.
 
     ``None`` means no provable count, including unknown inactivity. A positive
@@ -260,7 +266,15 @@ def project_activity_evidence(reservations, observations, fills, cursors, facts,
                           owned_entry_fills=None, verified_filled_entry_orders=None, coverage_complete=False,
                           source_id='entry-activity:unavailable', reasons=reasons[sid]) for sid in ids}
     reservations, observations, fills, cursors, facts = map(list, (reservations, observations, fills, cursors, facts))
-    protocols = _approved_protocols(facts, account_id)
+    # 每个币种只解析一次与当前证明窗口有关的空仓凭据。
+    flat_by_symbol = defaultdict(list)
+    for fact in facts:
+        if fact.get('account_id') == account_id and fact.get('kind') == 'flat_position':
+            payload = _obj(fact['payload'])
+            right = payload.get('read_until_ms', payload.get('at_ms'))
+            if type(right) is int and right < end_ms:
+                flat_by_symbol[payload.get('symbol')].append(payload)
+    protocols = _approved_protocols(facts, account_id, runtime_evidence)
     unsubmitted = _verified_never_submitted(reservations, facts, observations, protocols, account_id, end_ms)
     # Captured intent facts retain released/deleted intents. Legacy snapshots help
     # exact positive attribution but do not establish historical protocol coverage.
@@ -270,7 +284,7 @@ def project_activity_evidence(reservations, observations, fills, cursors, facts,
     expected_clients = {str(r['client_order_id']) for r in reservations if r.get('account_id') == account_id
                         and r['client_order_id'] not in unsubmitted
                         and (r.get('created_at') is None or _ms(r['created_at']) < end_ms)}
-    batches = []
+    has_batch = False
     successful_clients = set()
     for fact in facts:
         if fact.get('account_id') != account_id or fact.get('kind') != 'collection_batch':
@@ -281,7 +295,7 @@ def project_activity_evidence(reservations, observations, fills, cursors, facts,
                 and batch.get('candidate_sha256')
                 and isinstance(batch.get('candidate_count'), int)
                 and len(batch.get('credential_fingerprint', '')) == 64):
-            batches.append(batch)
+            has_batch = True
             successful_clients.update(batch.get('succeeded_client_order_ids', []))
     for observation in observations:
         try:
@@ -292,7 +306,7 @@ def project_activity_evidence(reservations, observations, fills, cursors, facts,
                 successful_clients.add(observation['client_order_id'])
         except (KeyError, TypeError, ValueError, InvalidOperation):
             pass
-    if not batches or not expected_clients.issubset(successful_clients):
+    if not has_batch or not expected_clients.issubset(successful_clients):
         gap('collection_watermark_missing')
     for sid in ids:
         windows = []
@@ -306,9 +320,11 @@ def project_activity_evidence(reservations, observations, fills, cursors, facts,
                 windows.append((left, right))
                 symbols = p.get('symbols')
                 if (p.get('symbol_universe_complete') is True and isinstance(symbols, list)
-                        and symbols and all(isinstance(symbol, str) and symbol.strip() for symbol in symbols)):
+                        and (symbols or p.get('version') == CERT_VERSION)
+                        and all(isinstance(symbol, str) and symbol.strip() for symbol in symbols)):
                     symbol_intervals.append((left, right))
-                    required_cursors.extend((symbol, left, right) for symbol in symbols)
+                    if p.get('version') != CERT_VERSION:
+                        required_cursors.extend((symbol, left, right) for symbol in symbols)
 
         def covers_window(intervals):
             covered = start_ms
@@ -448,7 +464,7 @@ def project_activity_evidence(reservations, observations, fills, cursors, facts,
                     continue
                 opening_key = (account_id, sid, symbol, str(f['trade_id']), order_key[1],
                                _ms(f['trade_time_utc']))
-                role = _entry_role(raw, f, fills, cursors, facts, account_id, end_ms)
+                role = _entry_role(raw, f, fills, cursors, flat_by_symbol, account_id, end_ms)
                 if (role is True or (role is None and opening_key in verified_openings
                                      and raw.get('positionSide') == 'BOTH'
                                      and _bool(raw.get('reduceOnly')) is False
@@ -476,13 +492,28 @@ def project_activity_evidence(reservations, observations, fills, cursors, facts,
                 continue
             # Without signed reduce-only proof, require a fully covered flat replay.
             raw = dict(side=fill.get('side'), positionSide='BOTH', reduceOnly=False)
-            if _entry_role(raw, fill, fills, cursors, facts, account_id, end_ms) is not False:
+            if _entry_role(raw, fill, fills, cursors, flat_by_symbol, account_id, end_ms) is not False:
                 gap('unowned_fill_in_window')
     # Zero is only available with complete protocol + observations + fill coverage.
-    source_id = 'entry-activity:sha256:' + _digest([account_id, start_ms, end_ms, reservations,
-                                                 observations, fills, cursors, facts,
-                                                 sorted(verified_reductions), sorted(verified_openings),
-                                                 sorted(verified_execution_owners)])
+    # 按原有规范 JSON 的字节顺序计算摘要，避免同时构造整月的字符串和字节副本。
+    inputs = [account_id, start_ms, end_ms, reservations, observations, fills, cursors, facts,
+              sorted(verified_reductions), sorted(verified_openings), sorted(verified_execution_owners)]
+    evidence_digest = hashlib.sha256()
+    evidence_digest.update(b'[')
+    for index, item in enumerate(inputs):
+        if index:
+            evidence_digest.update(b',')
+        if isinstance(item, list):
+            evidence_digest.update(b'[')
+            for position, row in enumerate(item):
+                if position:
+                    evidence_digest.update(b',')
+                evidence_digest.update(_json(row).encode())
+            evidence_digest.update(b']')
+        else:
+            evidence_digest.update(_json(item).encode())
+    evidence_digest.update(b']')
+    source_id = 'entry-activity:sha256:' + evidence_digest.hexdigest()
     return {sid: dict(account_id=account_id, start_ms=start_ms, end_ms=end_ms,
                       owned_entry_fills=(len(positive[sid]) if positive[sid] or not reasons[sid] else None),
                       verified_filled_entry_orders=(len(filled_orders[sid]) if filled_orders[sid]
@@ -497,6 +528,24 @@ ORDER BY (SELECT max(o.observed_at) FROM trading.entry_order_observation o
  created_at,client_order_id"""
 _OBSERVATIONS = 'SELECT * FROM trading.entry_order_observation WHERE account_id=$1 ORDER BY id'
 _FACTS = 'SELECT * FROM trading.entry_activity_source_fact WHERE account_id=$1 ORDER BY id'
+# 成交所属符号、窗口最后一笔成交时刻限定可用的签名空仓凭据。
+# collection_boundary 只供在线采集器使用，不参与历史活动判定。
+_WINDOW_FACTS = """
+WITH last_fill AS (
+    SELECT symbol, max(trade_time_utc) AS trade_time
+    FROM trading.execution_fact_fill
+    WHERE account_id=$1 AND trade_time_utc >= to_timestamp($2::bigint / 1000.0)
+      AND trade_time_utc < to_timestamp($3::bigint / 1000.0)
+    GROUP BY symbol
+)
+SELECT f.* FROM trading.entry_activity_source_fact f
+LEFT JOIN last_fill ON f.kind='flat_position' AND last_fill.symbol=f.payload->>'symbol'
+WHERE f.account_id=$1 AND f.kind <> 'collection_boundary'
+  AND (f.kind <> 'flat_position' OR
+       (jsonb_typeof(f.payload->'at_ms')='number'
+        AND (f.payload->>'at_ms')::numeric < extract(epoch FROM last_fill.trade_time)*1000))
+ORDER BY f.id
+"""
 _INSERT_FACT = 'INSERT INTO trading.entry_activity_source_fact(account_id,kind,payload) VALUES($1,$2,$3::jsonb)'
 _FLAT_CANDIDATES = """SELECT symbol FROM trading.entry_risk_reservation
 WHERE account_id=$1 AND strategy_id IN ('hrs','btc_eth_aggressive')
@@ -678,13 +727,21 @@ async def read_activity_evidence(db, account_id, start_ms, end_ms, strategy_ids,
     try:
         reservations = [dict(r) for r in await db.fetch_all(_RESERVATIONS, account_id)]
         observations = [dict(r) for r in await db.fetch_all(_OBSERVATIONS, account_id)]
-        facts = [dict(r) for r in await db.fetch_all(_FACTS, account_id)]
         # Read coverage first: a later backfill must not retroactively certify a
         # fill snapshot read before that backfill committed.
         cursors = [dict(r) for r in await db.fetch_all(
             'SELECT * FROM trading.execution_fact_cursor WHERE account_id=$1', account_id)]
         fills = [dict(r) for r in await db.fetch_all(
             'SELECT * FROM trading.execution_fact_fill WHERE account_id=$1', account_id)]
+        facts = [dict(r) for r in await db.fetch_all(_WINDOW_FACTS, account_id, start_ms, end_ms)]
+        runtime_evidence = None
+        if any(_obj(f.get('payload', {})).get('version') == CERT_VERSION
+               for f in facts if f.get('kind') == 'protocol_window'):
+            runtime_evidence = {}
+            for key, table in (('admissions', 'runtime_admission'), ('boots', 'boot_claim'),
+                               ('events', 'runtime_event'), ('transports', 'transport_receipt')):
+                runtime_evidence[key] = [dict(row) for row in await db.fetch_all(
+                    'SELECT * FROM trading.entry_protocol_' + table + ' WHERE account_id=$1', account_id)]
         audit = await db.fetch_all("""SELECT count(*)=7 AS healthy FROM pg_trigger t
 JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace n ON n.oid=p.pronamespace
 WHERE NOT tgisinternal AND tgenabled='A' AND n.nspname='trading' AND
@@ -697,10 +754,11 @@ WHERE NOT tgisinternal AND tgenabled='A' AND n.nspname='trading' AND
  ('trading.entry_activity_source_fact'::regclass,'entry_activity_source_guard',7,'guard_entry_activity_source'),
  ('trading.entry_risk_reservation'::regclass,'entry_activity_capture_intent',31,'capture_entry_activity_intent'))""")
         healthy = bool(audit) and audit[0].get('healthy') is True
-        return project_activity_evidence(reservations, observations, fills, cursors, facts,
+        return await asyncio.to_thread(project_activity_evidence, reservations, observations, fills, cursors, facts,
                                          account_id, start_ms, end_ms, strategy_ids, audit_healthy=healthy,
                                          verified_reductions=verified_reductions, verified_openings=verified_openings,
-                                         verified_execution_owners=verified_execution_owners)
+                                         verified_execution_owners=verified_execution_owners,
+                                         runtime_evidence=runtime_evidence)
     except Exception:
         return {sid: dict(account_id=account_id, start_ms=start_ms, end_ms=end_ms,
                           owned_entry_fills=None, verified_filled_entry_orders=None, coverage_complete=False,
