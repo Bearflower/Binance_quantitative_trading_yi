@@ -122,7 +122,7 @@ def _ms(value):
 
 
 class DockerInstallation:
-    def __init__(self, *, container='hrs-strategy', runner=subprocess.run, read_text=None):
+    def __init__(self, *, container='trading_system-hrs', runner=subprocess.run, read_text=None):
         self.container,self.runner,self.read_text=container,runner,read_text
         self._runtime_id=None
 
@@ -136,9 +136,12 @@ class DockerInstallation:
                 key,sep,value=item.partition('=')
                 _need(sep and key not in env,'malformed runtime environment')
                 env[key]=value
+            _need(env.get('PYTHONPATH','') in ('','/app'),'unreviewed Python import path')
             key,secret=env['BINANCE_API_KEY'].strip(),env['BINANCE_API_SECRET'].strip()
             _need(key and secret and env.get('TRADE_ACCOUNT_ID','default')==account_id,'runtime account binding missing')
-            profile=dict(account_id=account_id,guard_files=guard_files,credential_fingerprint=hashlib.sha256(key.encode()).hexdigest(),
+            profile=dict(account_id=account_id,guard_files=guard_files,pythonpath=env.get('PYTHONPATH',''),
+                         command=raw['Config']['Cmd'],entrypoint=raw['Config'].get('Entrypoint'),
+                         working_dir=raw['Config'].get('WorkingDir'),credential_fingerprint=hashlib.sha256(key.encode()).hexdigest(),
                          installed_at=installed_at,retired_predecessors=[],release_sha=release_sha,
                          **host_epoch(runner=self.runner,read_text=self.read_text))
             _need(len(set(retired_ids))==len(retired_ids),'duplicate retired container')
@@ -254,7 +257,7 @@ def main(argv=None):
     parser.add_argument('--release-sha',required=True)
     parser.add_argument('--baseline-dir',type=Path,required=True)
     parser.add_argument('--account',default='default')
-    parser.add_argument('--container',default='hrs-strategy')
+    parser.add_argument('--container',default='trading_system-hrs')
     parser.add_argument('--admin',default='trading_migration_admin')
     parser.add_argument('--database',default='trading_platform')
     parser.add_argument('--retired-container',action='append',default=[])

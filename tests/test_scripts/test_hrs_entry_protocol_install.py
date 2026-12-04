@@ -109,14 +109,15 @@ def test_install_blocks_without_forging_boundary(tmp_path,bad):
     assert session.calls[-1]=='ROLLBACK'
 
 
-@pytest.mark.parametrize('bad',[None,'missing_secret','duplicate_env','release','runtime','retired_live'])
+@pytest.mark.parametrize('bad',[None,'missing_secret','duplicate_env','release','runtime','retired_live','pythonpath'])
 def test_docker_installer_binds_deployed_source_release_private_env_and_retirement(monkeypatch,bad):
     mod=module();identity='1'*64;retired='2'*64;slot='11111111-1111-4111-8111-111111111111'
-    raw=dict(Id=identity,Config=dict(Env=['BINANCE_API_KEY=key-private','BINANCE_API_SECRET=secret-private','HRS_ENTRY_PROTOCOL_SLOT='+slot],Cmd=['python','-m','strategies.hrs.main'],Entrypoint=None,WorkingDir='/app'))
+    raw=dict(Id=identity,Config=dict(Env=['BINANCE_API_KEY=key-private','BINANCE_API_SECRET=secret-private','HRS_ENTRY_PROTOCOL_SLOT='+slot,'PYTHONPATH=/app'],Cmd=['python','-m','strategies.hrs.main'],Entrypoint=None,WorkingDir='/app'))
     old=dict(Id=retired,Config=dict(Cmd=['python','-m','strategies.hrs.main'],Entrypoint=None,WorkingDir='/app'),State=dict(Running=False,FinishedAt='2026-12-03T00:00:00Z'),HostConfig=dict(RestartPolicy=dict(Name='no')))
     if bad=='missing_secret':raw['Config']['Env'].pop(1)
     if bad=='duplicate_env':raw['Config']['Env'].append('BINANCE_API_KEY=other')
     if bad=='retired_live':old['State']['Running']=True
+    if bad=='pythonpath':raw['Config']['Env'][-1]='PYTHONPATH=/evil'
     def run(runner,argv):
         if argv[1]=='inspect':return json.dumps([old if argv[-1]==retired else raw])
         return 'GIT_SHA='+('d' if bad=='release' else 'c')*40+'\n'
@@ -136,5 +137,7 @@ def test_docker_installer_binds_deployed_source_release_private_env_and_retireme
         assert 'secret-private' not in str(error.value)
     else:
         profile,client=adapter.prepare(account_id='default',release_sha='c'*40,guard_files={'strategies/hrs/main.py':'a'*64},installed_at='2026-12-04T00:00:00Z',retired_ids=[retired])
+        assert profile['pythonpath']=='/app'
+        assert profile['command']==['python','-m','strategies.hrs.main']
         assert profile['retired_predecessors']==[dict(container_id=retired,finished_at='2026-12-03T00:00:00Z')]
         assert 'key-private' not in json.dumps(profile) and 'secret-private' not in json.dumps(profile)
