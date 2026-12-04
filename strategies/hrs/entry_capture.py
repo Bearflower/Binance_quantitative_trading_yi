@@ -126,7 +126,8 @@ async def capture_entry(db, client, row, *, side, order_type):
         claim = await runtime_claim(db, client)
         if claim.get('account_id') != account or claim.get('slot_id') != slot:
             _deny('runtime_claim_identity')
-        source = await db.fetch_one(CAPTURE_SELECT, account, saved['client_order_id'])
+        from .entry_protocol_runtime import evidence_database
+        source = await evidence_database(db).fetch_one(CAPTURE_SELECT, account, saved['client_order_id'])
         if (not source or source['capture_healthy'] is not True or not source['capture_owner']
                 or source['capture_owner'] == 'trading_user' or source['created_by'] != source['capture_owner']
                 or source['account_id'] != account or source['kind'] != 'intent_state'):

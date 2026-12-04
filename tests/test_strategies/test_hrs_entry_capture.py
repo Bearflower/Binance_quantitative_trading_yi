@@ -29,6 +29,7 @@ def capture(monkeypatch, client):
     fact = dict(id=12, account_id='default', kind='intent_state', payload=copy.deepcopy(row),
                 created_by='postgres', capture_owner='postgres', capture_healthy=True)
     db = SimpleNamespace(fetch_one=AsyncMock(return_value=fact))
+    db.entry_protocol_db = SimpleNamespace(fetch_one=db.fetch_one)
     monkeypatch.setattr(mod, 'runtime_claim', AsyncMock(return_value=dict(account_id='default', slot_id='hrs-main',
         generation=1, boot_id='boot', admission_id='admission', profile_hash='a'*64)))
     monkeypatch.setattr(mod, 'persist_transport_receipt', AsyncMock(return_value=dict(
@@ -237,7 +238,7 @@ async def test_actual_postgres_capture_requires_every_enabled_catalog_guard(clie
       (client_order_id,account_id,strategy_id,symbol,quantity,price,revision,state,geometry)
       VALUES('risk_test','default','hrs','ETHUSDT',1,100,7,'reserved',$1::jsonb)''',json.dumps(geometry))
     row=dict(await conn.fetchrow("UPDATE trading.entry_risk_reservation SET state='submitting' WHERE client_order_id='risk_test' RETURNING *"))
-    db=SimpleNamespace(fetch_one=conn.fetchrow)
+    db=SimpleNamespace(entry_protocol_db=SimpleNamespace(fetch_one=conn.fetchrow))
     if disabled:
         table='entry_risk_reservation' if disabled=='entry_activity_capture_intent' else 'entry_activity_source_fact'
         await conn.execute(f'ALTER TABLE trading.{table} DISABLE TRIGGER {disabled}')
@@ -309,3 +310,14 @@ async def test_fenced_runtime_receipt_denied_before_preparation(client,capture,m
         with pytest.raises(LocalOrderValidationError,match='runtime_fenced'):
             await client._request_once('POST','/fapi/v1/order',order())
     base.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_capture_requires_explicit_independent_evidence_database(client,capture):
+    mod,db,row,_=capture
+    del db.entry_protocol_db
+    with pytest.raises(LocalOrderValidationError,match='independent_storage_required'):
+        async with mod.capture_entry(db,client,row,side='SELL',order_type='LIMIT'):
+            pytest.fail('business database fallback admitted')
+    db.fetch_one.assert_not_awaited()
+    mod.persist_transport_receipt.assert_not_awaited()
