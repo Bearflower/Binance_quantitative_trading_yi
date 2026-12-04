@@ -5,6 +5,7 @@ Raw Docker inspect/environment and database diagnostics must not escape this mod
 """
 from contextlib import contextmanager
 from decimal import Decimal
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -133,11 +134,32 @@ class DockerHost:
             for raw in rows:
                 config = raw.get('Config', {})
                 command = config.get('Cmd')
+                entrypoint = config.get('Entrypoint')
+                readonly = ((entrypoint in (None, []) and command == ['python', '-m', 'strategies.hrs.acceptance_report', '--interval', '900'])
+                    or (entrypoint == ['python'] and command == ['-m', 'strategies.hrs.research_liquidity', '--dsn-env', 'DATABASE_URL', '--sqlite', '/observations/receipts.sqlite']))
+                retired = [r for r in profile.get('retired_predecessors', []) if r['container_id'] == raw['Id']]
+                if retired and command not in (['python', '-m', 'strategies.hrs.main'], ['python3', '-m', 'strategies.hrs.main']):
+                    raise HostAdapterError('retired producer command drift')
+                if readonly:
+                    continue
                 canonical = command in (['python', '-m', 'strategies.hrs.main'], ['python3', '-m', 'strategies.hrs.main'])
                 hrs_looking = 'hrs' in raw.get('Name', '').lower() or 'strategies.hrs' in json.dumps(command)
                 if not canonical:
                     if hrs_looking and raw.get('State', {}).get('Running'):
                         raise HostAdapterError('unknown live HRS producer')
+                    continue
+                if retired:
+                    def stamp(value):
+                        result = datetime.fromisoformat(value.replace('Z', '+00:00'))
+                        if result.tzinfo is None:
+                            raise ValueError()
+                        return result
+                    state = raw['State']
+                    if (len(retired) != 1 or entrypoint not in (None, []) or state['Running'] is not False
+                        or raw['HostConfig']['RestartPolicy']['Name'] != 'no'
+                        or stamp(state['FinishedAt']) != stamp(retired[0]['finished_at'])
+                        or not stamp(raw['Created']) <= stamp(state['FinishedAt']) <= stamp(profile['installed_at'])):
+                        raise HostAdapterError('retired producer no longer closed')
                     continue
                 # Reject unsafe launch metadata before executing the hash collector.
                 inspect_runtime(raw, profile, observed_at=observed_at,

@@ -123,3 +123,46 @@ def test_stopped_event_uses_verified_docker_finish_time_and_restart_fence():
     assert len(stopped)==1
     assert "E'2026-01-01T00:02:00Z'::timestamptz" in stopped[0]
     assert '"restart_disabled":true' in stopped[0]
+
+def test_auto_starts_at_eligible_anchor_and_stops_at_lagged_database_time():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='PUBLISHED'
+    assert result['start_ms']==1767225600001
+    assert result['end_ms']==1767225660000
+    queries=[s for k,s in db.calls if k=='query' and 'hrs:snapshot' in s]
+    assert queries and all("kind IN ('capture_boundary','intent','legacy_intent','intent_state','protocol_window')" in s for s in queries)
+
+def test_auto_continues_at_previous_valid_certificate_end():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    proof=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225630000,cutoff_ms=1767225780000)
+    f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=proof))
+    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='PUBLISHED' and result['start_ms']==proof['end_ms']
+
+def test_auto_waits_for_settlement_without_manufacturing_interval():
+    m=module();f,r,d=fixture();db=DB(f,r);r['boots'][0]['claimed_at']='2026-01-01T00:02:00Z'
+    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='WAITING' and not any("'protocol_window'" in s for k,s in db.calls if k=='execute')
+
+def test_auto_does_not_bridge_runtime_denial():
+    m=module();f,r,d=fixture();db=DB(f,r);d['restart_count']=1
+    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='BLOCKED_DATA' and db.tx==1
+
+def test_auto_new_generation_uses_new_boot_anchor_instead_of_old_window_end():
+    m=module();f,r,d=fixture()
+    prior=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225601001,cutoff_ms=1767225780000)
+    f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=prior))
+    r['admissions'].append(dict(r['admissions'][0],id=2,generation=2,admitted_at='2026-01-01T00:04:00Z'))
+    r['boots'].append(dict(r['boots'][0],generation=2,boot_id=str(UUID(int=4)),claimed_at='2026-01-01T00:04:01Z'))
+    start,end=m._auto_bounds(dict(facts=f,runtime=r),f[0],'default',1767226080000)
+    assert start==1767225841001 and start>prior['end_ms']
+
+
+def test_auto_corrupt_existing_certificate_cannot_advance_start():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    p=dict(version='hrs_entry_protocol_v2',capture_boundary_id=1,start_ms=1767225600001,end_ms=1767225650000)
+    f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='trading_user',observed_at='2026-01-01T00:03:00Z',payload=p))
+    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='BLOCKED_DATA'

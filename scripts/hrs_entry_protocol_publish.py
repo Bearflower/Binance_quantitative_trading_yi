@@ -53,7 +53,8 @@ def _ms(stamp):
 def _snapshot(session, account):
     account = quote(account)
     def rows(table, order):
-        return "(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY " + order + "),'[]'::jsonb) FROM trading." + table + ' t WHERE account_id=' + account + ')'
+        relevant = " AND kind IN ('capture_boundary','intent','legacy_intent','intent_state','protocol_window')" if table == 'entry_activity_source_fact' else ''
+        return "(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY " + order + "),'[]'::jsonb) FROM trading." + table + ' t WHERE account_id=' + account + relevant + ')'
     return session.query_json("/* hrs:snapshot */ SELECT jsonb_build_object('observed_at',clock_timestamp(),'facts'," +
         rows('entry_activity_source_fact', 't.id') + ",'runtime',jsonb_build_object(" +
         ','.join(quote(k) + ',' + rows('entry_protocol_' + table, order) for k, table, order in (
@@ -172,14 +173,36 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
     return 'runtime_continuity_unproven' if denied else None
 
 
-def publish(session, host, *, account_id, start_ms, end_ms, boundary_id=None,
+def _auto_bounds(snapshot, boundary, account, cutoff):
+    runtime = snapshot['runtime']
+    admissions = [a for a in runtime['admissions'] if a['account_id'] == account]
+    boots = [b for b in runtime['boots'] if b['account_id'] == account]
+    if not admissions or {(a['slot_id'], a['generation']) for a in admissions} != {(b['slot_id'], b['generation']) for b in boots}:
+        raise ValueError('committed_boot_required')
+    anchor = max([_ms(boundary['observed_at'])] + [_ms(a['admitted_at']) for a in admissions]
+        + [_ms(b['claimed_at']) for b in boots]) + 1
+    previous = []
+    for fact in snapshot['facts']:
+        p = fact['payload']
+        if (fact['kind'] == 'protocol_window' and p.get('version') == 'hrs_entry_protocol_v2'
+            and str(p.get('capture_boundary_id')) == str(boundary['id'])
+            and p.get('start_ms', -1) >= anchor):
+            if _certificate.validate_certificate(fact, snapshot['facts'], runtime, account) is None:
+                raise ValueError('previous_certificate_drift')
+            previous.append(p)
+    start = max([anchor] + [p['end_ms'] for p in previous])
+    return start, cutoff - 120000
+
+
+def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False, boundary_id=None,
             max_observation_gap_ms=120000, clock=lambda: datetime.now(timezone.utc)):
     """Commit host observations first, then separately certify a committed prefix."""
     blocked = lambda reason: dict(status='BLOCKED_DATA', reason=reason)
     try:
         observed_ms = _ms(clock())
-        if (type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms
-            or observed_ms < end_ms + 120000 or type(max_observation_gap_ms) is not int or max_observation_gap_ms <= 0):
+        invalid_interval = ((start_ms is not None or end_ms is not None) if auto else
+            (type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms or observed_ms < end_ms + 120000))
+        if invalid_interval or type(max_observation_gap_ms) is not int or max_observation_gap_ms <= 0:
             return blocked('invalid_or_unsettled_horizon')
         with session.transaction(account_id):
             first = _snapshot(session, account_id)
@@ -195,6 +218,10 @@ def publish(session, host, *, account_id, start_ms, end_ms, boundary_id=None,
                 return blocked('catalog_audit_failed')
             cutoff = min(observed_ms, _ms(snapshot['observed_at']))
             snapshot['runtime']['audit_healthy'] = True
+            if auto:
+                start_ms, end_ms = _auto_bounds(snapshot, boundary, account_id, cutoff)
+                if end_ms <= start_ms:
+                    return dict(status='WAITING', reason='eligible_interval_not_settled', eligible_start_ms=start_ms, settled_end_ms=end_ms)
             existing = session.query_json("/* hrs:existing-certificate */ SELECT COALESCE(jsonb_agg(to_jsonb(f)),'[]'::jsonb) "
                 'FROM trading.entry_activity_source_fact f WHERE account_id=' + quote(account_id) +
                 " AND kind='protocol_window' AND payload->'start_ms'=to_jsonb(" + str(start_ms) + '::bigint)' +
@@ -216,21 +243,24 @@ def publish(session, host, *, account_id, start_ms, end_ms, boundary_id=None,
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--account', default='default')
-    parser.add_argument('--start-ms', type=int, required=True)
-    parser.add_argument('--end-ms', type=int, required=True)
+    parser.add_argument('--start-ms', type=int)
+    parser.add_argument('--end-ms', type=int)
+    parser.add_argument('--auto', action='store_true', help='Publish the next prospectively eligible settled interval; invoke every 60 seconds')
     parser.add_argument('--boundary-id', type=int)
     parser.add_argument('--admin', default='trading_migration_admin')
     parser.add_argument('--database', default='trading_platform')
     parser.add_argument('--max-observation-gap-ms', type=int, default=120000)
     args = parser.parse_args(argv)
+    if (args.auto and (args.start_ms is not None or args.end_ms is not None)) or (not args.auto and (args.start_ms is None or args.end_ms is None)):
+        parser.error('choose --auto or both --start-ms and --end-ms')
     try:
         with PsqlSession(admin=args.admin,database=args.database) as session:
             result=publish(session,DockerHost(),account_id=args.account,start_ms=args.start_ms,end_ms=args.end_ms,
-                boundary_id=args.boundary_id,max_observation_gap_ms=args.max_observation_gap_ms)
+                auto=args.auto,boundary_id=args.boundary_id,max_observation_gap_ms=args.max_observation_gap_ms)
     except Exception:
         result=dict(status='BLOCKED_DATA',reason='host_session_unavailable')
     print(json.dumps(result,sort_keys=True))
-    return 0 if result['status'] in ('PUBLISHED','UNCHANGED') else 2
+    return 0 if result['status'] in ('PUBLISHED','UNCHANGED','WAITING') else 2
 
 
 if __name__ == '__main__':

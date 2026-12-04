@@ -173,3 +173,38 @@ def test_psql_json_preserves_numeric_precision():
         def __init__(self): pass
         def execute(self,sql): return '{"quantity":0.123456789012345678901}'
     assert Session().query_json('SELECT numeric')['quantity']==Decimal('0.123456789012345678901')
+
+@pytest.mark.parametrize('command,entrypoint',[
+    (['python','-m','strategies.hrs.acceptance_report','--interval','900'],None),
+    (['-m','strategies.hrs.research_liquidity','--dsn-env','DATABASE_URL','--sqlite','/observations/receipts.sqlite'],['python']),
+])
+def test_exact_known_readonly_hrs_modules_are_not_entry_producers(monkeypatch,command,entrypoint):
+    h=host();raw,p,_=fixture();raw['Config'].update(Cmd=command,Entrypoint=entrypoint)
+    monkeypatch.setattr(h,'host_epoch',lambda **kwargs: dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
+    def runner(argv,**kwargs):return subprocess.CompletedProcess(argv,0,'a\n' if argv[1]=='ps' else json.dumps([raw]),'')
+    assert h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')==[]
+    raw['Config']['Cmd'].append('--execute')
+    with pytest.raises(h.HostAdapterError):h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')
+
+@pytest.mark.parametrize('change',['none','live','restart','time','different_id'])
+def test_only_explicit_closed_preinstallation_predecessors_can_be_excluded(monkeypatch,change):
+    h=host();raw,p,_=fixture();raw['State'].update(Running=False,FinishedAt='2026-12-04T00:00:02Z')
+    raw['HostConfig']['RestartPolicy']['Name']='no';raw['Config']['Env']=['BINANCE_API_KEY=secret']
+    p.update(installed_at='2026-12-04T00:01:00Z',retired_predecessors=[dict(container_id=raw['Id'],finished_at=raw['State']['FinishedAt'])])
+    if change=='live':raw['State']['Running']=True
+    if change=='restart':raw['HostConfig']['RestartPolicy']['Name']='unless-stopped'
+    if change=='time':raw['State']['FinishedAt']='2026-12-04T00:02:00Z'
+    if change=='different_id':raw['Id']='d'*64
+    monkeypatch.setattr(h,'host_epoch',lambda **kwargs: dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
+    def runner(argv,**kwargs):return subprocess.CompletedProcess(argv,0,'a\n' if argv[1]=='ps' else json.dumps([raw]),'')
+    if change=='none':assert h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')==[]
+    else:
+        with pytest.raises(h.HostAdapterError):h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')
+
+def test_retired_id_cannot_be_hidden_by_switching_to_readonly_command(monkeypatch):
+    h=host();raw,p,_=fixture()
+    p.update(installed_at='2026-12-04T00:01:00Z',retired_predecessors=[dict(container_id=raw['Id'],finished_at='2026-12-04T00:00:02Z')])
+    raw['Config']['Cmd']=['python','-m','strategies.hrs.acceptance_report','--interval','900']
+    monkeypatch.setattr(h,'host_epoch',lambda **kwargs: dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
+    def runner(argv,**kwargs):return subprocess.CompletedProcess(argv,0,'a\n' if argv[1]=='ps' else json.dumps([raw]),'')
+    with pytest.raises(h.HostAdapterError):h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')
