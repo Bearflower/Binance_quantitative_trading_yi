@@ -14,8 +14,8 @@
     {
       "name": "hrs",
       "container": "trading_system-hrs",
-      "container_id": "2ff72b02fdf8784d95aab39a31724bde45edeee4d2e44ef7473029eb57e306a8",
-      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:81c587c9b32030be83092af7ba98c719c296588cd76240d5d5c41b1d135ed2ba",
+      "container_id": "1c8a1aaa5ba1c7d8b2eebfbcf46c346900bf2e0b13e8a9e8e71b8262145e2e61",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:b160e229a7ad5ff3dc4f60ae385d9258c777f89d6a642173408f9e6ab3d4fbf7",
       "files": {
         "ai_tuner/allocation/activity_evidence.py": "55de95c94b3634914dbac9e0f74635989220e70ffa8ec1da02e6e92dd2ace097"
       },
