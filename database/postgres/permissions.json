@@ -108,6 +108,16 @@
           "USAGE"
         ]
       }
+    },
+    "entry_protocol_reviewer": {
+      "required": true,
+      "allowed_flags": [],
+      "schemas": {
+        "trading": [
+          "USAGE"
+        ]
+      },
+      "note": "NOLOGIN host-only reviewed producer/certificate authority; SET ROLE after local administrator connection. No DDL or order capabilities."
     }
   },
   "profiles": {
@@ -1183,7 +1193,8 @@
       "kind": "table",
       "owner": "trading_migration_admin",
       "grants": {
-        "trading_user": "append"
+        "trading_user": "append",
+        "entry_protocol_reviewer": "append"
       },
       "required": true,
       "migration_sources": [
@@ -1196,7 +1207,8 @@
       "kind": "sequence",
       "owner": "trading_migration_admin",
       "grants": {
-        "trading_user": "sequence"
+        "trading_user": "sequence",
+        "entry_protocol_reviewer": "sequence"
       },
       "required": true,
       "migration_sources": [
@@ -1209,7 +1221,8 @@
       "kind": "table",
       "owner": "trading_migration_admin",
       "grants": {
-        "trading_user": "append"
+        "trading_user": "append",
+        "entry_protocol_reviewer": "read"
       },
       "required": true,
       "migration_sources": [
@@ -1235,7 +1248,8 @@
       "kind": "table",
       "owner": "trading_migration_admin",
       "grants": {
-        "trading_user": "mutable"
+        "trading_user": "mutable",
+        "entry_protocol_reviewer": "read"
       },
       "required": true
     },
@@ -2110,6 +2124,184 @@
         "hrs_acceptance_reader": "read"
       },
       "note": "Historical tolerance receipt is admin-only; risk observations append-only. UPDATE/DELETE/TRUNCATE triggers reject changes; no row-lock UPDATE privilege."
+    },
+    {
+      "schema": "trading",
+      "name": "entry_protocol_runtime_admission",
+      "kind": "table",
+      "owner": "trading_migration_admin",
+      "grants": {
+        "trading_user": "read",
+        "entry_protocol_reviewer": "append"
+      },
+      "required": true,
+      "migration_sources": [
+        "database/postgres/migrations/2026-12-04-hrs-entry-protocol.sql"
+      ],
+      "required_triggers": [
+        {
+          "name": "entry_protocol_runtime_admission_immutable",
+          "tgtype": 27,
+          "enabled": "A",
+          "function": "trading.reject_entry_activity_mutation",
+          "security_definer": false
+        },
+        {
+          "name": "entry_protocol_runtime_admission_no_truncate",
+          "tgtype": 34,
+          "enabled": "A",
+          "function": "trading.reject_entry_activity_mutation",
+          "security_definer": false
+        },
+        {
+          "name": "entry_protocol_admission_guard",
+          "tgtype": 7,
+          "enabled": "A",
+          "function": "trading.guard_entry_protocol_admission",
+          "security_definer": false,
+          "function_owner": "trading_migration_admin"
+        }
+      ]
+    },
+    {
+      "schema": "trading",
+      "name": "entry_protocol_runtime_admission_id_seq",
+      "kind": "sequence",
+      "owner": "trading_migration_admin",
+      "grants": {
+        "entry_protocol_reviewer": "sequence"
+      },
+      "required": true,
+      "migration_sources": [
+        "database/postgres/migrations/2026-12-04-hrs-entry-protocol.sql"
+      ]
+    },
+    {
+      "schema": "trading",
+      "name": "entry_protocol_boot_claim",
+      "kind": "table",
+      "owner": "trading_migration_admin",
+      "grants": {
+        "trading_user": "append",
+        "entry_protocol_reviewer": "read"
+      },
+      "required": true,
+      "migration_sources": [
+        "database/postgres/migrations/2026-12-04-hrs-entry-protocol.sql"
+      ],
+      "required_triggers": [
+        {
+          "name": "entry_protocol_boot_claim_immutable",
+          "tgtype": 27,
+          "enabled": "A",
+          "function": "trading.reject_entry_activity_mutation",
+          "security_definer": false
+        },
+        {
+          "name": "entry_protocol_boot_claim_no_truncate",
+          "tgtype": 34,
+          "enabled": "A",
+          "function": "trading.reject_entry_activity_mutation",
+          "security_definer": false
+        },
+        {
+          "name": "entry_protocol_boot_guard",
+          "tgtype": 7,
+          "enabled": "A",
+          "function": "trading.guard_entry_protocol_boot",
+          "security_definer": false,
+          "function_owner": "trading_migration_admin"
+        }
+      ]
+    },
+    {
+      "schema": "trading",
+      "name": "entry_protocol_runtime_event",
+      "kind": "table",
+      "owner": "trading_migration_admin",
+      "grants": {
+        "trading_user": "read",
+        "entry_protocol_reviewer": "append"
+      },
+      "required": true,
+      "migration_sources": [
+        "database/postgres/migrations/2026-12-04-hrs-entry-protocol.sql"
+      ],
+      "required_triggers": [
+        {
+          "name": "entry_protocol_runtime_event_immutable",
+          "tgtype": 27,
+          "enabled": "A",
+          "function": "trading.reject_entry_activity_mutation",
+          "security_definer": false
+        },
+        {
+          "name": "entry_protocol_runtime_event_no_truncate",
+          "tgtype": 34,
+          "enabled": "A",
+          "function": "trading.reject_entry_activity_mutation",
+          "security_definer": false
+        },
+        {
+          "name": "entry_protocol_event_guard",
+          "tgtype": 7,
+          "enabled": "A",
+          "function": "trading.guard_entry_protocol_event",
+          "security_definer": false,
+          "function_owner": "trading_migration_admin"
+        }
+      ]
+    },
+    {
+      "schema": "trading",
+      "name": "entry_protocol_runtime_event_id_seq",
+      "kind": "sequence",
+      "owner": "trading_migration_admin",
+      "grants": {
+        "entry_protocol_reviewer": "sequence"
+      },
+      "required": true,
+      "migration_sources": [
+        "database/postgres/migrations/2026-12-04-hrs-entry-protocol.sql"
+      ]
+    },
+    {
+      "schema": "trading",
+      "name": "entry_protocol_transport_receipt",
+      "kind": "table",
+      "owner": "trading_migration_admin",
+      "grants": {
+        "trading_user": "append",
+        "entry_protocol_reviewer": "read"
+      },
+      "required": true,
+      "migration_sources": [
+        "database/postgres/migrations/2026-12-04-hrs-entry-protocol.sql"
+      ],
+      "required_triggers": [
+        {
+          "name": "entry_protocol_transport_receipt_immutable",
+          "tgtype": 27,
+          "enabled": "A",
+          "function": "trading.reject_entry_activity_mutation",
+          "security_definer": false
+        },
+        {
+          "name": "entry_protocol_transport_receipt_no_truncate",
+          "tgtype": 34,
+          "enabled": "A",
+          "function": "trading.reject_entry_activity_mutation",
+          "security_definer": false
+        },
+        {
+          "name": "entry_protocol_transport_guard",
+          "tgtype": 7,
+          "enabled": "A",
+          "function": "trading.guard_entry_protocol_transport",
+          "security_definer": false,
+          "function_owner": "trading_migration_admin"
+        }
+      ]
     }
   ],
   "bootstrap_identity": {
