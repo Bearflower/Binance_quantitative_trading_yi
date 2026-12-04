@@ -29,7 +29,7 @@ def patch(source):
     return source.replace(OLD, NEW)
 
 if __name__ == '__main__':
-    path, before, after = sys.argv[1:]
+    path, before, after, output = sys.argv[1:]
     target = Path(path)
     if hashlib.sha256(target.read_bytes()).hexdigest() != before:
         raise ValueError('predecessor source changed')
@@ -37,4 +37,4 @@ if __name__ == '__main__':
     compile(result, path, 'exec')
     if hashlib.sha256(result.encode()).hexdigest() != after:
         raise ValueError('candidate source differs from reviewed patch')
-    target.write_text(result)
+    Path(output).write_text(result)

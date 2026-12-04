@@ -47,7 +47,7 @@ def test_patch_rejects_wrong_hash_without_touching_source(tmp_path):
     target = tmp_path / 'reader.py'
     target.write_text('original')
     result = subprocess.run([sys.executable, str(ROOT/'deployment/trial-activity/patch.py'),
-                             str(target), '0'*64, '1'*64], capture_output=True)
+                             str(target), '0'*64, '1'*64, str(tmp_path/'output.py')], capture_output=True)
     assert result.returncode != 0
     assert target.read_text() == 'original'
 
@@ -66,3 +66,30 @@ def test_business_logs_include_stderr(monkeypatch, stdout, stderr, valid):
     else:
         with pytest.raises(RuntimeError, match='no business logs'):
             module.verify_business(driver, {'new_id': 'candidate'}, None)
+
+
+def test_patch_writes_build_output_without_overwriting_original(tmp_path):
+    import hashlib
+    module = load('patch')
+    main = (ROOT / 'ai_tuner/allocation/activity_evidence.py').read_text()
+    original = main.replace(module.NEW, module.OLD)
+    target, output = tmp_path/'root-owned-source.py', tmp_path/'build-output.py'
+    target.write_text(original)
+    target.chmod(0o444)
+    subprocess.run([sys.executable, str(ROOT/'deployment/trial-activity/patch.py'), str(target),
+                    hashlib.sha256(original.encode()).hexdigest(), hashlib.sha256(main.encode()).hexdigest(),
+                    str(output)], check=True)
+    assert target.read_text() == original
+    assert output.read_text() == main
+
+
+def test_build_preserves_base_user_without_elevating_runtime(tmp_path):
+    module = load('prepare')
+    plan = json.loads((ROOT / 'deployment/trial-activity/plan.json').read_text())
+    module.prepare(ROOT, tmp_path / 'build', plan, dict(
+        GITHUB_SHA='a'*40, GITHUB_RUN_NUMBER='3', GITHUB_RUN_ATTEMPT='1', GITHUB_RUN_ID='42'))
+    for spec in plan['services']:
+        dockerfile = (tmp_path/'build'/spec['name']/'Dockerfile').read_text()
+        assert dockerfile.count('FROM ' + spec['base_image']) == 2
+        assert 'USER ' not in dockerfile
+        assert 'COPY --from=patched /tmp/trial-activity-result.py /app/' + module.FILE in dockerfile
