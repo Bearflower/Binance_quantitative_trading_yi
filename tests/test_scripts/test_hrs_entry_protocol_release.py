@@ -1,0 +1,152 @@
+"""Only reviewed production sources and the HRS slot may change in this release."""
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+ROOT=Path(__file__).resolve().parents[2]
+
+def load(name):
+    spec=importlib.util.spec_from_file_location('hrs_protocol_release_'+name,ROOT/'deployment/hrs-entry-protocol'/f'{name}.py')
+    mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod);return mod
+
+
+def plan():return json.loads((ROOT/'deployment/hrs-entry-protocol/plan.json').read_text())
+
+
+def test_only_exact_immutable_two_production_bases_are_overlaid(tmp_path):
+    mod=load('prepare');p=plan()
+    mod.prepare(ROOT,tmp_path/'build',p,dict(GITHUB_SHA='a'*40,GITHUB_RUN_NUMBER='3',GITHUB_RUN_ID='42',GITHUB_RUN_ATTEMPT='1'))
+    for spec in p['services']:
+        folder=tmp_path/'build'/spec['name'];docker=(folder/'Dockerfile').read_text()
+        assert docker.count('FROM '+spec['base_image'])==1
+        assert 'USER ' not in docker and 'pip install' not in docker
+        assert set(json.loads((folder/'expected.json').read_text()))==set(spec['files'])
+        for path,before in spec['files'].items():
+            assert f'COPY {path} /app/{path}' in docker
+            assert (f'RUN test ! -e /app/{path}' if before is None else before) in docker
+            assert (folder/path).read_bytes()==(ROOT/path).read_bytes()
+        assert 'DEPLOY_ID=00000301' in (folder/'VERSION').read_text()
+    assert p['services'][0]['base_image'].endswith('adddc5892be9c1b295c206aa83a983be31f30523c617b7e32e6eb574a93cc7b1')
+    assert p['services'][1]['base_image'].endswith('8ebd619362ec04f130e8d9aea2c3d93ceb1eb2923a2477effe8dc4f3deaa2acc')
+
+
+@pytest.mark.parametrize('bad',['scope','hash','env','slot','container','base'])
+def test_plan_rejects_scope_identity_and_environment_drift(bad):
+    mod=load('prepare');p=plan();s=p['services'][0]
+    if bad=='scope':s['files']['shared/binance_api.py']='a'*64
+    elif bad=='hash':s['files']['strategies/hrs/main.py']='bad'
+    elif bad=='env':s['runtime_env']['TRADE_ENABLED']='true'
+    elif bad=='slot':s['runtime_env']['HRS_ENTRY_PROTOCOL_SLOT']='bad'
+    elif bad=='container':s['container']='another-writer'
+    elif bad=='base':s['base_image']='latest'
+    with pytest.raises(RuntimeError):mod.validate(p)
+
+
+def predecessor(name):
+    return dict(Name='/'+name,Id='d'*64,Config=dict(User='1001:1001',Cmd=['python','app.py'],
+        Env=['SECRET=preserved','LEVERAGE=2'],Labels={'prior':'retained'},Healthcheck={'Test':['CMD','true']}),
+        HostConfig=dict(Binds=['/frozen:/config:ro'],Memory=123,RestartPolicy={'Name':'always','MaximumRetryCount':0}),
+        NetworkSettings=dict(Networks={'net':dict(Aliases=['svc'],IPAMConfig=None,Links=None,DriverOpts=None)}))
+
+
+@pytest.mark.parametrize('service',['hrs','ai-tuner'])
+def test_runtime_clone_preserves_user_mounts_settings_and_only_adds_hrs_slot(service):
+    mod=load('activate');p=plan();s=next(x for x in p['services'] if x['name']==service)
+    old=predecessor(s['container']);original=copy.deepcopy(old)
+    body=mod.candidate_body(old,'sha256:'+'b'*64,'a'*40,s)
+    assert old==original
+    assert body['User']=='1001:1001' and body['Healthcheck']==old['Config']['Healthcheck']
+    assert body['HostConfig']['Binds']==old['HostConfig']['Binds']
+    assert body['HostConfig']['Memory']==123
+    assert body['HostConfig']['RestartPolicy']=={'Name':'no','MaximumRetryCount':0}
+    env=dict(x.split('=',1) for x in body['Env'])
+    assert env['SECRET']=='preserved' and env['LEVERAGE']=='2'
+    assert body['Labels']['prior']=='retained'
+    if service=='hrs':assert env['HRS_ENTRY_PROTOCOL_SLOT']==s['runtime_env']['HRS_ENTRY_PROTOCOL_SLOT']
+    else:assert env=={'SECRET':'preserved','LEVERAGE':'2'}
+
+
+def test_mount_hiding_new_guard_is_blocked():
+    mod=load('activate');s=plan()['services'][0];old=predecessor(s['container'])
+    old['HostConfig']['Binds']=['/old:/app/strategies/hrs:ro']
+    with pytest.raises(RuntimeError,match='hidden'):
+        mod.candidate_body(old,'sha256:'+'b'*64,'a'*40,s)
+
+
+@pytest.mark.parametrize('has_proof',[False,True])
+def test_queue_only_retries_empty_pre_activation_lock_attempt(tmp_path,monkeypatch,has_proof):
+    mod=load('activate');state=tmp_path/'release';calls=[]
+    def activate():
+        calls.append(1);state.mkdir()
+        if len(calls)==1:
+            if has_proof:(state/'protected.json').write_text('{}')
+            raise BlockingIOError('busy')
+        return 'done'
+    monkeypatch.setattr(mod.time,'sleep',lambda _:None)
+    if has_proof:
+        with pytest.raises(BlockingIOError):mod.activate_when_available(activate,state,timeout=1)
+        assert len(calls)==1
+    else:assert mod.activate_when_available(activate,state,timeout=1)=='done' and len(calls)==2
+
+
+def test_driver_configuration_retains_stopped_archive_proof_and_pins_container():
+    mod=load('activate');driver=mod.configure_driver()
+    assert driver.PLAN_RELATIVE=='deployment/hrs-entry-protocol/plan.json'
+    assert driver.STATE_PREFIX=='hrs-entry-protocol-'
+    import inspect
+    text=inspect.getsource(driver.stopped_sources)
+    assert 'response.status==404' in text and "result[path]=None" in text
+    assert 'docker\',\'run' not in text
+
+
+def test_stopped_predecessor_uses_archives_for_existing_and_absence_without_start(monkeypatch):
+    import io
+    import tarfile
+    mod=load('activate');driver=mod.configure_driver();requests=[]
+    data=b'old production source'
+    archive=io.BytesIO()
+    with tarfile.open(fileobj=archive,mode='w') as tar:
+        info=tarfile.TarInfo('old.py');info.size=len(data);tar.addfile(info,io.BytesIO(data))
+    class Connection:
+        def __init__(self,*args,**kwargs):pass
+        def request(self,method,path):requests.append((method,path))
+        def getresponse(self):
+            missing='new.py' in requests[-1][1]
+            return SimpleNamespace(status=404 if missing else 200,read=lambda _:b'' if missing else archive.getvalue())
+        def close(self):pass
+    monkeypatch.setattr(driver,'DockerConnection',Connection)
+    monkeypatch.setattr(driver,'run',lambda *args,**kwargs:pytest.fail('must never launch old writer'))
+    assert driver.stopped_sources('retained',['old.py','new.py'])=={'old.py':hashlib.sha256(data).hexdigest(),'new.py':None}
+    assert len(requests)==2 and all(method=='GET' and '/archive?path=' in url for method,url in requests)
+
+
+def test_overlay_hashes_use_distinct_reviewed_reader_bases():
+    p=plan();read='ai_tuner/allocation/activity_evidence.py'
+    hrs,ai=p['services']
+    assert hrs['files'][read]!=ai['files'][read]
+    assert hrs['files'][read].startswith('16f3')
+    assert ai['files'][read].startswith('9cd9')
+
+
+def test_slot_cannot_replace_unexpected_existing_runtime_identity():
+    mod=load('activate');s=plan()['services'][0];old=predecessor(s['container'])
+    old['Config']['Env'].append('HRS_ENTRY_PROTOCOL_SLOT=11111111-1111-4111-8111-111111111111')
+    with pytest.raises(RuntimeError,match='slot'):
+        mod.candidate_body(old,'sha256:'+'b'*64,'a'*40,s)
+
+
+@pytest.mark.parametrize('field',['service','base','revision','created'])
+def test_candidate_metadata_requires_this_service_base_and_ci_revision(field):
+    mod=load('activate');s=plan()['services'][0]
+    meta={'Created':'2026-12-04T00:00:00Z','Config':{'Labels':{
+        'codex.hrs_entry_protocol.service':'hrs','codex.hrs_entry_protocol.base_image':s['base_image'],
+        'org.opencontainers.image.revision':'a'*40}}}
+    key={'service':'codex.hrs_entry_protocol.service','base':'codex.hrs_entry_protocol.base_image','revision':'org.opencontainers.image.revision'}
+    if field=='created':meta['Created']=''
+    else:meta['Config']['Labels'][key[field]]='wrong'
+    with pytest.raises(RuntimeError,match='metadata'):mod.validate_candidate_metadata(meta,s,'a'*40)
