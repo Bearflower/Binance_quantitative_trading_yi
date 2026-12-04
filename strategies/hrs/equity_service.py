@@ -156,7 +156,7 @@ class HrsEquityService:
                     # A foreground refresh may have completed during this wait.
                     # Recompute its cooldown before beginning another full scan.
                     continue
-            await self.refresh()
+            await self.refresh(background=True)
 
     async def _capture(self):
         started = self._now()
@@ -1730,8 +1730,13 @@ class HrsEquityService:
                 await connection.execute('SELECT pg_advisory_xact_lock(hashtextextended($1,7183))',self.account)
                 return await self._projection(connection,0,result,evidence)
 
-    async def refresh(self):
+    async def refresh(self, *, background=False):
         async with self._refresh_lock:
+            # A foreground scan may have completed while this background attempt
+            # waited for the lock. Foreground callers remain immediately eligible.
+            if (background and self._last_refresh_completed is not None
+                    and monotonic() - self._last_refresh_completed < self.refresh_seconds):
+                return None
             try:
                 if self.db.pool is None:
                     await self.db.connect()

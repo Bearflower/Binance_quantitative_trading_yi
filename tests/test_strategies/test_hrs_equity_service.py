@@ -925,7 +925,7 @@ async def test_refresh_loop_waits_after_completion_when_collection_takes_95_seco
     service=HrsEquityService(None,None,None,None)
     elapsed=[0.0];starts=[]
     monkeypatch.setattr(module,'monotonic',lambda:elapsed[0],raising=False)
-    async def refresh():
+    async def refresh(*, background=False):
         starts.append(elapsed[0]);elapsed[0]+=95
         service._last_refresh_completed=elapsed[0]
         if len(starts)==2:await service.close()
@@ -946,7 +946,7 @@ async def test_completion_cooldown_yields_to_queued_scan_and_preserves_lock_canc
     real_wait_for=asyncio.wait_for
     elapsed=[0.0];order=[];first=asyncio.Event();release=asyncio.Event()
     monkeypatch.setattr(module,'monotonic',lambda:elapsed[0])
-    async def refresh():
+    async def refresh(*, background=False):
         async with service._refresh_lock:
             who=asyncio.current_task().get_name();order.append(who)
             if len(order)==1:

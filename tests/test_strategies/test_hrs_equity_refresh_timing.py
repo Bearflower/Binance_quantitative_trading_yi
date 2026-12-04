@@ -14,7 +14,7 @@ async def test_run_waits_after_actual_completion_and_first_standalone_attempt_is
     if prior is not None:service._last_refresh_completed=prior
     elapsed=[now];starts=[];waits=[]
     monkeypatch.setattr(module,'monotonic',lambda:elapsed[0])
-    async def refresh():
+    async def refresh(*, background=False):
         starts.append(elapsed[0]);elapsed[0]+=95
         service._last_refresh_completed=elapsed[0]
         if len(starts)==2:await service.close()
@@ -114,9 +114,52 @@ async def test_foreground_completion_during_cooldown_extends_background_wait(mon
         waiter.close();waits.append(timeout);elapsed[0]+=timeout
         if len(waits)==1:service._last_refresh_completed=elapsed[0]
         raise asyncio.TimeoutError
-    async def refresh():
+    async def refresh(*, background=False):
         starts.append(elapsed[0]);await service.close()
     service.refresh=refresh
     monkeypatch.setattr(module.asyncio,'wait_for',wait_for)
     await service.run()
     assert waits==[25,30] and starts==[160]
+
+
+@pytest.mark.asyncio
+async def test_background_rechecks_cooldown_after_waiting_for_foreground_refresh_lock(monkeypatch):
+    import strategies.hrs.equity_service as module
+    elapsed=[129];starts=[];entered=asyncio.Event();release=asyncio.Event()
+    service=None
+    async def fetch_one(*args):
+        starts.append(elapsed[0])
+        if len(starts)==1:
+            entered.set();await release.wait()
+        else:await service.close()
+        raise RuntimeError('synthetic source unavailable')
+    service=HrsEquityService(SimpleNamespace(pool=object(),fetch_one=fetch_one),None,None,None)
+    service._last_refresh_completed=100
+    service._deny=AsyncMock(return_value=dict(ready=False,allowed=False))
+    monkeypatch.setattr(module,'monotonic',lambda:elapsed[0])
+    async def wait_for(waiter,timeout):
+        waiter.close();elapsed[0]+=timeout
+        raise asyncio.TimeoutError
+    monkeypatch.setattr(module.asyncio,'wait_for',wait_for)
+    foreground=asyncio.create_task(service.refresh())
+    await entered.wait();elapsed[0]=130
+    background=asyncio.create_task(service.run())
+    await asyncio.sleep(0)
+    assert not background.done() and starts==[129]
+    elapsed[0]=200;release.set()
+    await foreground;await background
+    assert starts==[129,230]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('background',[False,True])
+async def test_cooldown_blocks_only_background_and_skips_do_not_extend_completion(monkeypatch,background):
+    import strategies.hrs.equity_service as module
+    fetch=AsyncMock(side_effect=RuntimeError('synthetic unavailable'))
+    service=HrsEquityService(SimpleNamespace(pool=object(),fetch_one=fetch),None,None,None)
+    service._last_refresh_completed=100
+    service._deny=AsyncMock(return_value=dict(ready=False,allowed=False))
+    monkeypatch.setattr(module,'monotonic',lambda:105)
+    await service.refresh(background=background)
+    assert fetch.await_count==(0 if background else 1)
+    assert service._last_refresh_completed==(100 if background else 105)
