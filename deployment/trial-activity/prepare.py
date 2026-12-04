@@ -38,10 +38,12 @@ def prepare(root, output, plan, env):
         (folder / 'VERSION').write_text(version)
         (folder / 'expected.json').write_text(json.dumps({FILE: spec['after_sha256']}))
         (folder / 'Dockerfile').write_text('\n'.join([
-            'FROM ' + spec['base_image'],
+            'FROM ' + spec['base_image'] + ' AS patched',
             'RUN test "$(sha256sum /app/' + FILE + ' | cut -d\' \' -f1)" = ' + spec['files'][FILE],
             'COPY patch.py /tmp/trial-activity-patch.py',
-            'RUN python /tmp/trial-activity-patch.py /app/' + FILE + ' ' + spec['files'][FILE] + ' ' + spec['after_sha256'] + ' && rm /tmp/trial-activity-patch.py',
+            'RUN python /tmp/trial-activity-patch.py /app/' + FILE + ' ' + spec['files'][FILE] + ' ' + spec['after_sha256'] + ' /tmp/trial-activity-result.py',
+            'FROM ' + spec['base_image'],
+            'COPY --from=patched /tmp/trial-activity-result.py /app/' + FILE,
             'COPY VERSION /app/VERSION',
             'LABEL org.opencontainers.image.revision=' + sha,
         ]) + '\n')
