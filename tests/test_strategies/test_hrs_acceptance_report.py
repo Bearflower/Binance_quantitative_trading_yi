@@ -547,6 +547,17 @@ def financial(count=1, **kwargs):
         inception=START-timedelta(seconds=1), through=NOW, anchor_certified=True, **kwargs)
 
 
+def test_research_projection_does_not_replace_fixed_five_or_engineering_checks():
+    report = financial(7)
+    assert len(report['samples']) == 5
+    assert len(report['research_lifecycles']) == 7
+    assert [s['symbol'] for s in report['samples']] == [f'S{i}USDT' for i in range(5)]
+    assert report['research_lifecycles'][6]['net_income_usdt'] == '9.7'
+    assert report['research_lifecycles'][6]['opening_trade_id'] == '61'
+    assert report['engineering_status'] == 'PENDING'
+    assert report['performance_accepted'] is False
+
+
 def test_five_natural_lifecycles_use_income_and_keep_partial_closes_together():
     report = financial(5)
     assert report['status'] == 'READY'

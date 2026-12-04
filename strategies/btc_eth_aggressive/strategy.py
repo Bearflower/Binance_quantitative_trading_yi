@@ -3,6 +3,7 @@ BTC/ETH策略逻辑
 基于评分引擎的趋势跟踪策略
 """
 from shared.entry_risk_policy import entry_allowed, prepare_aggressive_entry, recover_reserved_protection
+from strategies.btc_eth_aggressive.reservation_reconciliation import reconcile_reservations_if_due
 from strategies.btc_eth_aggressive.cooldown_reset import stop_cooldown_reset
 import asyncio
 from shared.mtpcs_close_progress import load_close_progress, save_close_progress
@@ -4013,6 +4014,7 @@ class BTCEthStrategy:
                              error=str(exc))
         # Uncertain orders may fill later even with no local position or retry marker.
         await recover_reserved_protection(self)
+        await reconcile_reservations_if_due(self)
         try:
             await self._enforce_allocation_holdings()
         except Exception as e:

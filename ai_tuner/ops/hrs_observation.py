@@ -7,6 +7,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+from decimal import Decimal
 from contextlib import closing
 from pathlib import Path
 
@@ -41,12 +42,24 @@ def acceptance(now):
         reason = report.get("source_error_type") or "、".join(issues)
         return f"P0 验收 · 本期进度未知（{reason}）。", issues
     t, f = report["technical"], report["financial"]
-    verified = sum(s.get("status") == "RECONCILED" and s.get("engineering_status") == "READY"
-                   for s in f["samples"])
+    if t['consecutive_complete_hours'] < t['required_complete_hours']:
+        issues.append('连续完整小时证据未达标')
+    verified = sum(s.get("status") == "RECONCILED" for s in f["samples"])
+    engineered = sum(s.get("status") == "RECONCILED" and s.get("engineering_status") == "READY"
+                     for s in f["samples"])
     if min(f["observed_closed_lifecycles"], f["required_lifecycles"]) > verified:
         issues.append("闭仓待对账")
+    if min(f["observed_closed_lifecycles"], f["required_lifecycles"]) > engineered:
+        failed = sum(any(c.get('status') == 'FAILED' for c in s.get('engineering_checks', {}).values())
+                     for s in f['samples'])
+        issues.append(f"工程证据待验（失败 {failed} 笔）")
     text = (f"P0 验收 · 连续合格 {t['consecutive_complete_hours']}/{t['required_complete_hours']} 小时，"
-            f"完整对账闭仓 {verified}/{f['required_lifecycles']}，实际观察闭仓 {f['observed_closed_lifecycles']}。")
+            f"财务对账闭仓 {verified}/{f['required_lifecycles']}，工程证据 {engineered}/{f['required_lifecycles']}，"
+            f"实际观察闭仓 {f['observed_closed_lifecycles']}。")
+    paused = sum(slot.get('modes', {}).get('unknown', {}).get('denial_reasons', {}).get('legacy_pause', 0)
+                 for slot in t.get('hourly_slots', []))
+    if paused:
+        text += f' 近 24 小时风控暂停扫描 {paused} 次，暂停不计作完整行情扫描。'
     return text, issues
 
 
@@ -83,14 +96,54 @@ def modes(now):
     report = json.loads(output([sys.executable, str(folder / "release/hrs-observer/activate.py"), str(folder),
                                 revision, "--report-start", (now-dt.timedelta(days=7)).isoformat(),
                                 "--report-end", now.isoformat()], timeout=55))
-    values = []
-    for key in ("standard", "emm", "semi_emm", "lv_rm", "unknown"):
-        row = report["modes"][key]["live"]
-        pnl = row["net_usdt"] if row["verified_net_count"] else "—"
-        values.append(f"{key} {row['verified_net_count']}/{row['observed_closed']} 笔 {pnl}")
-    coverage = "完整" if report["full_window_financial_coverage"] else "部分"
-    return (f"近七日实盘 · 已核净额/观察闭仓笔数，净额 USDT（覆盖{coverage}）\n"
-            + "｜".join(values)), []
+    canonical = json.loads(output(["docker", "exec", "trading_system-hrs-acceptance",
+                                   "cat", "/app/logs/hrs-acceptance.json"]))
+    return canonical_modes(report, canonical, now)
+
+
+def canonical_modes(metadata, canonical, now):
+    """Join mode labels to authoritative cash by exact exchange lifecycle identity."""
+    financial = canonical.get('financial', {})
+    if (canonical.get('account_id') != 'default'
+            or canonical.get('database_snapshot_coherent') is not True
+            or not fresh(canonical['generated_at'], now, 20*60)
+            or financial.get('status') != 'READY' or financial.get('reasons')
+            or not isinstance(financial.get('research_lifecycles'), list)):
+        return '近七日实盘 · 权威财务证据待核验，净额 —。', ['四模式权威财务证据待核验']
+    keys = ('standard', 'emm', 'semi_emm', 'lv_rm', 'unknown')
+    def identity(row):
+        return (row['symbol'], str(row['opening_trade_id']),
+                dt.datetime.fromisoformat(row['opened_at']), dt.datetime.fromisoformat(row['closed_at']))
+    labels = {}
+    for key in keys:
+        for row in metadata['modes'][key]['live']['lifecycles']:
+            labels.setdefault(identity(row), []).append(key)
+    groups = {k: [0, 0, Decimal(0)] for k in keys}
+    issues, seen = [], set()
+    for row in financial['research_lifecycles']:
+        ident = identity(row)
+        if not now-dt.timedelta(days=7) <= ident[3] < now:
+            continue
+        if ident in seen:
+            raise ValueError('duplicate canonical lifecycle')
+        seen.add(ident)
+        choices = labels.get(ident, [])
+        key = choices[0] if len(choices) == 1 else 'unknown'
+        if len(choices) != 1:
+            issues.append('闭仓模式身份缺失或冲突')
+        groups[key][0] += 1
+        if row['status'] == 'RECONCILED' and row.get('net_income_usdt') is not None:
+            amount = Decimal(row['net_income_usdt'])
+            if not amount.is_finite():
+                raise ValueError('nonfinite canonical net')
+            groups[key][1] += 1
+            groups[key][2] += amount
+    if set(labels) != seen:
+        issues.append('模式标签与权威闭仓范围不一致')
+    values = [f"{key} {verified}/{count} 笔 {amount if verified == count and count else '—'}"
+              for key, (count, verified, amount) in groups.items()]
+    return ('近七日实盘 · 已核净额/观察闭仓笔数，净额 USDT（权威财务账本）\n'
+            + '｜'.join(values)), sorted(set(issues))
 
 
 # Read only scan identities. Outcomes and holdout returns are outside this query.
@@ -169,6 +222,11 @@ def prepare_digest(*, dry_run):
         else:
             lines.append(line)
             issues.extend(warnings)
+    from ai_tuner.ops.hrs_gap_permit import read_progress
+    try:
+        lines.append(read_progress(now))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        issues.append(f"七天授权读取失败（{type(exc).__name__}）")
     lines.append(milestones(now))
     if issues:
         lines.append("读取告警 · " + "、".join(issues))

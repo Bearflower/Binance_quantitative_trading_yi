@@ -1025,6 +1025,13 @@ def reconcile_lifecycles(fills, orders, incomes, economic, *, account_id,
         samples.append(dict(status='PENDING', reason='awaiting_natural_closed_lifecycle', net_income_usdt=None))
     return dict(status='READY' if len(closed) >= 5 and not reasons else 'PENDING',
         observed_closed_lifecycles=len(closed), required_lifecycles=5, samples=samples,
+        # Separate research projection; the fixed first five acceptance samples above
+        # and their engineering requirements are unchanged.
+        research_lifecycles=[dict(symbol=life['symbol'], opening_trade_id=life['fill_ids'][0],
+            opened_at=life['opened_at'], closed_at=life['closed_at'],
+            status='RECONCILED' if not reasons else 'PENDING',
+            net_income_usdt=str(sum(totals[i].values())) if not reasons else None)
+            for i, life in enumerate(closed)],
         reasons=sorted(reasons), income_report_id=economic.get('report_id'),
         observation_caliber='prospective_actual_exchange_flat_to_flat_fills',
         engineering_status='READY' if len(closed) >= 5 and all(s.get('engineering_status') == 'READY' for s in samples) else 'PENDING',
@@ -1389,12 +1396,25 @@ def write_report_atomic(report, path=DEFAULT_OUTPUT):
             os.unlink(temporary)
 
 
+async def build_report_after_ingestion(db):
+    """Retry only an active two-phase income writer, always in a new snapshot.
+
+    Durable unresolved attempts remain blocked; no cached passing report is used.
+    """
+    for delay in (.25, .75, None):
+        report = await build_report(db)
+        if (report.get('database_snapshot_coherent') is not False
+                or report.get('source_error_type') != 'IncomeIntegrityBlocked' or delay is None):
+            return report
+        await asyncio.sleep(delay)
+
+
 async def _main(args):
     import asyncpg
     pool = await asyncpg.create_pool(os.environ['DATABASE_URL'], min_size=1, max_size=1)
     try:
         while True:
-            report = await build_report(SimpleNamespace(pool=pool))
+            report = await build_report_after_ingestion(SimpleNamespace(pool=pool))
             write_report_atomic(report, args.output)
             print(f"event=hrs_acceptance_report_written status={report['status']}", flush=True)
             if not args.interval:

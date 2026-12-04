@@ -66,6 +66,8 @@ def test_collect_keeps_current_instance_and_retention_separate(monkeypatch, tmp_
     }
 
     def fake_run(*args):
+        if args[0] == 'systemd-analyze':
+            return '[Journal]\nStorage=persistent\nSystemMaxUse=8G\nSystemKeepFree=5G\nMaxRetentionSec=21day\n'
         if args[-1] == "--profiles":
             return ""
         if args[-2:] == ("--format", "json"):
@@ -148,6 +150,8 @@ def test_collect_replaced_label_does_not_hide_unlabelled_live_instance(monkeypat
         {"id": old["Id"], "name": "hrs-before-release", "successor": "hrs", "reason": "已替换"}]}))
 
     def fake_run(*args):
+        if args[0] == 'systemd-analyze':
+            return '[Journal]\nStorage=persistent\nSystemMaxUse=8G\nSystemKeepFree=5G\nMaxRetentionSec=21day\n'
         if args[-1] == '--profiles': return ''
         if args[-2:] == ('--format', 'json'):
             return json.dumps({"name": "trading_system", "services": {"hrs": {"container_name": "hrs"}}})

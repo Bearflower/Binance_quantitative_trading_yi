@@ -79,6 +79,7 @@ def docker_log_range(container_id: str) -> tuple[dt.datetime | None, dt.datetime
     first = last = None
     for line in output.splitlines():
         prefix = line.partition(" ")[0]
+        prefix = re.sub(r"(\.\d{6})\d+(?=Z|[+-])", r"\1", prefix)
         try:
             timestamp = dt.datetime.fromisoformat(prefix.replace("Z", "+00:00"))
         except ValueError:
@@ -94,6 +95,27 @@ def docker_log_range(container_id: str) -> tuple[dt.datetime | None, dt.datetime
 
 
 LOG_QUERY_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
+
+
+def quiet_worker_heartbeat(container: dict, project: str) -> bool:
+    modules = {
+        f"{project}-grid-notifier": "strategies.grid.execution.notification_worker",
+        f"{project}-grid-pg-projector": "strategies.grid.execution.pg_projection",
+    }
+    module = modules.get(container["Name"].lstrip("/"))
+    state = container["State"]
+    if (not module or state["Status"] != "running"
+            or (state.get("Health") or {}).get("Status") != "healthy"):
+        return False
+    probe = ["python", "-m", module, "--healthcheck"]
+    if (container["Config"].get("Healthcheck") or {}).get("Test") != ["CMD-SHELL", " ".join(probe)]:
+        return False
+    # Both worker probes verify their configured heartbeat status and its 120-second age.
+    try:
+        run("docker", "exec", container["Id"], *probe)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
 
 
 def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = None) -> dict:
@@ -114,15 +136,19 @@ def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = No
         if settings.get("container_name")
     }
     # Restricted releases may replace a Compose container directly through Docker.
-    if expected_names:
+    registry = container_inventory.read_registry(registry_path or project_dir / ".ops/container_retirements.json")
+    inventory_names = set(expected_names)
+    for entry in registry["entries"]:
+        inventory_names.update((entry["name"], entry["successor"]))
+    if inventory_names:
         actual_names = run("docker", "ps", "-a", "--format", "{{.Names}}").splitlines()
         present_names = {c["Name"].lstrip("/") for c in containers}
-        candidates = sorted((expected_names.keys() & set(actual_names)) - present_names)
+        candidates = sorted((inventory_names & set(actual_names)) - present_names)
         if candidates:
             for container in json.loads(run("docker", "inspect", *candidates)):
                 containers.append(container)
     containers, retired, inventory_issues = container_inventory.partition(
-        containers, container_inventory.read_registry(registry_path or project_dir / ".ops/container_retirements.json")
+        containers, registry
     )
     rows = []
     for container in containers:
@@ -144,19 +170,29 @@ def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = No
             history_first, history_last = journal_range("CONTAINER_NAME", name)
         except LOG_QUERY_ERRORS:
             history_error = True
+        service = labels.get("com.docker.compose.service") or expected_names.get(name, name.removeprefix(project + "-"))
+        canonical_name = configured.get(service, {}).get("container_name")
         rows.append({
-            "service": labels.get("com.docker.compose.service") or expected_names.get(name, "?"),
+            "service": name if canonical_name and canonical_name != name else service,
+            "container_name": name,
             "state": container["State"]["Status"],
             "health": health["Status"] if health else "no-healthcheck",
             "driver": driver,
             "first": first,
             "last": last,
             "current_error": current_error,
+            "quiet_heartbeat": (not current_error and
+                                (last is None or now - last > dt.timedelta(days=1)) and
+                                quiet_worker_heartbeat(container, project)),
             "history_first": history_first,
             "history_last": history_last,
             "history_error": history_error,
             "config_files": labels.get("com.docker.compose.project.config_files", ""),
         })
+    try:
+        journal_config = run('systemd-analyze', 'cat-config', 'systemd/journald.conf')
+    except LOG_QUERY_ERRORS:
+        journal_config = ''
     return {
         "now": now,
         "configured": set(configured),
@@ -164,6 +200,7 @@ def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = No
         "retired": sorted(c["Name"].lstrip("/") for c in retired),
         "inventory_issues": inventory_issues,
         "journal": run("journalctl", "--disk-usage").strip(),
+        "journal_config": journal_config,
         "free": int(run("df", "-B1", "--output=avail", "/").splitlines()[-1]),
     }
 
@@ -174,6 +211,28 @@ def format_window(first: dt.datetime | None, last: dt.datetime | None, failed: b
     start = first.strftime("%m-%d %H:%M") if first else "无"
     end = last.strftime("%m-%d %H:%M") if last else "无"
     return f"{start} → {end}"
+
+
+def journal_policy(text: str) -> dict:
+    """Last effective assignment wins, including drop-ins and explicit resets."""
+    policy, section = {}, None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith(('#', ';')):
+            continue
+        if line.startswith('['):
+            section = line
+        elif section == '[Journal]' and '=' in line:
+            key, value = line.split('=', 1)
+            policy[key.strip()] = value.strip()
+    return policy
+
+
+def size_bytes(value: str) -> float:
+    match = re.fullmatch(r'([\d.]+)\s*([KMGT]?)B?', value)
+    if not match:
+        raise ValueError('unknown byte size')
+    return float(match[1]) * (1024 ** ('KMGT'.index(match[2]) + 1) if match[2] else 1)
 
 
 def evaluate(data: dict) -> list[str]:
@@ -187,17 +246,20 @@ def evaluate(data: dict) -> list[str]:
         issues.append("缺少容器: " + ", ".join(missing))
     for row in rows:
         service = row["service"]
+        if row.get("container_name") and row["container_name"] != service:
+            service = f"{service} ({row['container_name']})"
         if row["state"] != "running" or row["health"] != "healthy":
             issues.append(f"{service} 状态 {row['state']}/{row['health']}")
         if row["driver"] != "journald":
             issues.append(f"{service} 日志驱动 {row['driver']}")
         if row["current_error"]:
             issues.append(f"{service} 当前实例日志查询失败")
-        elif row["last"] is None:
+        elif row["last"] is None and not row.get("quiet_heartbeat"):
             issues.append(f"{service} 当前实例无日志")
-        elif now - row["last"] > dt.timedelta(days=1) and service != "dashboard-api":
+        elif (not row.get("quiet_heartbeat") and row["last"] is not None
+              and now - row["last"] > dt.timedelta(days=1) and row["service"] != "dashboard-api"):
             issues.append(f"{service} 当前实例超过 24 小时无新日志")
-        start = LATER.get(service, BASELINE)
+        start = LATER.get(row["service"], BASELINE)
         if row["history_error"]:
             issues.append(f"{service} 服务 journal 查询失败")
         elif row["history_first"] and now.date() >= start and now - row["history_first"] < dt.timedelta(days=14):
@@ -205,13 +267,29 @@ def evaluate(data: dict) -> list[str]:
     if short_windows:
         issues.append(
             f"{len(short_windows)} 个服务可查窗口不足 14 天"
-            f"（最早 {min(short_windows):%m-%d %H:%M}，要求 ≥14 天）"
+            f"（最早 {min(short_windows):%m-%d %H:%M}，要求 ≥14 天；"
+            f"全部累计达标最早 {max(short_windows)+dt.timedelta(days=14):%m-%d %H:%M}）"
         )
     if data["free"] < 5_000_000_000:
         issues.append("根分区剩余不足 5 GB")
-    usage = re.search(r"([\d.]+)([KMGT])\b", data["journal"])
-    if usage and float(usage.group(1)) * 1024 ** ("KMGT".index(usage.group(2)) + 1) >= 3 * 1024 ** 3:
-        issues.append("journal 占用达到 3 GiB")
+    policy = journal_policy(data.get('journal_config', ''))
+    try:
+        cap = size_bytes(policy['SystemMaxUse'])
+        keep = size_bytes(policy['SystemKeepFree'])
+        retention = re.fullmatch(r'([\d.]+)\s*(day|d|week|w|h|hour|s)?', policy['MaxRetentionSec'])
+        seconds = float(retention[1]) * {None: 1, 's': 1, 'h': 3600, 'hour': 3600,
+                    'day': 86400, 'd': 86400, 'week': 604800, 'w': 604800}[retention[2]] if retention else -1
+        if policy.get('Storage') != 'persistent' or cap <= 0 or keep <= 0 or seconds < 14*86400:
+            raise ValueError('insufficient persistent retention policy')
+        usage = re.search(r'([\d.]+\s*[KMGT]?B?)\b', data['journal'])
+        if not usage:
+            raise ValueError('unknown journal disk usage')
+        if size_bytes(usage[1]) >= .9 * cap:
+            issues.append(f"journal 占用达到配置上限 {policy['SystemMaxUse']} 的 90%")
+        if data['free'] < keep:
+            issues.append(f"根分区剩余低于 journal 保留空间 {policy['SystemKeepFree']}")
+    except (KeyError, ValueError, TypeError):
+        issues.append('journal 持久化保留策略未核验（需明确容量、保留空间及至少 14 天）')
     return issues
 
 
@@ -231,6 +309,8 @@ def render(data: dict) -> str:
     lines.append("服务明细（最早 → 最近，北京时间）:")
     for row in rows:
         current = format_window(row["first"], row["last"], row["current_error"])
+        if row.get("quiet_heartbeat"):
+            current += "（工作进程心跳已核验）"
         history = format_window(row["history_first"], row["history_last"], row["history_error"])
         lines.append(f"{row['service']}: {row['health']}/{row['driver']} 当前实例 {current}；服务 journal {history}")
     return "\n".join(lines)

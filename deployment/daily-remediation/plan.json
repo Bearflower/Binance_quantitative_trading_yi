@@ -1,0 +1,51 @@
+{
+  "permission_manifest_sha256": "0b4c666937ff4080e4c16dfd0274e4d1f7418bf6b749c33b725193cfab245ecb",
+  "services": [
+    {
+      "name": "aggressive",
+      "container": "trading_system-btc_eth_aggressive",
+      "id": "ded13e279b5716f8a4610a2422b011ec29aed0a340023f3cb9776faac2be19f0",
+      "base_image": "ghcr.io/bearflower/trading-btc-eth-aggr@sha256:c0bcbafdab23cc245be7ed0828a652e4676d8a2197de7a3a3a69edca6598a419",
+      "files": {
+        "strategies/btc_eth_aggressive/strategy.py": "05d6e60f2cd26e07cc0d28f371e3311152afb231b1b919f1a1f42a697abea021",
+        "strategies/btc_eth_aggressive/reservation_reconciliation.py": null
+      },
+      "runtime_fingerprint": "163affc25444919c4c559df9952a63b26af2ca1b9405d1f66a0c6b2a98f38be6",
+      "readonly_files_sha256": {
+        "/root/trading_system/.releases/ai-tuner-full-review/c0ad0c99-retry3/configs/btc_eth_aggressive/config.yaml": "199fefcc78cd509e735ef98ceaa39b6da53f51c6da500f713de48c7909256cb8"
+      }
+    },
+    {
+      "name": "hrs",
+      "container": "trading_system-hrs",
+      "id": "1c8a1aaa5ba1c7d8b2eebfbcf46c346900bf2e0b13e8a9e8e71b8262145e2e61",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:b160e229a7ad5ff3dc4f60ae385d9258c777f89d6a642173408f9e6ab3d4fbf7",
+      "files": {
+        "strategies/btc_eth_aggressive/strategy.py": "05d6e60f2cd26e07cc0d28f371e3311152afb231b1b919f1a1f42a697abea021",
+        "strategies/btc_eth_aggressive/reservation_reconciliation.py": null,
+        "strategies/hrs/acceptance_report.py": "cd5bc2966325da8e53049196193cf7bea152bade1c65e76b7f75c232a5b4719d",
+        "ai_tuner/ops/hrs_observation.py": "2778ad9e3bc4c60d8c34812f9589bc8162f917c560b608a3831ef3a73c07bd08",
+        "ai_tuner/ops/log_retention_check.py": "2499784b4fd3697a8c826c0c81e2d3dae0bc301cb36919ccd05623943c11af27"
+      },
+      "runtime_fingerprint": "ec3c8527f1c246a95126c819c2042425f3c69dbbcfac81f9850fb4769ec4a515",
+      "readonly_files_sha256": {
+        "/root/trading_system/.releases/ai-tuner-full-review/c0ad0c99-retry3/configs/hrs/config.yaml": "80c3cdfe3181a32493722cd282ed24a9a3e7c13b1e2e86fc8ed53c74f61b33d5"
+      }
+    },
+    {
+      "name": "hrs-acceptance",
+      "container": "trading_system-hrs-acceptance",
+      "id": "8803b3a2bccb19ce29a544f50e6a21ca538bfa9d510733b6fefd695e5be21af0",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:d1c2054ad8c89c458a41fa79a77e78113d9f0df2caff840a57b131340ab0544a",
+      "files": {
+        "strategies/hrs/acceptance_report.py": "cd5bc2966325da8e53049196193cf7bea152bade1c65e76b7f75c232a5b4719d"
+      },
+      "runtime_fingerprint": "8c597e772f9495c78267541ae05f9fe90da8992072c4fdc84effb244662458b0",
+      "readonly_files_sha256": {}
+    }
+  ],
+  "host_files": {
+    "ai_tuner/ops/hrs_observation.py": "480a0abd1cd8971beea9f20a0b74590e55bf3b9b03f7961e6679086e037c08cb",
+    "ai_tuner/ops/log_retention_check.py": "a1e7a24d4f4bd6d8a43e5d4b61f3ae1221d7b7b2c8a004d6504afdbf3c366563"
+  }
+}

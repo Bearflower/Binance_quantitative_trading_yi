@@ -48,7 +48,7 @@ def test_acceptance_reports_only_the_five_selected_lifecycles(monkeypatch):
                             "samples": [{"status": "RECONCILED", "engineering_status": "READY"}] * 5}}
     monkeypatch.setattr(hrs, "output", lambda args: json.dumps(report))
     text, warnings = hrs.acceptance(now)
-    assert "完整对账闭仓 5/5，实际观察闭仓 9" in text and not warnings
+    assert "财务对账闭仓 5/5，工程证据 5/5，实际观察闭仓 9" in text and not warnings
 
 
 def test_scan_boundary_displays_only_due_windows(monkeypatch):
@@ -69,10 +69,13 @@ def test_mode_report_can_use_a_separately_released_reader(tmp_path, monkeypatch)
     monkeypatch.setattr(hrs, "ROOT", tmp_path)
 
     def output(args, timeout=20):
+        if args[:2] == ['docker', 'exec']:
+            return json.dumps(dict(account_id='default', generated_at=dt.datetime.now(hrs.digest_outbox.TZ).isoformat(),
+                database_snapshot_coherent=True, financial=dict(status='READY', reasons=[], research_lifecycles=[])))
         if args[0] == "docker":
             return revision
         assert args[1] == str(release / "release/hrs-observer/activate.py")
-        live = {"verified_net_count": 0, "observed_closed": 0}
+        live = {"verified_net_count": 0, "observed_closed": 0, "lifecycles": []}
         return json.dumps({"full_window_financial_coverage": False,
                            "modes": {key: {"live": live} for key in
                                      ("standard", "emm", "semi_emm", "lv_rm", "unknown")}})
