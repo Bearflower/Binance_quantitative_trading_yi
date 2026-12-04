@@ -7,16 +7,17 @@ import re
 import shutil
 import uuid
 
-COMMON = ('ai_tuner/allocation/activity_evidence.py','ai_tuner/allocation/entry_protocol.py',
-          'strategies/hrs/entry_protocol_contract.py')
+COMMON = ('ai_tuner/allocation/activity_evidence.py','ai_tuner/allocation/entry_protocol.py')
+AI_CONSUMER = ('strategies/hrs/entry_protocol_contract.py',)
 HRS = tuple('strategies/hrs/'+name+'.py' for name in
             ('api_client','executor','strategy','main','entry_capture','entry_protocol_runtime'))
 HRS_BACKGROUND = ('strategies/hrs/historical_read_budget.py','strategies/hrs/equity_service.py')
-FILES = {'hrs': set(COMMON+HRS+HRS_BACKGROUND), 'ai-tuner': set(COMMON)}
+FILES = {'hrs': set(COMMON+HRS+HRS_BACKGROUND), 'ai-tuner': set(COMMON+AI_CONSUMER)}
 SERVICES = {'hrs':'trading_system-hrs','ai-tuner':'ai-tuner'}
 SLOT_KEY = 'HRS_ENTRY_PROTOCOL_SLOT'
 UNTOUCHED = {'shared/binance_api.py','shared/order_submission_authorization.py',
-             'shared/entry_risk_policy.py','strategies/hrs/decision_capture.py'}
+             'shared/entry_risk_policy.py','strategies/hrs/decision_capture.py',
+             'strategies/hrs/entry_protocol_contract.py'}
 
 
 def require(value, message):
@@ -73,7 +74,7 @@ def prepare(root, output, plan, env):
         (folder/'expected.json').write_text(json.dumps(hashes,sort_keys=True))
         if spec['name']=='hrs':
             guard=dict(plan['untouched_guard_files'])
-            guard.update({p:hashes[p] for p in HRS+('strategies/hrs/entry_protocol_contract.py',)})
+            guard.update({p:hashes[p] for p in HRS})
             (folder/'guard-files.json').write_text(json.dumps(guard,sort_keys=True))
 
 
