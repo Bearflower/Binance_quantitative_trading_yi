@@ -93,3 +93,46 @@ def test_build_preserves_base_user_without_elevating_runtime(tmp_path):
         assert dockerfile.count('FROM ' + spec['base_image']) == 2
         assert 'USER ' not in dockerfile
         assert 'COPY --from=patched /tmp/trial-activity-result.py /app/' + module.FILE in dockerfile
+
+@pytest.mark.parametrize('has_proof', [False, True])
+def test_wait_for_lock_only_retries_before_any_production_proof(tmp_path, monkeypatch, has_proof):
+    module = load('activate')
+    state = tmp_path/'release'
+    calls=[]
+    def activate():
+        calls.append(1)
+        state.mkdir()
+        if len(calls)==1:
+            if has_proof:
+                (state/'protected.json').write_text('{}')
+            raise BlockingIOError('lock busy')
+        return 'done'
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    if has_proof:
+        with pytest.raises(BlockingIOError):
+            module.activate_when_available(activate, state, timeout=1)
+        assert len(calls)==1
+    else:
+        assert module.activate_when_available(activate, state, timeout=1)=='done'
+        assert len(calls)==2
+        assert state.with_name(state.name+'-lock-waits.jsonl').is_file()
+
+
+def test_lock_wait_has_deadline_and_retains_reason(tmp_path, monkeypatch):
+    module=load('activate')
+    state=tmp_path/'release'
+    ticks=iter([0,2])
+    monkeypatch.setattr(module.time, 'monotonic', lambda:next(ticks))
+    def activate():
+        state.mkdir()
+        raise BlockingIOError('busy')
+    with pytest.raises(TimeoutError,match='deployment_lock_wait_expired'):
+        module.activate_when_available(activate,state,timeout=1)
+    assert not state.exists()
+    assert 'lock_busy_before_activation' in state.with_name(state.name+'-lock-waits.jsonl').read_text()
+
+
+def test_workflow_leaves_time_for_lock_queue_and_rollback():
+    import yaml
+    document=yaml.safe_load((ROOT/'.github/workflows/trial-activity-release.yml').read_text())
+    assert document['jobs']['activate']['timeout-minutes'] >= 45
