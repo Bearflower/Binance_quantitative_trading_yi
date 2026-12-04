@@ -158,3 +158,18 @@ def test_inventory_rejects_unsafe_metadata_before_exec(monkeypatch):
         return subprocess.CompletedProcess(argv,0,'a\n' if argv[1]=='ps' else json.dumps([raw]),'')
     with pytest.raises(h.HostAdapterError): h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')
     assert not any(c[1]=='exec' for c in calls)
+
+def test_reviewed_app_pythonpath_is_allowed_only_when_profile_bound():
+    h=host();raw,p,hashes=fixture();raw['Config']['Env'].append('PYTHONPATH=/app')
+    p['pythonpath']='/app'
+    assert h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=hashes)['running']
+    p['pythonpath']=''
+    with pytest.raises(h.HostAdapterError): h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=hashes)
+
+def test_psql_json_preserves_numeric_precision():
+    from decimal import Decimal
+    h=host()
+    class Session(h.PsqlSession):
+        def __init__(self): pass
+        def execute(self,sql): return '{"quantity":0.123456789012345678901}'
+    assert Session().query_json('SELECT numeric')['quantity']==Decimal('0.123456789012345678901')

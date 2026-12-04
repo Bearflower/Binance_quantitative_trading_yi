@@ -4,6 +4,7 @@ Inventory is an observation, never evidence that historical producers were absen
 Raw Docker inspect/environment and database diagnostics must not escape this module.
 """
 from contextlib import contextmanager
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -76,7 +77,9 @@ def inspect_runtime(raw, profile, *, observed_at, source_hashes=None, epoch=None
                 raise ValueError()
             env[key] = value
         # Python startup/import overrides can change the submitted execution namespace.
-        if any(env.get(k) for k in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'LD_PRELOAD', 'LD_LIBRARY_PATH')):
+        if profile.get('pythonpath', '') not in ('', '/app') or env.get('PYTHONPATH', '') != profile.get('pythonpath', ''):
+            raise ValueError()
+        if any(env.get(k) for k in ('PYTHONHOME', 'PYTHONSTARTUP', 'LD_PRELOAD', 'LD_LIBRARY_PATH')):
             raise ValueError()
         slot = env['HRS_ENTRY_PROTOCOL_SLOT']
         if str(UUID(slot)) != slot:
@@ -215,7 +218,7 @@ class PsqlSession:
 
     def query_json(self, sql):
         try:
-            result = json.loads(self.execute(sql))
+            result = json.loads(self.execute(sql), parse_float=Decimal)
             if not isinstance(result, (dict, list)):
                 raise ValueError()
             return result

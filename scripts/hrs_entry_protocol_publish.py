@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Independent host reviewer: observe managed runtimes, then certify under a fence.
+
+No profiles, boundaries, boot claims or exchange actions are created here. A denied
+observation is durable; recovery requires separately reviewed runtime rearm.
+"""
+import argparse
+from datetime import datetime, timezone
+import importlib.util
+import json
+from pathlib import Path
+import re
+import sys
+from uuid import UUID
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from scripts.hrs_entry_protocol_host import DockerHost, PsqlSession, quote, json_literal
+from strategies.hrs.entry_protocol_contract import GUARD_FILES, VERSION, RUNTIME_AUDIT_SQL, digest, profile_digest, normalize
+
+# Import only the pure validator, not ai_tuner's scheduler/application package.
+_spec = importlib.util.spec_from_file_location('_host_entry_protocol_certificate', ROOT / 'ai_tuner/allocation/entry_protocol.py')
+_certificate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_certificate)
+build_certificate = _certificate.build_certificate
+
+CAPTURE_AUDIT_SQL = """
+WITH expected(rel,name,bits,fn) AS (VALUES
+ ('trading.entry_risk_reservation','entry_activity_capture_intent',31,'capture_entry_activity_intent'),
+ ('trading.entry_activity_source_fact','entry_activity_source_fact_immutable',27,'reject_entry_activity_mutation'),
+ ('trading.entry_activity_source_fact','entry_activity_source_fact_no_truncate',34,'reject_entry_activity_mutation'),
+ ('trading.entry_activity_source_fact','entry_activity_source_guard',7,'guard_entry_activity_source')),
+owner AS (SELECT count(*)=1 AND bool_and(p.prosecdef AND pg_get_userbyid(p.proowner)='trading_migration_admin') healthy
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname='trading' AND p.proname='capture_entry_activity_intent' AND p.pronargs=0)
+SELECT count(t.oid)=4 AND bool_and(t.tgenabled='A' AND NOT t.tgisinternal
+ AND t.tgtype=e.bits AND p.proname=e.fn AND n.nspname='trading')
+ AND (SELECT healthy FROM owner) AS healthy
+FROM expected e LEFT JOIN pg_trigger t ON t.tgrelid=to_regclass(e.rel) AND t.tgname=e.name
+LEFT JOIN pg_proc p ON p.oid=t.tgfoid LEFT JOIN pg_namespace n ON n.oid=p.pronamespace
+"""
+
+
+def _ms(stamp):
+    if isinstance(stamp, str):
+        stamp = datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+    if not isinstance(stamp, datetime) or stamp.tzinfo is None:
+        raise ValueError('aware timestamp required')
+    return int(stamp.timestamp() * 1000)
+
+
+def _snapshot(session, account):
+    account = quote(account)
+    def rows(table, order):
+        return "(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY " + order + "),'[]'::jsonb) FROM trading." + table + ' t WHERE account_id=' + account + ')'
+    return session.query_json("/* hrs:snapshot */ SELECT jsonb_build_object('observed_at',clock_timestamp(),'facts'," +
+        rows('entry_activity_source_fact', 't.id') + ",'runtime',jsonb_build_object(" +
+        ','.join(quote(k) + ',' + rows('entry_protocol_' + table, order) for k, table, order in (
+            ('admissions','runtime_admission','t.id'), ('boots','boot_claim','t.slot_id,t.generation'),
+            ('events','runtime_event','t.id'), ('transports','transport_receipt','t.receipt_id'))) + '))')
+
+
+def _profile(facts, account, boundary_id):
+    candidates = [f for f in facts if f['account_id'] == account and f['kind'] == 'capture_boundary'
+                  and f['payload'].get('source_version') == VERSION]
+    if boundary_id is None:
+        if not candidates:
+            raise ValueError('profile_missing')
+        boundary = max(candidates, key=lambda f: int(f['id']))
+    else:
+        boundary, = [f for f in candidates if str(f['id']) == str(boundary_id)]
+    p = boundary['payload']
+    valid = (boundary['created_by'] not in (None, 'trading_user', 'entry_protocol_reviewer')
+        and p['account_id'] == account and p['profile_hash'] == profile_digest(p)
+        and set(p['guard_files']) == set(GUARD_FILES) and p.get('reviewed_by')
+        and all(re.fullmatch('[a-f0-9]{64}', value) for value in p['guard_files'].values())
+        and all(re.fullmatch('[a-f0-9]{64}', p[key]) for key in ('credential_fingerprint','daemon_epoch','installation_baseline_digest'))
+        and re.fullmatch('[a-f0-9]{40}', p['release_sha']) and str(UUID(p['host_boot_id'])) == p['host_boot_id'])
+    if not valid:
+        raise ValueError('profile_invalid')
+    return boundary
+
+
+def _event(session, account, admission, kind, now, *, start_ms=None, runtime=None):
+    event_time = now
+    payload = dict(container_id=admission['container_id'])
+    if runtime is not None:
+        payload.update(runtime_metadata=runtime)
+    if kind == 'stopped':
+        if not runtime or runtime['running'] or runtime['restart_disabled'] is not True:
+            raise ValueError('stop_not_proven')
+        event_time = runtime['finished_at']
+        if not _ms(admission['producer_started_at']) <= _ms(event_time) <= _ms(now):
+            raise ValueError('stop_time_not_proven')
+        payload['restart_disabled'] = True
+    if start_ms is not None:
+        payload.update(start_ms=start_ms, end_ms=_ms(now))
+    body = dict(account_id=account, slot_id=admission['slot_id'], generation=admission['generation'], kind=kind,
+                event_time=event_time, payload=payload)
+    key = digest(body)
+    session.execute('INSERT INTO trading.entry_protocol_runtime_event '
+        '(account_id,slot_id,generation,kind,event_time,event_key,payload) VALUES (' +
+        ','.join((quote(account),quote(admission['slot_id'])+'::uuid',str(admission['generation']),quote(kind),
+                  quote(event_time)+'::timestamptz',quote(key),json_literal(payload))) + ') ON CONFLICT(event_key) DO NOTHING')
+
+
+def _observe(session, host, snapshot, boundary, account, max_gap):
+    p, runtime = boundary['payload'], snapshot['runtime']
+    now = snapshot['observed_at']
+    admissions = runtime['admissions']
+    def last_seen(a):
+        times = [_ms(a['admitted_at'])] + [_ms(e['event_time']) for e in runtime['events']
+            if e['slot_id'] == a['slot_id'] and e['generation'] == a['generation'] and e['kind'] == 'observed']
+        return max(times)
+    try:
+        descriptors = host.inspect_runtimes(p, observed_at=now)
+    except Exception:
+        for a in admissions:
+            _event(session, account, a, 'source_denied', now, start_ms=last_seen(a))
+        return 'runtime_source_denied'
+    by_id = {d['container_id']: d for d in descriptors}
+    if len(by_id) != len(descriptors):
+        return 'duplicate_runtime'
+    denied = False
+    for a in admissions:
+        d = by_id.get(a['container_id'])
+        prior_negative = any(e['slot_id'] == a['slot_id'] and e['generation'] == a['generation']
+            and e['kind'] in ('missing','source_denied','continuity_gap') for e in runtime['events'])
+        if d is None:
+            _event(session, account, a, 'missing', now, start_ms=last_seen(a)); denied=True;continue
+        if not d['running']:
+            if d['restart_disabled']:
+                _event(session, account, a, 'stopped', now, runtime=d)
+            else:
+                _event(session, account, a, 'continuity_gap', now, start_ms=last_seen(a), runtime=d);denied=True
+            continue
+        metadata = a['runtime_metadata']
+        changed = (d['slot_id'] != a['slot_id'] or d['account_id'] != account
+            or d['credential_fingerprint'] != p['credential_fingerprint']
+            or d['host_boot_id'] != p['host_boot_id'] or d['daemon_epoch'] != p['daemon_epoch']
+            or _ms(d['started_at']) != _ms(a['producer_started_at']) or d['restart_count'] != metadata.get('restart_count')
+            or not d['healthy'] or d['guard_files'] != p['guard_files'])
+        gap = _ms(now) - last_seen(a) > max_gap
+        if changed or gap or prior_negative:
+            _event(session, account, a, 'continuity_gap', now, start_ms=last_seen(a), runtime=d);denied=True
+        else:
+            _event(session, account, a, 'observed', now, runtime=d)
+    for d in descriptors:
+        if d['container_id'] in {a['container_id'] for a in admissions}:
+            continue
+        predecessors = [a for a in admissions if a['slot_id'] == d['slot_id']]
+        # Never backfill an unadmitted stopped producer, or admit an unverified host.
+        if (not d['running'] or not d['healthy'] or d['restart_count'] != 0
+            or d['host_boot_id'] != p['host_boot_id'] or d['daemon_epoch'] != p['daemon_epoch']):
+            denied=True;continue
+        previous = max(predecessors, key=lambda a: a['generation']) if predecessors else None
+        if previous:
+            stopped = by_id.get(previous['container_id'])
+            if (not stopped or stopped['running'] or not stopped['restart_disabled']
+                or _ms(stopped['finished_at']) > _ms(d['started_at'])):
+                denied=True;continue
+        generation = previous['generation'] + 1 if previous else 1
+        session.execute('INSERT INTO trading.entry_protocol_runtime_admission '
+            '(account_id,slot_id,generation,container_id,profile_boundary_id,profile_hash,credential_fingerprint,producer_started_at,runtime_metadata) VALUES (' +
+            ','.join((quote(account),quote(d['slot_id'])+'::uuid',str(generation),quote(d['container_id']),str(int(boundary['id'])),
+                quote(p['profile_hash']),quote(p['credential_fingerprint']),quote(d['started_at'])+'::timestamptz',json_literal(d))) + ')')
+        # Boot claim is a separate committed business action; this scan cannot certify it.
+        denied=True
+    if not descriptors:
+        denied=True
+    return 'runtime_continuity_unproven' if denied else None
+
+
+def publish(session, host, *, account_id, start_ms, end_ms, boundary_id=None,
+            max_observation_gap_ms=120000, clock=lambda: datetime.now(timezone.utc)):
+    """Commit host observations first, then separately certify a committed prefix."""
+    blocked = lambda reason: dict(status='BLOCKED_DATA', reason=reason)
+    try:
+        observed_ms = _ms(clock())
+        if (type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms
+            or observed_ms < end_ms + 120000 or type(max_observation_gap_ms) is not int or max_observation_gap_ms <= 0):
+            return blocked('invalid_or_unsettled_horizon')
+        with session.transaction(account_id):
+            first = _snapshot(session, account_id)
+            boundary = _profile(first['facts'], account_id, boundary_id)
+            denied = _observe(session, host, first, boundary, account_id, max_observation_gap_ms)
+        if denied:
+            return blocked(denied)
+        with session.transaction(account_id):
+            audits = [session.query_json('/* hrs:' + name + '-audit */ SELECT row_to_json(a) FROM (' + sql + ') a')
+                for name,sql in (('runtime',RUNTIME_AUDIT_SQL),('capture',CAPTURE_AUDIT_SQL))]
+            snapshot = _snapshot(session, account_id)
+            if not all(a.get('healthy') is True for a in audits):
+                return blocked('catalog_audit_failed')
+            cutoff = min(observed_ms, _ms(snapshot['observed_at']))
+            snapshot['runtime']['audit_healthy'] = True
+            existing = session.query_json("/* hrs:existing-certificate */ SELECT COALESCE(jsonb_agg(to_jsonb(f)),'[]'::jsonb) "
+                'FROM trading.entry_activity_source_fact f WHERE account_id=' + quote(account_id) +
+                " AND kind='protocol_window' AND payload->'start_ms'=to_jsonb(" + str(start_ms) + '::bigint)' +
+                " AND payload->'end_ms'=to_jsonb(" + str(end_ms) + '::bigint)' +
+                " AND payload->>'capture_boundary_id'=" + quote(str(boundary['id'])))
+            if existing:
+                if len(existing) != 1 or _certificate.validate_certificate(existing[0], snapshot['facts'], snapshot['runtime'], account_id) is None:
+                    return blocked('conflicting_certificate')
+                return dict(status='UNCHANGED', source_id=existing[0]['payload']['source_id'])
+            proof = build_certificate(snapshot['facts'], snapshot['runtime'], account_id=account_id,
+                boundary_id=boundary['id'], start_ms=start_ms, end_ms=end_ms, cutoff_ms=cutoff)
+            session.execute('INSERT INTO trading.entry_activity_source_fact(account_id,kind,payload) VALUES (' +
+                quote(account_id) + ",'protocol_window'," + json_literal(proof) + ')')
+        return dict(status='PUBLISHED', source_id=proof['source_id'], start_ms=start_ms, end_ms=end_ms, cutoff_ms=cutoff)
+    except Exception:
+        return blocked('publisher_inputs_or_storage_unproven')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--account', default='default')
+    parser.add_argument('--start-ms', type=int, required=True)
+    parser.add_argument('--end-ms', type=int, required=True)
+    parser.add_argument('--boundary-id', type=int)
+    parser.add_argument('--admin', default='trading_migration_admin')
+    parser.add_argument('--database', default='trading_platform')
+    parser.add_argument('--max-observation-gap-ms', type=int, default=120000)
+    args = parser.parse_args(argv)
+    try:
+        with PsqlSession(admin=args.admin,database=args.database) as session:
+            result=publish(session,DockerHost(),account_id=args.account,start_ms=args.start_ms,end_ms=args.end_ms,
+                boundary_id=args.boundary_id,max_observation_gap_ms=args.max_observation_gap_ms)
+    except Exception:
+        result=dict(status='BLOCKED_DATA',reason='host_session_unavailable')
+    print(json.dumps(result,sort_keys=True))
+    return 0 if result['status'] in ('PUBLISHED','UNCHANGED') else 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
