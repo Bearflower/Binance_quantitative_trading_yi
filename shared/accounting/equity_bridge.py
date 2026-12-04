@@ -41,6 +41,14 @@ async def signed_spot_uid_sha256(client, *, require_classic_trading=False):
         raise ValueError("实盘切换锚点需要生产账户身份")
     async with ReadOnlyBinanceClient(client._api_key, client._api_secret, use_unified_account=False,
                                      base_url="https://api.binance.com", instance_id="account-identity") as spot:
+        # Establish DNS/TCP/TLS before generating the first signed timestamp.
+        # This short-lived identity client has a cold connection on every call;
+        # a slow handshake can otherwise exhaust Binance's default 5s window.
+        # Keep recvWindow and all identity/permission validation unchanged.
+        probe = await spot._request("GET", "/api/v3/time", signed=False)
+        if (not isinstance(probe, dict) or type(probe.get("serverTime")) is not int
+                or probe["serverTime"] <= 0):
+            raise ValueError("账户身份连接预检未返回有效服务器时间")
         result = await spot._request("GET", "/api/v3/account", {"omitZeroBalances": "true"}, signed=True)
         if require_classic_trading:
             account = await spot._request("GET", "/sapi/v1/account/info", signed=True)

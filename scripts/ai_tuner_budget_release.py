@@ -30,6 +30,45 @@ TARGETS = {
 }
 
 
+UID_PROFILE = False
+UID_CONTAINERS = {
+    'ai-tuner': 'ai-tuner',
+    'trading_system-btc_eth': 'btc-eth',
+    'trading_system-btc_eth_aggressive': 'btc-eth-aggr',
+    'trading_system-new_coin': 'new-coin',
+    'trading_system-grid': 'grid',
+    'trading_system-grid-executor': 'grid',
+    'trading_system-hrs': 'hrs',
+    'trading_system-execution-facts': 'hrs',
+    'trading_system-mtcps-xau-shadow': 'btc-eth',
+    'trading_system-mtcps-xau-calibrated-shadow': 'btc-eth',
+}
+UID_FILE = 'shared/accounting/equity_bridge.py'
+UID_NEEDLE = '        result = await spot._request("GET", "/api/v3/account", {"omitZeroBalances": "true"}, signed=True)'
+
+
+def use_uid_prewarm_plan():
+    global UID_PROFILE, TARGETS, PLAN_PATH, BUNDLE_FILES
+    UID_PROFILE = True
+    PLAN_PATH = Path('deployment/uid-prewarm/plan.json')
+    TARGETS = {name: (name, (UID_FILE,), 'ghcr.io/bearflower/trading-'+repo)
+               for name, repo in UID_CONTAINERS.items()}
+    BUNDLE_FILES = (str(PLAN_PATH), 'scripts/ai_tuner_budget_release.py', UID_FILE, *AUDIT_FILES)
+
+
+def uid_warm_fragment():
+    source = (ROOT/UID_FILE).read_text()
+    start = source.index('        # Establish DNS/TCP/TLS before generating')
+    end = source.index(UID_NEEDLE, start)
+    return source[start:end]
+
+
+def patch_uid_source(base):
+    fragment = uid_warm_fragment()
+    require(base.count(UID_NEEDLE) == 1 and fragment not in base, 'UID source is drifted/already patched')
+    return base.replace(UID_NEEDLE, fragment + UID_NEEDLE)
+
+
 class ReleaseError(RuntimeError):
     pass
 
@@ -62,9 +101,11 @@ def validate_plan(doc):
         expected = {}
         require(row.get('environment') == expected, 'environment scope mismatch')
         modules = [path[:-3].replace('/', '.') for path in paths]
-        if row['name'] == 'hrs':
+        if row['name'] == 'hrs' and not UID_PROFILE:
             modules = []
         require(row.get('modules') == modules, 'import scope mismatch')
+        if UID_PROFILE:
+            require(valid_sha(row.get('previous_sha256')) and valid_sha(row.get('expected_sha256')), 'UID source pins missing')
     return doc
 
 
@@ -196,7 +237,15 @@ def prepare(name, output, source, deploy_id):
     for relative in target['files']:
         destination = output / 'app' / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / relative, destination)
+        if UID_PROFILE:
+            run('docker', 'pull', target['base'], timeout=600)
+            base = run('docker', 'run', '--rm', '--network', 'none', '--read-only',
+                       '--entrypoint', 'cat', target['base'], '/app/'+relative) + '\n'
+            require(hashlib.sha256(base.encode()).hexdigest() == target['previous_sha256'], 'base UID file drift')
+            destination.write_text(patch_uid_source(base))
+            require(sha256(destination) == target['expected_sha256'], 'patched UID hash mismatch')
+        else:
+            shutil.copyfile(ROOT / relative, destination)
         hashes[relative] = sha256(destination)
     (output / 'app/VERSION').write_text(f'GIT_SHA={source}\nDEPLOY_ID={deploy_id}\nBUILD_RUN_ID={os.environ["GITHUB_RUN_ID"]}\n')
     (output / 'Dockerfile').write_text(f'FROM {target["base"]}\nCOPY app/ /app/\nLABEL org.opencontainers.image.revision={source}\n')
@@ -229,7 +278,9 @@ def bundle(receipts, output, source):
     for row in rows:
         target = next(t for t in plan['targets'] if t['name'] == row['name'])
         require(all(row.get(k) == v for k, v in target.items()) and row['source'] == source, 'receipt plan mismatch')
-        require(row['hashes'] == {p: sha256(ROOT / p) for p in target['files']}, 'receipt source mismatch')
+        expected = ({p:target['expected_sha256'] for p in target['files']} if UID_PROFILE
+                    else {p:sha256(ROOT/p) for p in target['files']})
+        require(row['hashes'] == expected, 'receipt source mismatch')
         require(re.fullmatch(re.escape(row['repository']) + r'@sha256:[a-f0-9]{64}', row.get('image', '')), 'unverified image receipt')
     require(len({r['deploy_id'] for r in rows}) == 1, 'build version mismatch')
     output.mkdir(parents=True, exist_ok=False)
@@ -339,6 +390,9 @@ class Release:
         for row in self.rows:
             old = inspect(row['container'])
             require(old['Id'] == row['old_id'] and old['Image'] == row['old_image'] and old['State']['Running'], 'predecessor changed')
+            if UID_PROFILE:
+                actual = run('docker', 'exec', row['container'], 'sha256sum', '/app/'+UID_FILE).split()[0]
+                require(actual == row['previous_sha256'], 'live UID source drift')
             self.save(row['name'] + '-before.json', old)
             image = self.verify_image(row)
             body = clone_body(old, row, image, self.source)
@@ -479,7 +533,10 @@ def main():
     parser.add_argument('--name'); parser.add_argument('--output', type=Path); parser.add_argument('--source')
     parser.add_argument('--deploy-id'); parser.add_argument('--receipt', type=Path); parser.add_argument('--image')
     parser.add_argument('--receipts', type=Path); parser.add_argument('--bundle', type=Path)
+    parser.add_argument('--uid-prewarm', action='store_true')
     args = parser.parse_args()
+    if args.uid_prewarm:
+        use_uid_prewarm_plan()
     if args.action == 'matrix': print(json.dumps({'include': read_plan(ROOT/PLAN_PATH)['targets']}))
     elif args.action == 'prepare': prepare(args.name,args.output,args.source,args.deploy_id)
     elif args.action == 'finish-build': finish_build(args.receipt,args.image)

@@ -147,7 +147,7 @@ async def test_spot_uid_binding_uses_current_credentials_and_survives_key_rotati
     from unittest.mock import MagicMock
     from shared.accounting.equity_bridge import signed_spot_uid_sha256
     spot = MagicMock()
-    reader = SimpleNamespace(_request=AsyncMock(return_value={"uid": 41}))
+    reader = SimpleNamespace(_request=AsyncMock(side_effect=lambda method, endpoint, *a, **k: {"serverTime": 1700000000000} if endpoint=="/api/v3/time" else {"uid": 41}))
     spot.return_value.__aenter__.return_value = reader
     monkeypatch.setattr("shared.readonly_client.ReadOnlyBinanceClient", spot)
     a = SimpleNamespace(_api_key="first", _api_secret="first-secret", testnet=False)
@@ -158,7 +158,7 @@ async def test_spot_uid_binding_uses_current_credentials_and_survives_key_rotati
     assert spot.call_args.args == ("rotated", "rotated-secret")
     assert spot.call_args.kwargs["base_url"] == "https://api.binance.com"
     reader._request.assert_awaited_with("GET", "/api/v3/account", {"omitZeroBalances": "true"}, signed=True)
-    reader._request.return_value = {"uid": True}
+    reader._request.side_effect = lambda method, endpoint, *a, **k: {"serverTime": 1700000000000} if endpoint=="/api/v3/time" else {"uid": True}
     with pytest.raises(ValueError, match="UID"):
         await signed_spot_uid_sha256(b)
 

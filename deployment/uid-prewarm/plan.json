@@ -1,0 +1,176 @@
+{
+  "version": 1,
+  "inventory_sha256": "e504e349b87fd81ffec4d76fe05accf3cdaf2369c00129f44265d81a2455a0e2",
+  "targets": [
+    {
+      "name": "ai-tuner",
+      "container": "ai-tuner",
+      "old_id": "1e9384bbfd9fe7a204a5c725f69f1a3f67a3362341e3fffda0dfb16b0caefa3c",
+      "old_image": "sha256:fc1af0ef4f646726fc76da9adc60fdca467cf53012102ea2821da21715b4bb67",
+      "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:fc1af0ef4f646726fc76da9adc60fdca467cf53012102ea2821da21715b4bb67",
+      "repository": "ghcr.io/bearflower/trading-ai-tuner",
+      "files": [
+        "shared/accounting/equity_bridge.py"
+      ],
+      "modules": [
+        "shared.accounting.equity_bridge"
+      ],
+      "environment": {},
+      "previous_sha256": "8ac30a7a96c1528b2630f6f6a2209e335274891a0a1e113e4bb44e17859bd5cf",
+      "expected_sha256": "f5abf6cb8d6233240cecfe3b0162f5bb77ff02c8bd309fff9a586c7994b4defa"
+    },
+    {
+      "name": "trading_system-btc_eth",
+      "container": "trading_system-btc_eth",
+      "old_id": "6eb7797d288b921d70a4b98ea0be06bf2a09ed62aa2d639b936b243882fdae39",
+      "old_image": "sha256:372dcdff3814b3d5d7af6790dfae3c890529884d9d4bc49c7258d2c8beabb25d",
+      "base": "ghcr.io/bearflower/trading-btc-eth@sha256:372dcdff3814b3d5d7af6790dfae3c890529884d9d4bc49c7258d2c8beabb25d",
+      "repository": "ghcr.io/bearflower/trading-btc-eth",
+      "files": [
+        "shared/accounting/equity_bridge.py"
+      ],
+      "modules": [
+        "shared.accounting.equity_bridge"
+      ],
+      "environment": {},
+      "previous_sha256": "e1b23572301a303ce155b330d3fd2a70fcd7eaa7f4e9829be0849e564c3c7cad",
+      "expected_sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4"
+    },
+    {
+      "name": "trading_system-btc_eth_aggressive",
+      "container": "trading_system-btc_eth_aggressive",
+      "old_id": "4b0042d08ad32524a441f497b626cb3597e07a907f61e57b06527c74190a03e3",
+      "old_image": "sha256:eb2defd8f2bfea648f8829802c7c5aa80ad6a60fe3f6457419f5a1b15eaf0218",
+      "base": "ghcr.io/bearflower/trading-btc-eth-aggr@sha256:eb2defd8f2bfea648f8829802c7c5aa80ad6a60fe3f6457419f5a1b15eaf0218",
+      "repository": "ghcr.io/bearflower/trading-btc-eth-aggr",
+      "files": [
+        "shared/accounting/equity_bridge.py"
+      ],
+      "modules": [
+        "shared.accounting.equity_bridge"
+      ],
+      "environment": {},
+      "previous_sha256": "e1b23572301a303ce155b330d3fd2a70fcd7eaa7f4e9829be0849e564c3c7cad",
+      "expected_sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4"
+    },
+    {
+      "name": "trading_system-execution-facts",
+      "container": "trading_system-execution-facts",
+      "old_id": "d0efb98ba4fd3d647a4b2bedeeed5864836d79cf37fd9bc8c778d1ea3025eb68",
+      "old_image": "sha256:a4aaa95ce29027730eab837f871fa161936320fb554f0d8b42760f454e7187cb",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:a4aaa95ce29027730eab837f871fa161936320fb554f0d8b42760f454e7187cb",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "files": [
+        "shared/accounting/equity_bridge.py"
+      ],
+      "modules": [
+        "shared.accounting.equity_bridge"
+      ],
+      "environment": {},
+      "previous_sha256": "e1b23572301a303ce155b330d3fd2a70fcd7eaa7f4e9829be0849e564c3c7cad",
+      "expected_sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4"
+    },
+    {
+      "name": "trading_system-grid",
+      "container": "trading_system-grid",
+      "old_id": "c400c95b0b078628b75042939872a7e74941360e7fdd2026fbfd6a3d935e930a",
+      "old_image": "sha256:f0590d9b102f07ad079583c12f91d96d9a0ab50cc944319e3dbb3115698a9ed6",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:f0590d9b102f07ad079583c12f91d96d9a0ab50cc944319e3dbb3115698a9ed6",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/accounting/equity_bridge.py"
+      ],
+      "modules": [
+        "shared.accounting.equity_bridge"
+      ],
+      "environment": {},
+      "previous_sha256": "e1b23572301a303ce155b330d3fd2a70fcd7eaa7f4e9829be0849e564c3c7cad",
+      "expected_sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4"
+    },
+    {
+      "name": "trading_system-grid-executor",
+      "container": "trading_system-grid-executor",
+      "old_id": "1850d0630cdc5a34a839a31aacc8ea3c09fe269bf687ad7bb34a925d13b41fa6",
+      "old_image": "sha256:5155b1a4f78c084b9f3e5be5199aa8e66ad41e11beb2c454264e4188086d5202",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:5155b1a4f78c084b9f3e5be5199aa8e66ad41e11beb2c454264e4188086d5202",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/accounting/equity_bridge.py"
+      ],
+      "modules": [
+        "shared.accounting.equity_bridge"
+      ],
+      "environment": {},
+      "previous_sha256": "e1b23572301a303ce155b330d3fd2a70fcd7eaa7f4e9829be0849e564c3c7cad",
+      "expected_sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4"
+    },
+    {
+      "name": "trading_system-hrs",
+      "container": "trading_system-hrs",
+      "old_id": "c57d24b9c952b09682d4e5f593b57ddd9a235e0bc4c3f4e8d3c25fbe582a9241",
+      "old_image": "sha256:344152959fd2de776bab4f6742c845319c1bb838fc9bccaddc1e25331357dd85",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:344152959fd2de776bab4f6742c845319c1bb838fc9bccaddc1e25331357dd85",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "files": [
+        "shared/accounting/equity_bridge.py"
+      ],
+      "modules": [
+        "shared.accounting.equity_bridge"
+      ],
+      "environment": {},
+      "previous_sha256": "e1b23572301a303ce155b330d3fd2a70fcd7eaa7f4e9829be0849e564c3c7cad",
+      "expected_sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4"
+    },
+    {
+      "name": "trading_system-mtcps-xau-calibrated-shadow",
+      "container": "trading_system-mtcps-xau-calibrated-shadow",
+      "old_id": "92e674c2fcaaaf638b94bf3179a71b0c43bb5cd2254c75a076aaa6f89192de29",
+      "old_image": "sha256:1205348f6c9d61dbcaf2c26847a2084e662ef7390d76e026ab63b646cbfa59c2",
+      "base": "ghcr.io/bearflower/trading-btc-eth@sha256:1205348f6c9d61dbcaf2c26847a2084e662ef7390d76e026ab63b646cbfa59c2",
+      "repository": "ghcr.io/bearflower/trading-btc-eth",
+      "files": [
+        "shared/accounting/equity_bridge.py"
+      ],
+      "modules": [
+        "shared.accounting.equity_bridge"
+      ],
+      "environment": {},
+      "previous_sha256": "e1b23572301a303ce155b330d3fd2a70fcd7eaa7f4e9829be0849e564c3c7cad",
+      "expected_sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4"
+    },
+    {
+      "name": "trading_system-mtcps-xau-shadow",
+      "container": "trading_system-mtcps-xau-shadow",
+      "old_id": "250ed473be2f1a64b62be0bc1a78540b3f2b3d07baffbb4797652f09805dba42",
+      "old_image": "sha256:7af0cfb6ae67ebbb00228028aea9b3ad178bef40849e67a33c547226d5edcbc4",
+      "base": "ghcr.io/bearflower/trading-btc-eth@sha256:7af0cfb6ae67ebbb00228028aea9b3ad178bef40849e67a33c547226d5edcbc4",
+      "repository": "ghcr.io/bearflower/trading-btc-eth",
+      "files": [
+        "shared/accounting/equity_bridge.py"
+      ],
+      "modules": [
+        "shared.accounting.equity_bridge"
+      ],
+      "environment": {},
+      "previous_sha256": "e1b23572301a303ce155b330d3fd2a70fcd7eaa7f4e9829be0849e564c3c7cad",
+      "expected_sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4"
+    },
+    {
+      "name": "trading_system-new_coin",
+      "container": "trading_system-new_coin",
+      "old_id": "00c6f65d665dfe9f77fcc64294fe83416c79b1bc4ba8d803303822b7d087dcf4",
+      "old_image": "sha256:49f33063e87cc31f40bffd370a7663d4ebdd107e16a484b24c8bd07a5b742b07",
+      "base": "ghcr.io/bearflower/trading-new-coin@sha256:49f33063e87cc31f40bffd370a7663d4ebdd107e16a484b24c8bd07a5b742b07",
+      "repository": "ghcr.io/bearflower/trading-new-coin",
+      "files": [
+        "shared/accounting/equity_bridge.py"
+      ],
+      "modules": [
+        "shared.accounting.equity_bridge"
+      ],
+      "environment": {},
+      "previous_sha256": "e1b23572301a303ce155b330d3fd2a70fcd7eaa7f4e9829be0849e564c3c7cad",
+      "expected_sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4"
+    }
+  ]
+}

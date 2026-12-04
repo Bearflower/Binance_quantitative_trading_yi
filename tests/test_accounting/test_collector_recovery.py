@@ -248,11 +248,11 @@ async def test_trading_recovery_rechecks_futures_permissions_and_live_membership
     request = constructor.return_value.__aenter__.return_value._request = AsyncMock()
     monkeypatch.setattr("shared.readonly_client.ReadOnlyBinanceClient", constructor)
     for pm, read, futures in [(True, True, True), (False, True, False), (False, None, True), (None, True, True)]:
-        request.side_effect = [dict(uid=12), dict(isPortfolioMarginRetailEnabled=pm),
+        request.side_effect = [dict(serverTime=1700000000000), dict(uid=12), dict(isPortfolioMarginRetailEnabled=pm),
                                dict(enableReading=read, enableFutures=futures)]
         with pytest.raises(ValueError, match="权限"):
             await signed_spot_uid_sha256(api, require_classic_trading=True)
-    request.side_effect = [dict(uid=12), dict(isPortfolioMarginRetailEnabled=False),
+    request.side_effect = [dict(serverTime=1700000000000), dict(uid=12), dict(isPortfolioMarginRetailEnabled=False),
                            dict(enableReading=True, enableFutures=True)]
     assert await signed_spot_uid_sha256(api, require_classic_trading=True) == hashlib.sha256(b"binance:uid:12").hexdigest()
 
