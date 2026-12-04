@@ -13,9 +13,10 @@ async def test_hrs_reservation_records_durable_signal_identity():
     strategy = HRSStrategy.__new__(HRSStrategy)
     strategy.db = AsyncMock()
     strategy.binance_client = AsyncMock()
+    strategy.binance_client.entry_capture_slot = "hrs-main"
     strategy.trading_executor = SimpleNamespace(leverage=2)
     strategy.config = {"trading": {"max_positions": 3}}
-    signal = {"symbol": "ONUSDT", "signal_id": 5682}
+    signal = {"symbol": "ONUSDT", "signal_id": 5682, "direction": "short"}
     decision = RiskDecision(
         allowed=True, reason="ok", quantity=Decimal("1"),
         worst_loss=Decimal("0.1"), exit_ratios=(Decimal("0.5"), Decimal("0")),
@@ -29,3 +30,8 @@ async def test_hrs_reservation_records_durable_signal_identity():
 
     assert result.client_order_id == "risk_5682"
     assert store.reserve.await_args.kwargs["geometry"]["signal_id"] == 5682
+
+    geometry = store.reserve.await_args.kwargs["geometry"]
+    assert geometry["entry_side"] == "SELL"
+    assert geometry["entry_protocol_slot"] == "hrs-main"
+    assert geometry["entry_protocol_version"] == "hrs_entry_transport_v2"

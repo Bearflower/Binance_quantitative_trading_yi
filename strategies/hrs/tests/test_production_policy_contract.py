@@ -27,6 +27,10 @@ async def test_reserved_order_geometry_is_checked_before_post(executor, monkeypa
     @asynccontextmanager
     async def submitting(*args):
         yield {'symbol': 'AAVEUSDT', 'quantity': '1', 'price': '100', 'revision': 7}
+    @asynccontextmanager
+    async def captured(*args, **kwargs):
+        yield
+    monkeypatch.setattr('strategies.hrs.entry_capture.capture_entry', captured)
     store = MagicMock()
     store.submitting = submitting
     monkeypatch.setattr('shared.entry_risk_policy.RiskPolicyStore', lambda db: store)

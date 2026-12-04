@@ -77,7 +77,7 @@ async def test_strategy_captures_start_of_account_get_and_denies_delayed_or_fail
     store=SimpleNamespace(account='test',policy=AsyncMock(return_value=dict(reason=json.dumps(dict(hrs_risk_budget_version=FLOOR,hrs_margin_scope=HRS_OWNED)))),
         reconcile=AsyncMock(),reserve=reserve,reservation_audit=dict(client_order_id='intent',risk_decision=decision))
     monkeypatch.setattr(p,'RiskPolicyStore',lambda db:store)
-    assert await obj._reserve_hrs_entry({'symbol':'A','signal_id':1},decision,100,10000) is None
+    assert await obj._reserve_hrs_entry({'symbol':'A','signal_id':1,'direction':'long'},decision,100,10000) is None
     writer.assert_not_awaited()
     assert not seen
 

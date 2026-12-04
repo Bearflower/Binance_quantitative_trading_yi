@@ -17,7 +17,7 @@ def prepared(monkeypatch,denial=None):
     obj.config={'trading':{'max_positions':3}}
     obj.db=SimpleNamespace(fetch_all=AsyncMock(return_value=[]))
     obj.position_manager=SimpleNamespace(get_all_positions=lambda:local)
-    obj.binance_client=SimpleNamespace(get_position=AsyncMock(return_value=inventory),get_um_account_positions=AsyncMock(return_value=inventory))
+    obj.binance_client=SimpleNamespace(entry_capture_slot='hrs-main',get_position=AsyncMock(return_value=inventory),get_um_account_positions=AsyncMock(return_value=inventory))
     obj.trading_executor=SimpleNamespace(leverage=2)
     seen=[]
     async def reserve(strategy,symbol,identity,sized,revision,snapshot,**kwargs):
@@ -39,7 +39,7 @@ async def test_live_snapshot_separates_hrs_slots_from_whole_account_margin(monke
     from shared.entry_risk_policy import ScopedRiskSnapshot
     from strategies.hrs.entry_occupancy import SLOT_SCOPE
     obj,decision,seen,stages,logger,inventory=prepared(monkeypatch)
-    result=await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1},decision,10,1000)
+    result=await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1,'direction':'long'},decision,10,1000)
     assert result is not None and result.client_order_id=='intent'
     assert len(seen)==1 and isinstance(seen[0],ScopedRiskSnapshot)
     snapshot=seen[0]
@@ -59,7 +59,7 @@ async def test_live_snapshot_separates_hrs_slots_from_whole_account_margin(monke
 async def test_expected_risk_denial_is_a_business_event_not_an_error(monkeypatch):
     from shared.entry_risk_policy import EntryDenied
     obj,decision,seen,stages,logger,_=prepared(monkeypatch,EntryDenied('concurrent position slots include pending reservations',reason_code='entry_position_slots',context={'max_slots':3,'requested_slots':4}))
-    signal={'symbol':'SUIUSDT','signal_id':1}
+    signal={'symbol':'SUIUSDT','signal_id':1,'direction':'long'}
     assert await obj._reserve_hrs_entry(signal,decision,10,1000) is None
     events=[c for c in logger.info.call_args_list if c.args[0]=='HRS 风控拒绝开仓']
     assert events,'expected risk denial must have its own business event'
@@ -73,7 +73,7 @@ async def test_expected_risk_denial_is_a_business_event_not_an_error(monkeypatch
 @pytest.mark.asyncio
 async def test_unexpected_reservation_exception_remains_visible(monkeypatch):
     obj,decision,seen,stages,logger,_=prepared(monkeypatch,RuntimeError('database unavailable'))
-    assert await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1},decision,10,1000) is None
+    assert await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1,'direction':'long'},decision,10,1000) is None
     assert any(c.kwargs.get('error')=='database unavailable' for c in logger.warning.call_args_list)
 
 
@@ -82,5 +82,5 @@ async def test_unexpected_reservation_exception_remains_visible(monkeypatch):
 async def test_live_wiring_does_not_coerce_invalid_typed_slot_limit(monkeypatch,limit):
     obj,decision,seen,stages,logger,inventory=prepared(monkeypatch)
     obj.config['trading']['max_positions']=limit
-    await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1},decision,10,1000)
+    await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1,'direction':'long'},decision,10,1000)
     assert seen[0].max_slots is limit
