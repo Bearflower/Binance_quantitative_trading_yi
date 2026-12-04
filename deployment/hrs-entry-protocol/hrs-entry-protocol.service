@@ -1,0 +1,15 @@
+[Unit]
+Description=Review and persist HRS managed entry protocol coverage
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/root/trading_system/.ops/hrs-entry-protocol/current
+ExecStart=/usr/bin/python3 scripts/hrs_entry_protocol_publish.py --auto --account default
+TimeoutStartSec=90
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
