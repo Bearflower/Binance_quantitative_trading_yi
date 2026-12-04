@@ -73,6 +73,7 @@ def _profile(facts, account, boundary_id):
         boundary, = [f for f in candidates if str(f['id']) == str(boundary_id)]
     p = boundary['payload']
     valid = (boundary['created_by'] not in (None, 'trading_user', 'entry_protocol_reviewer')
+        and p.get('account_mode') in ('classic_um','portfolio_margin')
         and p['account_id'] == account and p['profile_hash'] == profile_digest(p)
         and set(p['guard_files']) == set(GUARD_FILES) and p.get('reviewed_by')
         and all(re.fullmatch('[a-f0-9]{64}', value) for value in p['guard_files'].values())

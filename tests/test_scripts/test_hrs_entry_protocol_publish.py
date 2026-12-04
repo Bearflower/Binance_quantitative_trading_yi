@@ -48,6 +48,21 @@ class Host:
     def __init__(self,rows):self.rows=rows
     def inspect_runtimes(self,profile,*,observed_at):return copy.deepcopy(self.rows)
 
+
+def test_missing_account_mode_is_rejected_before_runtime_observation():
+    m=module();facts,runtime,descriptor=fixture();db=DB(facts,runtime)
+    facts[0]['payload'].pop('account_mode',None)
+    from strategies.hrs.entry_protocol_contract import profile_digest
+    facts[0]['payload']['profile_hash']=profile_digest(facts[0]['payload'])
+    calls=[]
+    class UnusedHost:
+        def inspect_runtimes(self,*args,**kwargs):
+            calls.append(True)
+            return [descriptor]
+    result=m.publish(db,UnusedHost(),account_id='default',start_ms=1767225610000,end_ms=1767225650000)
+    assert result['status']=='BLOCKED_DATA'
+    assert calls==[]
+
 def run(m,db,d,**kwargs):
     return m.publish(db,Host([d]),account_id='default',start_ms=1767225600001,end_ms=1767225601001,
         clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc),**kwargs)
