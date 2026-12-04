@@ -17,7 +17,7 @@ def fixture():
              installation_baseline_digest='d'*64, host_boot_id=str(UUID(int=1)), daemon_epoch='e'*64)
     p['profile_hash'] = profile_digest(p)
     facts=[dict(id=1,account_id='default',kind='capture_boundary',created_by='postgres',observed_at='2026-01-01T00:00:00Z',payload=p)]
-    runtime=dict(admissions=[dict(id=1, account_id='default',slot_id=str(UUID(int=2)),generation=1,container_id='f'*64,profile_boundary_id=1,profile_hash=p['profile_hash'],credential_fingerprint='a'*64,producer_started_at='2026-01-01T00:00:00Z',admitted_at='2026-01-01T00:00:00Z',runtime_metadata={},created_by='entry_protocol_reviewer')],
+    runtime=dict(audit_healthy=True,admissions=[dict(id=1, account_id='default',slot_id=str(UUID(int=2)),generation=1,container_id='f'*64,profile_boundary_id=1,profile_hash=p['profile_hash'],credential_fingerprint='a'*64,producer_started_at='2026-01-01T00:00:00Z',admitted_at='2026-01-01T00:00:00Z',runtime_metadata={},created_by='entry_protocol_reviewer')],
                  boots=[dict(account_id='default',slot_id=str(UUID(int=2)),generation=1,boot_id=str(UUID(int=3)),credential_fingerprint='a'*64,claimed_at='2026-01-01T00:00:00Z',created_by='trading_user')],events=[dict(id=1,account_id='default',slot_id=str(UUID(int=2)),generation=1,kind='observed',event_time='2026-01-01T00:00:02Z',observed_at='2026-01-01T00:00:02Z',event_key='a'*64,payload={},created_by='entry_protocol_reviewer')],transports=[])
     return facts,runtime
 
@@ -128,3 +128,38 @@ def test_v2_cannot_downgrade_into_legacy_trust(version):
     else:
         fact['payload']['version']=version
     assert _approved_protocols(facts+[fact],'default',runtime)==[]
+
+
+def test_failed_runtime_immutability_audit_blocks_certificate():
+    from ai_tuner.allocation.entry_protocol import build_certificate
+    facts,runtime=fixture()
+    runtime['audit_healthy']=False
+    with pytest.raises(ValueError,match='audit'):
+        build_certificate(facts,runtime,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225601001,cutoff_ms=1767225721001)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('audit_result', [[],[{'healthy':False}],[{'healthy':None}]])
+async def test_reader_runs_separate_runtime_catalog_audit_and_blocks_failed_proof(audit_result):
+    from ai_tuner.allocation.activity_evidence import read_activity_evidence, _RUNTIME_AUDIT, _WINDOW_FACTS
+    facts,runtime,fact=certificate()
+    p=fact['payload']
+    batch=dict(id=3,account_id='default',kind='collection_batch',payload=dict(source='signed_pm_get_order_v1',finished_ms=p['cutoff_ms'],candidate_sha256='a'*64,candidate_count=0,credential_fingerprint='b'*64))
+    class DB:
+        calls=[]
+        async def fetch_all(self,query,*args):
+            self.calls.append(query)
+            if query==_WINDOW_FACTS:return facts+[fact,batch]
+            if query==_RUNTIME_AUDIT:return audit_result
+            if 'SELECT count(*)=7 AS healthy' in query:return [{'healthy':True}]
+            for key,table in [('admissions','runtime_admission'),('boots','boot_claim'),('events','runtime_event'),('transports','transport_receipt')]:
+                if 'FROM trading.entry_protocol_'+table in query:return runtime[key]
+            return []
+    db=DB()
+    report=(await read_activity_evidence(db,'default',p['start_ms'],p['end_ms'],['hrs']))['hrs']
+    assert _RUNTIME_AUDIT in db.calls
+    assert report['coverage_complete'] is False
+    assert 'missing_protocol_cutover' in report['reasons']
+    assert 'count(t.oid)=12' in _RUNTIME_AUDIT
+    assert "pg_get_userbyid(p.proowner)='trading_migration_admin'" in _RUNTIME_AUDIT
+    assert "t.tgenabled='A'" in _RUNTIME_AUDIT and 'NOT p.prosecdef' in _RUNTIME_AUDIT

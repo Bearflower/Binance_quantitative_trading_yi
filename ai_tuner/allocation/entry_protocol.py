@@ -91,6 +91,7 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
         intents.append(fact)
     intents.sort(key=lambda f: int(f['id']))
     evidence = runtime_evidence or {}
+    _require(evidence.get('audit_healthy') is True, 'runtime immutability audit missing or failed')
     admissions = _prefix(evidence.get('admissions', []), account_id, 'admitted_at', cutoff_ms, ('slot_id', 'generation'))
     boots = _prefix(evidence.get('boots', []), account_id, 'claimed_at', cutoff_ms, ('slot_id', 'generation'))
     events = _prefix(evidence.get('events', []), account_id, 'observed_at', cutoff_ms, ('event_key',))

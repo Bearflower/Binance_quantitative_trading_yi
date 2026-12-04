@@ -546,6 +546,28 @@ WHERE f.account_id=$1 AND f.kind <> 'collection_boundary'
         AND (f.payload->>'at_ms')::numeric < extract(epoch FROM last_fill.trade_time)*1000))
 ORDER BY f.id
 """
+_RUNTIME_AUDIT = """
+WITH expected(rel,name,bits,fn,guard) AS (VALUES
+ ('trading.entry_protocol_runtime_admission','entry_protocol_runtime_admission_immutable',27,'reject_entry_activity_mutation',false),
+ ('trading.entry_protocol_runtime_admission','entry_protocol_runtime_admission_no_truncate',34,'reject_entry_activity_mutation',false),
+ ('trading.entry_protocol_runtime_admission','entry_protocol_admission_guard',7,'guard_entry_protocol_admission',true),
+ ('trading.entry_protocol_boot_claim','entry_protocol_boot_claim_immutable',27,'reject_entry_activity_mutation',false),
+ ('trading.entry_protocol_boot_claim','entry_protocol_boot_claim_no_truncate',34,'reject_entry_activity_mutation',false),
+ ('trading.entry_protocol_boot_claim','entry_protocol_boot_guard',7,'guard_entry_protocol_boot',true),
+ ('trading.entry_protocol_runtime_event','entry_protocol_runtime_event_immutable',27,'reject_entry_activity_mutation',false),
+ ('trading.entry_protocol_runtime_event','entry_protocol_runtime_event_no_truncate',34,'reject_entry_activity_mutation',false),
+ ('trading.entry_protocol_runtime_event','entry_protocol_event_guard',7,'guard_entry_protocol_event',true),
+ ('trading.entry_protocol_transport_receipt','entry_protocol_transport_receipt_immutable',27,'reject_entry_activity_mutation',false),
+ ('trading.entry_protocol_transport_receipt','entry_protocol_transport_receipt_no_truncate',34,'reject_entry_activity_mutation',false),
+ ('trading.entry_protocol_transport_receipt','entry_protocol_transport_guard',7,'guard_entry_protocol_transport',true))
+SELECT count(t.oid)=12 AND bool_and(NOT t.tgisinternal AND t.tgenabled='A'
+ AND t.tgtype=e.bits AND p.proname=e.fn AND n.nspname='trading' AND NOT p.prosecdef
+ AND (NOT e.guard OR pg_get_userbyid(p.proowner)='trading_migration_admin')) AS healthy
+FROM expected e LEFT JOIN pg_trigger t ON t.tgrelid=to_regclass(e.rel) AND t.tgname=e.name
+LEFT JOIN pg_proc p ON p.oid=t.tgfoid LEFT JOIN pg_namespace n ON n.oid=p.pronamespace
+"""
+
+
 _INSERT_FACT = 'INSERT INTO trading.entry_activity_source_fact(account_id,kind,payload) VALUES($1,$2,$3::jsonb)'
 _FLAT_CANDIDATES = """SELECT symbol FROM trading.entry_risk_reservation
 WHERE account_id=$1 AND strategy_id IN ('hrs','btc_eth_aggressive')
@@ -742,6 +764,8 @@ async def read_activity_evidence(db, account_id, start_ms, end_ms, strategy_ids,
                                ('events', 'runtime_event'), ('transports', 'transport_receipt')):
                 runtime_evidence[key] = [dict(row) for row in await db.fetch_all(
                     'SELECT * FROM trading.entry_protocol_' + table + ' WHERE account_id=$1', account_id)]
+            runtime_audit = await db.fetch_all(_RUNTIME_AUDIT)
+            runtime_evidence['audit_healthy'] = bool(runtime_audit) and runtime_audit[0].get('healthy') is True
         audit = await db.fetch_all("""SELECT count(*)=7 AS healthy FROM pg_trigger t
 JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace n ON n.oid=p.pronamespace
 WHERE NOT tgisinternal AND tgenabled='A' AND n.nspname='trading' AND
