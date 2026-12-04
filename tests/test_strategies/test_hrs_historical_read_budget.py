@@ -146,8 +146,10 @@ def test_scoped_release_includes_history_gate_and_equity_cooldown_without_expand
     root=Path(__file__).resolve().parents[2]
     plan=json.loads((root/'deployment/hrs-entry-protocol/plan.json').read_text())
     hrs=next(s for s in plan['services'] if s['name']=='hrs')
-    assert hrs['files']['strategies/hrs/historical_read_budget.py'] is None
-    assert hrs['files']['strategies/hrs/equity_service.py']=='7e975ca584777893b12099b847c381f3c662a553ab4ee4a2a0fc608a301cece9'
+    import hashlib
+    for name in ('historical_read_budget','equity_service'):
+        path='strategies/hrs/'+name+'.py'
+        assert hrs['files'][path]==hashlib.sha256((root/path).read_bytes()).hexdigest()
     from strategies.hrs.entry_protocol_contract import GUARD_FILES
     assert len(GUARD_FILES)==11
     assert 'strategies/hrs/historical_read_budget.py' not in GUARD_FILES
