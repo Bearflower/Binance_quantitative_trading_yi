@@ -152,7 +152,10 @@ def test_auto_continues_at_previous_valid_certificate_end():
     m=module();f,r,d=fixture();db=DB(f,r)
     proof=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225630000,cutoff_ms=1767225780000)
     f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=proof))
-    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    now='2026-01-01T01:02:30+00:00'
+    db.now=now
+    r['events'].append(dict(r['events'][0],id=2,event_key='b'*64,event_time=now,observed_at=now))
+    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,1,2,30,tzinfo=timezone.utc))
     assert result['status']=='PUBLISHED' and result['start_ms']==proof['end_ms']
 
 def test_auto_waits_for_settlement_without_manufacturing_interval():
@@ -181,3 +184,46 @@ def test_auto_corrupt_existing_certificate_cannot_advance_start():
     f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='trading_user',observed_at='2026-01-01T00:03:00Z',payload=p))
     result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
     assert result['status']=='BLOCKED_DATA'
+
+
+@pytest.mark.parametrize('elapsed_ms',[30000,60000,3599999])
+def test_auto_waits_for_hourly_accumulation_but_commits_runtime_observations(elapsed_ms):
+    m=module();f,r,d=fixture();db=DB(f,r)
+    previous_end=1767225630000
+    proof=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=previous_end,cutoff_ms=1767225780000)
+    f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=proof))
+    # Current observation is independent of the earlier certificate's immutable cutoff.
+    current=datetime.fromtimestamp((previous_end+elapsed_ms+120000)/1000,tz=timezone.utc)
+    db.now=current.isoformat()
+    if current > datetime(2026,1,1,0,3,tzinfo=timezone.utc):
+        r['events'].append(dict(r['events'][0],id=2,event_key='b'*64,event_time=db.now,observed_at=db.now))
+    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:current)
+    assert result['status']=='WAITING' and result['reason']=='hourly_certificate_interval_pending'
+    assert result['eligible_start_ms']==previous_end and result['settled_end_ms']==previous_end+elapsed_ms
+    assert ('commit',1) in db.calls and ('commit',2) in db.calls
+    assert any('entry_protocol_runtime_event' in s for k,s in db.calls if k=='execute')
+    assert not any("'protocol_window'" in s for k,s in db.calls if k=='execute')
+
+
+def test_new_generation_first_certificate_does_not_wait_an_hour():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    old=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225601001,cutoff_ms=1767225780000)
+    f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=old))
+    admission=r['admissions'][0];boot=r['boots'][0]
+    r['admissions'].append(dict(admission,id=2,generation=2,container_id='9'*64,producer_started_at='2026-01-01T00:04:00Z',admitted_at='2026-01-01T00:04:00Z'))
+    r['boots'].append(dict(boot,generation=2,boot_id=str(UUID(int=4)),claimed_at='2026-01-01T00:04:01Z'))
+    r['events'].append(dict(r['events'][0],id=2,event_key='b'*64,kind='stopped',event_time='2026-01-01T00:03:30Z',observed_at='2026-01-01T00:03:30Z',payload={'container_id':admission['container_id'],'restart_disabled':True}))
+    now='2026-01-01T00:07:00+00:00';db.now=now
+    r['events'].append(dict(r['events'][0],id=3,event_key='c'*64,generation=2,event_time=now,observed_at=now))
+    old_descriptor=dict(d,running=False,restart_disabled=True,finished_at='2026-01-01T00:03:30Z',guard_files=None)
+    new_descriptor=dict(d,container_id='9'*64,started_at='2026-01-01T00:04:00Z')
+    result=m.publish(db,Host([old_descriptor,new_descriptor]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,7,tzinfo=timezone.utc))
+    assert result['status']=='PUBLISHED'
+    assert result['start_ms']==1767225841001 and result['end_ms']==1767225900000
+
+
+def test_hourly_cadence_does_not_apply_to_explicit_manual_intervals():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    proof=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225600500,cutoff_ms=1767225780000)
+    f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=proof))
+    assert run(m,db,d)['status']=='PUBLISHED'
