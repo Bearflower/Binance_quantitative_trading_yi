@@ -50,3 +50,19 @@ def test_patch_rejects_wrong_hash_without_touching_source(tmp_path):
                              str(target), '0'*64, '1'*64], capture_output=True)
     assert result.returncode != 0
     assert target.read_text() == 'original'
+
+@pytest.mark.parametrize('stdout,stderr,valid', [('', 'business started\n', True),
+                                               ('business started\n', '', True), ('', '', False)])
+def test_business_logs_include_stderr(monkeypatch, stdout, stderr, valid):
+    from types import SimpleNamespace
+    module = load('activate')
+    def require(condition, message):
+        if not condition:
+            raise RuntimeError(message)
+    monkeypatch.setattr(module.subprocess, 'run', lambda *a, **k: SimpleNamespace(stdout=stdout, stderr=stderr))
+    driver = SimpleNamespace(inspect=lambda _: {'State': {'StartedAt': 'start'}}, require=require)
+    if valid:
+        module.verify_business(driver, {'new_id': 'candidate'}, None)
+    else:
+        with pytest.raises(RuntimeError, match='no business logs'):
+            module.verify_business(driver, {'new_id': 'candidate'}, None)
