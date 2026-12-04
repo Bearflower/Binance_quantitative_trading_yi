@@ -37,7 +37,10 @@ def candidate_body(old,image_id,source,spec):
     env.update(spec['runtime_env'])
     if spec['name']=='hrs':env.update(HRS_IMAGE_REVISION=source,HRS_RELEASE_SHA=source)
     body['Env']=[k+'='+v for k,v in env.items()]
-    labels=dict(body.get('Labels') or {});labels.update({'org.opencontainers.image.revision':source,'codex.hrs_entry_protocol.source':source})
+    labels=dict(body.get('Labels') or {});labels.update({
+        'org.opencontainers.image.revision':source,'codex.hrs_entry_protocol.source':source,
+        'codex.hrs_entry_protocol.service':spec['name'],
+        'codex.hrs_entry_protocol.base_image':spec['base_image']})
     body['Labels']=labels
     host=copy.deepcopy(old['HostConfig'])
     if host.get('OomKillDisable') is None and 'OomKillDisable' in host:host['OomKillDisable']=False
