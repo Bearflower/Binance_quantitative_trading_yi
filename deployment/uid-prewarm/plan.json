@@ -90,9 +90,9 @@
     {
       "name": "trading_system-grid-executor",
       "container": "trading_system-grid-executor",
-      "old_id": "1850d0630cdc5a34a839a31aacc8ea3c09fe269bf687ad7bb34a925d13b41fa6",
-      "old_image": "sha256:5155b1a4f78c084b9f3e5be5199aa8e66ad41e11beb2c454264e4188086d5202",
-      "base": "ghcr.io/bearflower/trading-grid@sha256:5155b1a4f78c084b9f3e5be5199aa8e66ad41e11beb2c454264e4188086d5202",
+      "old_id": "3c71985bdb989219d6bcd5939b59817b39cd5cb3769bbcd23a6205c4e3411d60",
+      "old_image": "sha256:3fc3e5e071495964f75b7a9cfe3075ccb4bb60e1915a9854fe3605d7162be2d6",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:3fc3e5e071495964f75b7a9cfe3075ccb4bb60e1915a9854fe3605d7162be2d6",
       "repository": "ghcr.io/bearflower/trading-grid",
       "files": [
         "shared/accounting/equity_bridge.py"
