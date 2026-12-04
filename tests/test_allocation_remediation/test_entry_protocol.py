@@ -264,3 +264,71 @@ def test_certificate_requires_explicit_verified_profile_account_mode(mode):
     runtime['admissions'][0]['profile_hash']=facts[0]['payload']['profile_hash']
     with pytest.raises(ValueError,match='profile'):
         build_certificate(facts,runtime,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225601001,cutoff_ms=1767225721001)
+
+
+def test_certificate_does_not_normalize_unrelated_fact_payloads_but_checks_all_identities(monkeypatch):
+    import ai_tuner.allocation.entry_protocol as helper
+    facts,runtime,fact=certificate()
+    original=helper.normalize;unrelated_calls=[]
+    def counted(value):
+        if isinstance(value,dict) and value.get('kind') not in ('capture_boundary','intent','legacy_intent','intent_state'):
+            if value.get('kind') in ('flat_position','protocol_window','collection_batch'):
+                unrelated_calls.append(value['kind'])
+        return original(value)
+    monkeypatch.setattr(helper,'normalize',counted)
+    unrelated=[dict(id=i,account_id='default',kind='flat_position',payload={'symbol':'OLDUSDT','at_ms':i,'raw_payload':{'unused':'x'*1000}}) for i in range(100,2100)]
+    payload=helper.build_certificate(facts+unrelated,runtime,account_id='default',boundary_id=1,start_ms=fact['payload']['start_ms'],end_ms=fact['payload']['end_ms'],cutoff_ms=fact['payload']['cutoff_ms'])
+    assert payload==fact['payload']
+    assert unrelated_calls==[]
+    unrelated[-1]['id']=unrelated[0]['id']
+    with pytest.raises(ValueError,match='duplicate source identity'):
+        helper.build_certificate(facts+unrelated,runtime,account_id='default',boundary_id=1,start_ms=payload['start_ms'],end_ms=payload['end_ms'],cutoff_ms=payload['cutoff_ms'])
+
+
+def test_approved_protocol_selection_skips_only_irrelevant_well_formed_windows(monkeypatch):
+    import ai_tuner.allocation.activity_evidence as reader
+    facts,runtime,fact=certificate();base=fact['payload']['start_ms']
+    overlap=copy.deepcopy(fact);overlap['id']=2
+    carry=copy.deepcopy(fact);carry['id']=3;carry['payload'].update(start_ms=base-200,end_ms=base-100)
+    later=copy.deepcopy(fact);later['id']=4;later['payload'].update(start_ms=base+10000,end_ms=base+11000)
+    malformed=copy.deepcopy(fact);malformed['id']=5;malformed['payload']['start_ms']='invalid'
+    visited=[]
+    def validate(candidate,*args):
+        visited.append(candidate['id'])
+        return None if candidate['id']==5 else candidate['payload']
+    monkeypatch.setattr(reader,'validate_certificate',validate)
+    selected=reader._approved_protocols(facts+[overlap,carry,later,malformed],'default',runtime,start_ms=base,end_ms=base+1000,required_created_ms=[base-150])
+    assert visited==[2,3,5]
+    assert selected==[overlap['payload'],carry['payload']]
+
+
+@pytest.mark.parametrize('late_gap',[False,True])
+def test_old_creation_certificate_is_retained_for_released_carryin_never_submitted_proof(monkeypatch,late_gap):
+    import ai_tuner.allocation.activity_evidence as reader
+    from ai_tuner.allocation.entry_protocol import build_certificate
+    facts,runtime=fixture();base=1767225600000
+    stamp=lambda ms:datetime.fromtimestamp(ms/1000,timezone.utc)
+    reservation=dict(account_id='default',strategy_id='hrs',client_order_id='never-sent',symbol='AAAUSDT',quantity='3',revision=7,state='released',created_at=stamp(base+100))
+    facts.extend([dict(id=2,account_id='default',kind='intent',created_by='postgres',observed_at=stamp(base+120),payload=dict(reservation,state='reserved')),dict(id=3,account_id='default',kind='intent_state',created_by='postgres',observed_at=stamp(base+700),payload=dict(reservation))])
+    runtime['events'].append(dict(runtime['events'][0],id=2,event_time=stamp(base+5000),observed_at=stamp(base+5000),event_key='b'*64))
+    for identity,left,right in ((4,base+1,base+1000),(5,base+2000,base+3000)):
+        payload=build_certificate(facts,runtime,account_id='default',boundary_id=1,start_ms=left,end_ms=right,cutoff_ms=right+120000)
+        facts.append(dict(id=identity,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at=stamp(base+180000),payload=payload))
+    if late_gap:
+        runtime['events'].append(dict(runtime['events'][0],id=3,kind='continuity_gap',event_time=stamp(base+500),observed_at=stamp(base+500000),event_key='c'*64,payload={'start_ms':base+1,'end_ms':base+1000}))
+    facts.append(dict(id=6,account_id='default',kind='collection_batch',payload=dict(source=reader.SOURCE,finished_ms=base+180000,candidate_count=0,candidate_sha256='a'*64,credential_fingerprint='a'*64)))
+    observation=dict(account_id='default',client_order_id='never-sent',symbol='AAAUSDT',outcome='order_not_found',source=reader.SOURCE,order_id=None,raw_payload={},payload_sha256=reader._digest({}),credential_fingerprint='a'*64,observed_at=stamp(base+800))
+    seen=[];original=reader.validate_certificate
+    def traced(fact,*args):
+        seen.append(fact['id']);return original(fact,*args)
+    monkeypatch.setattr(reader,'validate_certificate',traced)
+    row=reader.project_activity_evidence([reservation],[observation],[],[],facts,'default',base+2000,base+3000,['hrs'],runtime_evidence=runtime)['hrs']
+    assert seen==[4,5]
+    assert row['coverage_complete'] is (not late_gap)
+    assert row['owned_entry_fills']==(None if late_gap else 0)
+    assert row['verified_unsubmitted_symbols']==([] if late_gap else ['AAAUSDT'])
+    # Oracle: validating all certificates produces the exact same public result.
+    scoped=reader._approved_protocols
+    monkeypatch.setattr(reader,'_approved_protocols',lambda facts,account,runtime,**kwargs:scoped(facts,account,runtime))
+    oracle=reader.project_activity_evidence([reservation],[observation],[],[],facts,'default',base+2000,base+3000,['hrs'],runtime_evidence=runtime)['hrs']
+    assert row==oracle

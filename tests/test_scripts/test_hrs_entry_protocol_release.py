@@ -50,8 +50,8 @@ def test_only_exact_immutable_two_production_bases_are_overlaid(tmp_path):
             assert (f'RUN test ! -e /app/{path}' if before is None else before) in docker
             assert (folder/path).read_bytes()==(ROOT/path).read_bytes()
         assert 'DEPLOY_ID=00000301' in (folder/'VERSION').read_text()
-    assert p['services'][0]['base_image'].endswith('1e346b4a5651ac0c41db8bae97b77e5ef21a2f5afde5b01734d36740169ffe26')
-    assert p['services'][1]['base_image'].endswith('005f1e6a3040fbd494b2f5ce488260493a444094750fbef2a629807d40bc861b')
+    assert p['services'][0]['base_image'].endswith('9418d7fae0cc0d6f1643ae4fbce1cfbe8f87385f561b62f5fb8f304f5ca2a843')
+    assert p['services'][1]['base_image'].endswith('0073fdbac7f48595d717808ec25b16c660bb8f9ab178398bf24cd3ae2408d9c8')
 
 
 @pytest.mark.parametrize('bad',['scope','hash','env','slot','container','base'])
@@ -144,15 +144,20 @@ def test_stopped_predecessor_uses_archives_for_existing_and_absence_without_star
     assert len(requests)==2 and all(method=='GET' and '/archive?path=' in url for method,url in requests)
 
 
-def test_successful_v4_bases_pin_verified_reader_sources_and_original_contract():
-    p=plan();read='ai_tuner/allocation/activity_evidence.py'
-    hrs,ai=p['services']
-    digest=hashlib.sha256((ROOT/read).read_bytes()).hexdigest()
-    assert hrs['files'][read]==ai['files'][read]==digest
-    for spec in p['services']:
-        assert all(before==hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path,before in spec['files'].items()
-                   if path!='strategies/hrs/entry_protocol_contract.py')
-    assert ai['files']['strategies/hrs/entry_protocol_contract.py']=='9dd655150c0934e0cb65093b69878daba1874745f08a018cd02afedb49c12b38'
+def test_successful_v5_bases_pin_deployed_readers_independently_of_candidate_edits():
+    # These are independently verified main cfbce394 source bytes, not the
+    # edited candidate reader files copied into the next overlay.
+    deployed={
+        'ai_tuner/allocation/activity_evidence.py':'21193f9b3e27a782fdefb4db0768f6f583d408e7f39eb561ae6e3f9754cf9ea7',
+        'ai_tuner/allocation/entry_protocol.py':'c225d4b84f3e06b1a76fe4e6f7c64be7f2b198cd42c46343bae323a17ebeedaa',
+        'strategies/hrs/entry_protocol_contract.py':'288bdd496af666e8f7c179b9f6cc483f8e413f821f247c303235cf019e021cba',
+    }
+    hrs,ai=plan()['services']
+    assert hrs['container_id']=='20eea2acdc88f548c8fd5e01bd711d3e51dc2ec6e67a145ef32a9c1a906677fc'
+    assert ai['container_id']=='f3a2191d01840d279ac8410fc68252214730590eb6d0caa45df0a10cafe516d0'
+    for spec in (hrs,ai):
+        for path,before in spec['files'].items():
+            assert before==deployed.get(path,hashlib.sha256((ROOT/path).read_bytes()).hexdigest())
 
 
 def test_slot_cannot_replace_unexpected_existing_runtime_identity():

@@ -70,10 +70,14 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
     _require(all(type(v) is int for v in (start_ms, end_ms, cutoff_ms))
              and 0 <= start_ms < end_ms and cutoff_ms >= end_ms + 120000, 'invalid horizon')
     _require(isinstance(reviewed_by, str) and reviewed_by.strip(), 'reviewer required')
-    facts = [normalize(dict(f)) for f in facts]
+    facts = [dict(f) for f in facts]
     # Reject conflicting or repeated source identities rather than silently selecting one.
     keys = [(f.get('account_id'), str(f.get('id'))) for f in facts]
     _require(len(set(keys)) == len(keys), 'duplicate source identity')
+    # Financial flat-position replay and prior certificates are not inputs to
+    # this proof. Preserve their identity checks without decoding large payloads.
+    facts = [normalize(f) for f in facts
+             if f.get('kind') in ('capture_boundary','intent','legacy_intent','intent_state')]
     anchors = [f for f in facts if f.get('account_id') == account_id
                and str(f.get('id')) == str(boundary_id) and f.get('kind') == 'capture_boundary']
     _require(len(anchors) == 1, 'profile anchor missing')

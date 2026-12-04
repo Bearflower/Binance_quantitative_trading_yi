@@ -174,7 +174,7 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
     return 'runtime_continuity_unproven' if denied else None
 
 
-def _auto_bounds(snapshot, boundary, account, cutoff):
+def _auto_bounds(snapshot, boundary, account, cutoff, *, with_history=False):
     runtime = snapshot['runtime']
     admissions = [a for a in runtime['admissions'] if a['account_id'] == account]
     boots = [b for b in runtime['boots'] if b['account_id'] == account]
@@ -192,7 +192,8 @@ def _auto_bounds(snapshot, boundary, account, cutoff):
                 raise ValueError('previous_certificate_drift')
             previous.append(p)
     start = max([anchor] + [p['end_ms'] for p in previous])
-    return start, cutoff - 120000
+    bounds = (start, cutoff - 120000)
+    return (*bounds, bool(previous)) if with_history else bounds
 
 
 def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False, boundary_id=None,
@@ -220,9 +221,14 @@ def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False
             cutoff = min(observed_ms, _ms(snapshot['observed_at']))
             snapshot['runtime']['audit_healthy'] = True
             if auto:
-                start_ms, end_ms = _auto_bounds(snapshot, boundary, account_id, cutoff)
+                start_ms, end_ms, has_previous = _auto_bounds(snapshot, boundary, account_id, cutoff, with_history=True)
                 if end_ms <= start_ms:
                     return dict(status='WAITING', reason='eligible_interval_not_settled', eligible_start_ms=start_ms, settled_end_ms=end_ms)
+                # Runtime observations remain minute-by-minute; only durable certificate
+                # emission is batched after this generation's first valid interval.
+                if has_previous and end_ms - start_ms < 3600000:
+                    return dict(status='WAITING', reason='hourly_certificate_interval_pending',
+                                eligible_start_ms=start_ms, settled_end_ms=end_ms)
             existing = session.query_json("/* hrs:existing-certificate */ SELECT COALESCE(jsonb_agg(to_jsonb(f)),'[]'::jsonb) "
                 'FROM trading.entry_activity_source_fact f WHERE account_id=' + quote(account_id) +
                 " AND kind='protocol_window' AND payload->'start_ms'=to_jsonb(" + str(start_ms) + '::bigint)' +
@@ -246,7 +252,7 @@ def main(argv=None):
     parser.add_argument('--account', default='default')
     parser.add_argument('--start-ms', type=int)
     parser.add_argument('--end-ms', type=int)
-    parser.add_argument('--auto', action='store_true', help='Publish the next prospectively eligible settled interval; invoke every 60 seconds')
+    parser.add_argument('--auto', action='store_true', help='Observe every 60 seconds; emit the first settled interval immediately, then accumulated hourly intervals')
     parser.add_argument('--boundary-id', type=int)
     parser.add_argument('--admin', default='trading_migration_admin')
     parser.add_argument('--database', default='trading_platform')
