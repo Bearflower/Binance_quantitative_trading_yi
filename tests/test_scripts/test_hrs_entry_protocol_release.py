@@ -190,3 +190,26 @@ def test_predecessor_unchanged_guard_drift_blocks_activation(monkeypatch):
     observed=dict(p['untouched_guard_files']);observed['shared/binance_api.py']='a'*64
     monkeypatch.setattr(driver,'sources',lambda *args:observed)
     with pytest.raises(RuntimeError,match='guard'):driver.verify_predecessor(old,spec)
+
+
+@pytest.mark.parametrize('service',['hrs','ai-tuner'])
+def test_docker_inherited_reviewed_image_labels_match_strict_expected_clone(service):
+    from scripts.deploy_full_regression import ReleaseError
+    mod=load('activate');driver=mod.configure_driver()
+    spec=next(s for s in plan()['services'] if s['name']==service)
+    old=predecessor(spec['container'])
+    body=mod.candidate_body(old,'sha256:'+'b'*64,'a'*40,spec)
+    # Docker merges image LABEL values into explicit container Config.Labels.
+    image_labels={'codex.hrs_entry_protocol.service':service,
+                  'codex.hrs_entry_protocol.base_image':spec['base_image']}
+    actual_config={k:copy.deepcopy(v) for k,v in body.items() if k not in ('HostConfig','NetworkingConfig')}
+    actual_config['Labels']={**image_labels,**actual_config['Labels']}
+    staged=dict(Config=actual_config,HostConfig=copy.deepcopy(body['HostConfig']),
+                NetworkSettings=copy.deepcopy(old['NetworkSettings']))
+    driver.validate_runtime(staged,body)
+    assert body['Labels']['prior']=='retained'
+    for key,value in image_labels.items():assert body['Labels'][key]==value
+    # Exact comparison must still reject an unexpected inherited image label.
+    staged['Config']['Labels']['unreviewed.image.label']='drift'
+    with pytest.raises(ReleaseError,match='configuration differs'):
+        driver.validate_runtime(staged,body)
