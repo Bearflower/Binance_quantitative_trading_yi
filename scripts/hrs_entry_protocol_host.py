@@ -1,0 +1,268 @@
+"""Host-only, stdlib primitives for the reviewed HRS protocol publisher.
+
+Inventory is an observation, never evidence that historical producers were absent.
+Raw Docker inspect/environment and database diagnostics must not escape this module.
+"""
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path, PurePosixPath
+import queue
+import re
+import subprocess
+import threading
+import time
+from uuid import UUID, uuid4
+
+
+class HostAdapterError(RuntimeError):
+    """A sanitized fail-closed host observation or database failure."""
+
+
+def _hash(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _run(runner, argv):
+    try:
+        result = runner(argv, capture_output=True, text=True, timeout=20, check=False)
+        if result.returncode:
+            raise HostAdapterError('host command failed')
+        return result.stdout
+    except HostAdapterError:
+        raise
+    except Exception:
+        raise HostAdapterError('host command unavailable') from None
+
+
+def host_epoch(*, runner=subprocess.run, read_text=None):
+    """Bind a Linux host boot and local Docker daemon process incarnation."""
+    read_text = read_text or (lambda name: Path(name).read_text())
+    try:
+        boot = str(UUID(read_text('/proc/sys/kernel/random/boot_id').strip()))
+        daemon = _run(runner, ['docker', 'info', '--format', '{{.ID}}']).strip()
+        pids = _run(runner, ['pgrep', '-x', 'dockerd']).split()
+        if not daemon or len(pids) != 1 or not pids[0].isdigit():
+            raise ValueError()
+        pid = pids[0]
+        if read_text('/proc/' + pid + '/comm').strip() != 'dockerd':
+            raise ValueError()
+        # /proc stat's comm can contain spaces and parentheses; fields follow its final ).
+        fields = read_text('/proc/' + pid + '/stat').rsplit(')', 1)[1].split()
+        started = fields[19]  # field 22; fields[0] is field 3 (state).
+        if not started.isdigit():
+            raise ValueError()
+        return dict(host_boot_id=boot, daemon_epoch=_hash(json.dumps([boot, daemon, pid, started])))
+    except Exception:
+        raise HostAdapterError('cannot establish host/daemon epoch') from None
+
+
+def inspect_runtime(raw, profile, *, observed_at, source_hashes=None, epoch=None):
+    """Return only allowlisted metadata; stopped source is deliberately unobserved."""
+    try:
+        config, state = raw['Config'], raw['State']
+        command = profile.get('command', ['python', '-m', 'strategies.hrs.main'])
+        if command not in (['python', '-m', 'strategies.hrs.main'], ['python3', '-m', 'strategies.hrs.main']):
+            raise ValueError()
+        if config['Cmd'] != command or config.get('Entrypoint') != profile.get('entrypoint'):
+            raise ValueError()
+        root = profile.get('working_dir', '/app')
+        if root != '/app' or config.get('WorkingDir') != root:
+            raise ValueError()
+        env = {}
+        for item in config.get('Env', []):
+            key, sep, value = item.partition('=')
+            if not sep or key in env:
+                raise ValueError()
+            env[key] = value
+        # Python startup/import overrides can change the submitted execution namespace.
+        if any(env.get(k) for k in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'LD_PRELOAD', 'LD_LIBRARY_PATH')):
+            raise ValueError()
+        slot = env['HRS_ENTRY_PROTOCOL_SLOT']
+        if str(UUID(slot)) != slot:
+            raise ValueError()
+        account = env.get('TRADE_ACCOUNT_ID', 'default')
+        fingerprint = _hash(env['BINANCE_API_KEY'].strip())
+        if not env['BINANCE_API_KEY'].strip() or account != profile['account_id'] or fingerprint != profile['credential_fingerprint']:
+            raise ValueError()
+        protected = [PurePosixPath(root + '/' + name) for name in profile['guard_files']]
+        protected += [PurePosixPath('/app/strategies'), PurePosixPath('/app/shared'), PurePosixPath('/usr'), PurePosixPath('/bin'), PurePosixPath('/lib'), PurePosixPath('/lib64'), PurePosixPath('/etc/ld.so.preload')]
+        for mount in raw.get('Mounts', []):
+            path = PurePosixPath(mount['Destination'])
+            if '..' in path.parts or not path.is_absolute():
+                raise ValueError()
+            if any(path == p or path in p.parents or p in path.parents for p in protected):
+                raise ValueError()
+        running = state['Running']
+        if type(running) is not bool:
+            raise ValueError()
+        if running and source_hashes != profile['guard_files']:
+            raise ValueError()
+        identity = raw['Id']
+        if not re.fullmatch('[a-f0-9]{64}', identity):
+            raise ValueError()
+        result = dict(container_id=identity, created_at=raw['Created'], started_at=state['StartedAt'],
+            finished_at=state.get('FinishedAt'), running=running,
+            healthy=state.get('Health', {}).get('Status', 'none') in ('none', 'healthy'),
+            restart_count=raw['RestartCount'], restart_disabled=raw['HostConfig']['RestartPolicy']['Name'] in ('no', ''),
+            name=raw.get('Name', '').lstrip('/'), slot_id=slot, account_id=account,
+            credential_fingerprint=fingerprint, image_id=raw['Image'],
+            guard_files=source_hashes if running else None, observed_at=observed_at)
+        if epoch:
+            result.update(host_boot_id=epoch['host_boot_id'], daemon_epoch=epoch['daemon_epoch'])
+        return result
+    except Exception:
+        raise HostAdapterError('runtime does not match reviewed execution profile') from None
+
+
+class DockerHost:
+    def __init__(self, *, runner=subprocess.run, read_text=None):
+        self.runner, self.read_text = runner, read_text
+
+    def inspect_runtimes(self, profile, *, observed_at):
+        epoch = host_epoch(runner=self.runner, read_text=self.read_text)
+        try:
+            ids = _run(self.runner, ['docker', 'ps', '-aq', '--no-trunc']).split()
+            if not ids:
+                return []
+            rows = json.loads(_run(self.runner, ['docker', 'inspect', *ids]))
+            results = []
+            for raw in rows:
+                config = raw.get('Config', {})
+                command = config.get('Cmd')
+                canonical = command in (['python', '-m', 'strategies.hrs.main'], ['python3', '-m', 'strategies.hrs.main'])
+                hrs_looking = 'hrs' in raw.get('Name', '').lower() or 'strategies.hrs' in json.dumps(command)
+                if not canonical:
+                    if hrs_looking and raw.get('State', {}).get('Running'):
+                        raise HostAdapterError('unknown live HRS producer')
+                    continue
+                # Reject unsafe launch metadata before executing the hash collector.
+                inspect_runtime(raw, profile, observed_at=observed_at,
+                    source_hashes=profile['guard_files'], epoch=epoch)
+                hashes = None
+                if raw['State']['Running']:
+                    # Fixed interpreter program, paths are JSON data; no shell and no user code imports.
+                    code = ('import hashlib,json; from pathlib import Path; '
+                        'names=json.loads(' + repr(json.dumps(list(profile['guard_files']))) + '); '
+                        'print(json.dumps({n:hashlib.sha256((Path("/app")/n).read_bytes()).hexdigest() for n in names}))')
+                    hashes = json.loads(_run(self.runner, ['docker', 'exec', raw['Id'], command[0], '-I', '-S', '-B', '-c', code]))
+                results.append(inspect_runtime(raw, profile, observed_at=observed_at, source_hashes=hashes, epoch=epoch))
+            return results
+        except HostAdapterError:
+            raise
+        except Exception:
+            raise HostAdapterError('runtime inventory unavailable') from None
+
+
+def quote(value):
+    """A PostgreSQL escape string literal; never interpolate it in a shell."""
+    if not isinstance(value, str) or '\x00' in value:
+        raise HostAdapterError('invalid SQL literal')
+    return "E'" + value.replace('\\', '\\\\').replace("'", "''") + "'"
+
+
+def json_literal(value):
+    return quote(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)) + '::jsonb'
+
+
+class PsqlSession:
+    """Persistent local admin connection; transaction assumes append-only reviewer ACLs.
+
+    SQL arguments are trusted fixed templates. Values must use quote/json_literal.
+    stderr is discarded because server diagnostics can contain complete input SQL.
+    """
+    def __init__(self, *, admin='trading_migration_admin', database='trading_platform', container='trading_system-postgres', timeout=20, popen=subprocess.Popen):
+        self.timeout, self._in_transaction = timeout, False
+        self._lines = queue.Queue()
+        self._process = None
+        try:
+            self._process = popen(['docker', 'exec', '-i', container, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', admin, '-d', database], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+            self._reader = threading.Thread(target=self._read_output, daemon=True)
+            self._reader.start()
+        except Exception:
+            self.close()
+            raise HostAdapterError('database session unavailable') from None
+
+    def _read_output(self):
+        try:
+            for line in self._process.stdout:
+                self._lines.put(line.rstrip('\r\n'))
+        except Exception:
+            pass
+        finally:
+            self._lines.put(None)
+
+    def execute(self, sql):
+        token = 'hrs_' + uuid4().hex
+        begin, end = token + '_begin', token + '_end'
+        try:
+            self._process.stdin.write('\\echo ' + begin + '\n' + sql.rstrip().rstrip(';') + ';\n\\echo ' + end + '\n')
+            self._process.stdin.flush()
+            deadline, active, lines = time.monotonic() + self.timeout, False, []
+            while True:
+                line = self._lines.get(timeout=max(0, deadline - time.monotonic()))
+                if line is None:
+                    raise HostAdapterError('database session ended')
+                if line == begin:
+                    active = True
+                elif line == end and active:
+                    return '\n'.join(lines)
+                elif active:
+                    lines.append(line)
+        except Exception:
+            self.close()  # disconnect also rolls back any open transaction
+            raise HostAdapterError('database statement failed') from None
+
+    def query_json(self, sql):
+        try:
+            result = json.loads(self.execute(sql))
+            if not isinstance(result, (dict, list)):
+                raise ValueError()
+            return result
+        except Exception:
+            self.close()
+            raise HostAdapterError('database JSON result invalid') from None
+
+    @contextmanager
+    def transaction(self, account):
+        if self._in_transaction:
+            raise HostAdapterError('nested transaction forbidden')
+        self._in_transaction = True
+        try:
+            self.execute('BEGIN ISOLATION LEVEL READ COMMITTED')
+            self.execute('SET LOCAL ROLE entry_protocol_reviewer')
+            self.execute("SET LOCAL lock_timeout='5s'")
+            self.execute("SET LOCAL statement_timeout='15s'")
+            # Never combine snapshot reads with this statement: lock acquisition may wait.
+            self.execute('SELECT pg_advisory_xact_lock(hashtextextended(' + quote(account) + ',7183))')
+            yield self
+            self.execute('COMMIT')
+        except BaseException:
+            try:
+                self.execute('ROLLBACK')
+            except Exception:
+                self.close()
+            raise
+        finally:
+            self._in_transaction = False
+
+    def close(self):
+        process = getattr(self, '_process', None)
+        if process is not None:
+            try:
+                process.stdin.close()
+                process.terminate()
+                process.wait(timeout=2)
+            except Exception:
+                try:
+                    process.kill()
+                    process.wait(timeout=2)
+                except Exception:
+                    pass
+            self._process = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()

@@ -1,0 +1,160 @@
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+from uuid import uuid4
+import pytest
+
+PATH = Path(__file__).resolve().parents[2] / 'scripts/hrs_entry_protocol_host.py'
+
+def host():
+    assert PATH.exists(), 'host adapter must exist'
+    spec = importlib.util.spec_from_file_location('entry_host', PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+def fixture():
+    hashes = {'strategies/hrs/main.py': 'a' * 64}
+    profile = dict(account_id='default', credential_fingerprint=hashlib.sha256(b'secret').hexdigest(), guard_files=hashes)
+    raw = dict(Id='a' * 64, Created='2026-12-04T00:00:00Z', Name='/hrs-strategy', Image='sha256:' + 'b'*64,
+        Config=dict(Cmd=['python','-m','strategies.hrs.main'], Entrypoint=None, WorkingDir='/app', Env=['BINANCE_API_KEY= secret ', 'BINANCE_API_SECRET=never-return', 'HRS_ENTRY_PROTOCOL_SLOT='+str(uuid4())]),
+        State=dict(Running=True, StartedAt='2026-12-04T00:00:01Z', FinishedAt='0001-01-01T00:00:00Z'),
+        HostConfig=dict(RestartPolicy=dict(Name='unless-stopped')), RestartCount=0, Mounts=[])
+    return raw, profile, hashes
+
+def test_safe_descriptor_hides_environment_and_requires_exact_source():
+    h=host(); raw,p,hashes=fixture()
+    result=h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=hashes,epoch=dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
+    assert result['account_id']=='default'
+    assert result['guard_files']==hashes
+    assert 'secret' not in json.dumps(result)
+    with pytest.raises(h.HostAdapterError):
+        h.inspect_runtime(raw,p,observed_at='now',source_hashes={})
+
+@pytest.mark.parametrize('mutation', ['command','mount','slot','key','account','entrypoint','pythonpath'])
+def test_inspector_fails_closed(mutation):
+    h=host(); raw,p,hashes=fixture()
+    if mutation=='command': raw['Config']['Cmd']=['sh','-c','python -m strategies.hrs.main']
+    if mutation=='mount': raw['Mounts']=[dict(Destination='/app/strategies',Type='bind')]
+    if mutation=='slot': raw['Config']['Env']=['BINANCE_API_KEY=secret','HRS_ENTRY_PROTOCOL_SLOT=wrong']
+    if mutation=='key': p['credential_fingerprint']='d'*64
+    if mutation=='account': p['account_id']='other'
+    if mutation=='entrypoint': raw['Config']['Entrypoint']=['evil']
+    if mutation=='pythonpath': raw['Config']['Env'].append('PYTHONPATH=/evil')
+    with pytest.raises(h.HostAdapterError): h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=hashes)
+
+def test_stopped_runtime_does_not_claim_source_observation():
+    h=host();raw,p,_=fixture();raw['State']['Running']=False
+    result=h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z')
+    assert result['guard_files'] is None
+    assert result['running'] is False
+
+def test_epoch_changes_on_daemon_restart_and_uses_argv():
+    h=host();calls=[];boot=str(uuid4());start=['123']
+    def runner(argv,**kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv,0,'daemon-id\n' if argv[1]=='info' else '47\n','')
+    def read(path):
+        if path.endswith('boot_id'): return boot
+        if path.endswith('/stat'): return '47 (dockerd) S ' + ' '.join(['0']*18+[start[0]]+['0']*8)
+        if path.endswith('/comm'): return 'dockerd\n'
+        raise OSError()
+    a=h.host_epoch(runner=runner,read_text=read);start[0]='124';b=h.host_epoch(runner=runner,read_text=read)
+    assert a['host_boot_id']==boot and a['daemon_epoch']!=b['daemon_epoch']
+    assert all(isinstance(c,list) for c in calls)
+
+def test_sql_literals_preserve_shell_and_sql_characters():
+    h=host();value="a'\\ $() `touch nope`\n"
+    assert h.quote(value)=="E'a''\\\\ $() `touch nope`\n'"
+    assert json.loads(h.json_literal({'x':value})[2:-8].replace("''", "'").replace('\\\\','\\'))=={'x':value}
+
+def test_transaction_orders_fence_before_snapshot_and_commits():
+    h=host()
+    class Session(h.PsqlSession):
+        def __init__(self): self.calls=[];self._in_transaction=False
+        def execute(self,sql): self.calls.append(sql)
+        def query_json(self,sql): self.calls.append(sql);return {'ok':True}
+        def close(self): self.calls.append('CLOSE')
+    s=Session()
+    with s.transaction("a'$(x)`y`") as t:
+        assert t is s
+        t.query_json('SELECT snapshot')
+    assert s.calls[0]=='BEGIN ISOLATION LEVEL READ COMMITTED'
+    assert 'pg_advisory_xact_lock' in s.calls[-3]
+    assert s.calls[-2]=='SELECT snapshot' and s.calls[-1]=='COMMIT'
+    s=Session()
+    with pytest.raises(ValueError):
+        with s.transaction('default'): raise ValueError('failed')
+    assert s.calls[-1]=='ROLLBACK'
+
+class FakeProcess:
+    def __init__(self, argv, *, mode='ok', **kwargs):
+        import queue
+        self.argv=argv; self.mode=mode; self.sent=[];self.closed=False
+        self.events=queue.Queue(); self.stdout=self; self.stdin=self
+    def __iter__(self): return self
+    def __next__(self):
+        value=self.events.get()
+        if value is None: raise StopIteration
+        return value
+    def write(self, sql):
+        self.sent.append(sql)
+        if self.mode=='eof': self.events.put(None);return
+        if self.mode=='timeout': return
+        lines=sql.splitlines()
+        self.events.put(lines[0][6:]+'\n')
+        self.events.put('{"ok":true}\n' if self.mode=='ok' else 'invalid json\n')
+        self.events.put(lines[-1][6:]+'\n')
+    def flush(self): pass
+    def close(self): self.closed=True
+    def terminate(self): self.events.put(None)
+    def kill(self): self.events.put(None)
+    def wait(self,timeout): return 0
+
+@pytest.mark.parametrize('mode',['eof','timeout','bad-json'])
+def test_psql_failures_close_without_exposing_sql(mode):
+    h=host();process=[]
+    def factory(argv,**kwargs):
+        process.append(FakeProcess(argv,mode=mode,**kwargs));return process[0]
+    with h.PsqlSession(popen=factory,timeout=.01) as session:
+        with pytest.raises(h.HostAdapterError) as exc:
+            session.query_json("SELECT 'hidden credential'")
+        assert 'hidden' not in str(exc.value)
+        assert process[0].closed
+
+def test_psql_framing_retains_one_process_and_passes_sql_only_on_stdin():
+    h=host();process=[]
+    def factory(argv,**kwargs):
+        process.append(FakeProcess(argv,**kwargs));return process[0]
+    with h.PsqlSession(popen=factory) as session:
+        assert session.query_json("SELECT '$(echo injected)`command`'")=={'ok':True}
+        assert session.query_json('SELECT second')=={'ok':True}
+    assert len(process)==1 and len(process[0].sent)==2
+    assert not any('injected' in a for a in process[0].argv)
+    assert process[0].sent[0].splitlines()[0]!=process[0].sent[1].splitlines()[0]
+
+def test_inventory_checks_full_retained_set_and_unknown_live_producer(monkeypatch):
+    h=host();raw,p,hashes=fixture();calls=[]
+    monkeypatch.setattr(h,'host_epoch',lambda **kwargs: dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
+    retained=json.loads(json.dumps(raw));retained['Id']='b'*64;retained['State']['Running']=False
+    def runner(argv,**kwargs):
+        calls.append(argv)
+        result='a\nb\n' if argv[1]=='ps' else json.dumps([raw,retained]) if argv[1]=='inspect' else json.dumps(hashes)
+        return subprocess.CompletedProcess(argv,0,result,'')
+    rows=h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')
+    assert len(rows)==2 and rows[1]['guard_files'] is None
+    assert calls[1]==['docker','inspect','a','b']
+    raw['Config']['Cmd']=['sh','-c','launch hrs']
+    with pytest.raises(h.HostAdapterError): h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')
+
+def test_inventory_rejects_unsafe_metadata_before_exec(monkeypatch):
+    h=host();raw,p,_=fixture();calls=[]
+    raw['Mounts']=[dict(Destination='/app')]
+    monkeypatch.setattr(h,'host_epoch',lambda **kwargs: dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
+    def runner(argv,**kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv,0,'a\n' if argv[1]=='ps' else json.dumps([raw]),'')
+    with pytest.raises(h.HostAdapterError): h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')
+    assert not any(c[1]=='exec' for c in calls)
