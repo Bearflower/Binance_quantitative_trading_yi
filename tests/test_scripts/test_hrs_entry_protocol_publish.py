@@ -1,0 +1,183 @@
+import copy
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import importlib.util
+from pathlib import Path
+from uuid import UUID
+import pytest
+
+ROOT=Path(__file__).resolve().parents[2]
+
+def module():
+    path=ROOT/'scripts/hrs_entry_protocol_publish.py'
+    assert path.exists(), 'publisher must exist'
+    spec=importlib.util.spec_from_file_location('entry_publish',path)
+    result=importlib.util.module_from_spec(spec);spec.loader.exec_module(result)
+    return result
+
+def fixture():
+    spec=importlib.util.spec_from_file_location('protocol_fixture',ROOT/'tests/test_allocation_remediation/test_entry_protocol.py')
+    source=importlib.util.module_from_spec(spec);spec.loader.exec_module(source)
+    facts,runtime=source.fixture()
+    p=facts[0]['payload']; p.update(command=['python','-m','strategies.hrs.main'],working_dir='/app',entrypoint=None)
+    from strategies.hrs.entry_protocol_contract import profile_digest
+    p['profile_hash']=profile_digest(p);runtime['admissions'][0]['profile_hash']=p['profile_hash']
+    stamp='2026-01-01T00:03:00+00:00'
+    d=dict(container_id='f'*64,slot_id=str(UUID(int=2)),account_id='default',credential_fingerprint='a'*64,
+        started_at='2026-01-01T00:00:00Z',created_at='2026-01-01T00:00:00Z',finished_at=None,
+        running=True,healthy=True,restart_count=0,restart_disabled=False,name='hrs-strategy',image_id='x',
+        guard_files=p['guard_files'],host_boot_id=p['host_boot_id'],daemon_epoch=p['daemon_epoch'],observed_at=stamp)
+    runtime['admissions'][0]['runtime_metadata']=copy.deepcopy(d)
+    runtime['events'][0].update(event_time=stamp,observed_at=stamp)
+    return facts,runtime,d
+
+class DB:
+    def __init__(self,facts,runtime): self.facts=facts;self.runtime=runtime;self.calls=[];self.tx=0;self.audit=True;self.existing=[];self.now='2026-01-01T00:03:00+00:00'
+    @contextmanager
+    def transaction(self,account):
+        self.tx+=1;self.calls.append(('begin',self.tx));yield self;self.calls.append(('commit',self.tx))
+    def query_json(self,sql):
+        self.calls.append(('query',sql))
+        if 'hrs:runtime-audit' in sql or 'hrs:capture-audit' in sql:return {'healthy':self.audit}
+        if 'hrs:snapshot' in sql:return dict(facts=copy.deepcopy(self.facts),runtime=copy.deepcopy(self.runtime),observed_at=self.now)
+        if 'hrs:existing-certificate' in sql:return self.existing
+        raise AssertionError(sql)
+    def execute(self,sql):self.calls.append(('execute',sql))
+
+class Host:
+    def __init__(self,rows):self.rows=rows
+    def inspect_runtimes(self,profile,*,observed_at):return copy.deepcopy(self.rows)
+
+
+def test_missing_account_mode_is_rejected_before_runtime_observation():
+    m=module();facts,runtime,descriptor=fixture();db=DB(facts,runtime)
+    facts[0]['payload'].pop('account_mode',None)
+    from strategies.hrs.entry_protocol_contract import profile_digest
+    facts[0]['payload']['profile_hash']=profile_digest(facts[0]['payload'])
+    calls=[]
+    class UnusedHost:
+        def inspect_runtimes(self,*args,**kwargs):
+            calls.append(True)
+            return [descriptor]
+    result=m.publish(db,UnusedHost(),account_id='default',start_ms=1767225610000,end_ms=1767225650000)
+    assert result['status']=='BLOCKED_DATA'
+    assert calls==[]
+
+def run(m,db,d,**kwargs):
+    return m.publish(db,Host([d]),account_id='default',start_ms=1767225600001,end_ms=1767225601001,
+        clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc),**kwargs)
+
+def test_publication_uses_two_committed_fences_and_full_prefix():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    result=run(m,db,d)
+    assert result['status']=='PUBLISHED'
+    assert db.tx==2
+    assert ('commit',1) in db.calls and ('commit',2) in db.calls
+    inserts=[s for kind,s in db.calls if kind=='execute']
+    assert any('entry_protocol_runtime_event' in s for s in inserts)
+    assert any("'protocol_window'" in s for s in inserts)
+    assert not any("'capture_boundary'," in s for s in inserts)
+
+@pytest.mark.parametrize('change',['restart','missing','epoch','gap','unhealthy'])
+def test_negative_runtime_commits_denial_without_certificate(change):
+    m=module();f,r,d=fixture();db=DB(f,r)
+    if change=='restart':d['restart_count']=1
+    if change=='missing':d['container_id']='e'*64;d['slot_id']=str(UUID(int=44))
+    if change=='epoch':d['daemon_epoch']='9'*64
+    if change=='gap':r['events'][0]['event_time']='2026-01-01T00:00:01Z'
+    if change=='unhealthy':d['healthy']=False
+    result=run(m,db,d)
+    assert result['status']=='BLOCKED_DATA' and db.tx==1
+    assert ('commit',1) in db.calls
+    assert any('entry_protocol_runtime_event' in s for k,s in db.calls if k=='execute')
+    assert not any("'protocol_window'" in s for k,s in db.calls if k=='execute')
+
+def test_failed_catalog_audit_prevents_publication():
+    m=module();f,r,d=fixture();db=DB(f,r);db.audit=False
+    result=run(m,db,d)
+    assert result['status']=='BLOCKED_DATA'
+    assert not any("'protocol_window'" in s for k,s in db.calls if k=='execute')
+
+def test_future_or_insufficient_lag_never_reads_host():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    result=m.publish(db,Host([d]),account_id='default',start_ms=1,end_ms=1767225780000,
+        clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='BLOCKED_DATA' and db.tx==0
+
+def test_source_failure_is_sanitized_and_durable():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    class BadHost:
+        def inspect_runtimes(self,*args,**kwargs):raise ValueError('secret Env key')
+    result=m.publish(db,BadHost(),account_id='default',start_ms=1767225600001,end_ms=1767225601001,
+        clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='BLOCKED_DATA' and 'secret' not in str(result)
+    assert ('commit',1) in db.calls
+
+
+def test_repeat_window_validates_original_cutoff_and_returns_unchanged():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    proof=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225601001,cutoff_ms=1767225780000)
+    db.existing=[dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=proof)]
+    db.now='2026-01-01T00:04:00+00:00'
+    assert m.publish(db,Host([d]),account_id='default',start_ms=1767225600001,end_ms=1767225601001,clock=lambda:datetime(2026,1,1,0,4,tzinfo=timezone.utc))['status']=='UNCHANGED'
+    assert not any("'protocol_window'" in s for k,s in db.calls if k=='execute')
+
+
+def test_new_admission_requires_later_committed_boot_before_certification():
+    m=module();f,r,d=fixture();r['admissions']=[];r['boots']=[];r['events']=[];db=DB(f,r)
+    assert run(m,db,d)['status']=='BLOCKED_DATA'
+    assert db.tx==1
+    assert any('INSERT INTO trading.entry_protocol_runtime_admission' in s for k,s in db.calls if k=='execute')
+    assert not any('INSERT INTO trading.entry_protocol_boot_claim' in s for k,s in db.calls if k=='execute')
+
+def test_stopped_event_uses_verified_docker_finish_time_and_restart_fence():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    d.update(running=False,restart_disabled=True,finished_at='2026-01-01T00:02:00Z',guard_files=None)
+    run(m,db,d)
+    stopped=[s for k,s in db.calls if k=='execute' and "E'stopped'" in s]
+    assert len(stopped)==1
+    assert "E'2026-01-01T00:02:00Z'::timestamptz" in stopped[0]
+    assert '"restart_disabled":true' in stopped[0]
+
+def test_auto_starts_at_eligible_anchor_and_stops_at_lagged_database_time():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='PUBLISHED'
+    assert result['start_ms']==1767225600001
+    assert result['end_ms']==1767225660000
+    queries=[s for k,s in db.calls if k=='query' and 'hrs:snapshot' in s]
+    assert queries and all("kind IN ('capture_boundary','intent','legacy_intent','intent_state','protocol_window')" in s for s in queries)
+
+def test_auto_continues_at_previous_valid_certificate_end():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    proof=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225630000,cutoff_ms=1767225780000)
+    f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=proof))
+    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='PUBLISHED' and result['start_ms']==proof['end_ms']
+
+def test_auto_waits_for_settlement_without_manufacturing_interval():
+    m=module();f,r,d=fixture();db=DB(f,r);r['boots'][0]['claimed_at']='2026-01-01T00:02:00Z'
+    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='WAITING' and not any("'protocol_window'" in s for k,s in db.calls if k=='execute')
+
+def test_auto_does_not_bridge_runtime_denial():
+    m=module();f,r,d=fixture();db=DB(f,r);d['restart_count']=1
+    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='BLOCKED_DATA' and db.tx==1
+
+def test_auto_new_generation_uses_new_boot_anchor_instead_of_old_window_end():
+    m=module();f,r,d=fixture()
+    prior=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225601001,cutoff_ms=1767225780000)
+    f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=prior))
+    r['admissions'].append(dict(r['admissions'][0],id=2,generation=2,admitted_at='2026-01-01T00:04:00Z'))
+    r['boots'].append(dict(r['boots'][0],generation=2,boot_id=str(UUID(int=4)),claimed_at='2026-01-01T00:04:01Z'))
+    start,end=m._auto_bounds(dict(facts=f,runtime=r),f[0],'default',1767226080000)
+    assert start==1767225841001 and start>prior['end_ms']
+
+
+def test_auto_corrupt_existing_certificate_cannot_advance_start():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    p=dict(version='hrs_entry_protocol_v2',capture_boundary_id=1,start_ms=1767225600001,end_ms=1767225650000)
+    f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='trading_user',observed_at='2026-01-01T00:03:00Z',payload=p))
+    result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='BLOCKED_DATA'

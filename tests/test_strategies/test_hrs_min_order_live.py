@@ -46,7 +46,7 @@ async def test_strategy_uses_committed_refined_decision(monkeypatch):
         return 'intent'
     store=SimpleNamespace(policy=AsyncMock(return_value=dict(reason='{"hrs_risk_budget_version":"hrs_minimum_executable_v1"}')),reconcile=AsyncMock(),reserve=reserve,reservation_audit=dict(client_order_id='intent',risk_decision=refined,budget_context={'checked_at':'clock'}))
     monkeypatch.setattr(p,'RiskPolicyStore',lambda db:store)
-    result=await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1},decision,100,10000)
+    result=await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1,'direction':'long'},decision,100,10000)
     assert result.quantity==refined.quantity<decision.quantity
     assert geometry['hrs_budget_inputs']==decision.budget_inputs
     assert geometry['hrs_risk_budget_version']==FLOOR
@@ -72,7 +72,7 @@ async def test_floor_strategy_requires_committed_refinement(monkeypatch):
     decision=replace(floor_decision(),policy_revision=6,effective_allocation=D(1000))
     store=SimpleNamespace(policy=AsyncMock(return_value=dict(reason='{"hrs_risk_budget_version":"hrs_minimum_executable_v1"}')),reconcile=AsyncMock(),reserve=AsyncMock(return_value='intent'),reservation_audit={'client_order_id':'intent'})
     monkeypatch.setattr(p,'RiskPolicyStore',lambda db:store)
-    assert await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1},decision,100,10000) is None
+    assert await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1,'direction':'long'},decision,100,10000) is None
 
 
 @pytest.mark.asyncio
@@ -89,7 +89,7 @@ async def test_floor_strategy_records_actual_finances_and_retains_writer_receipt
         seen.append(await args[5]());return 'intent'
     store=SimpleNamespace(account='test',policy=AsyncMock(return_value=dict(reason='{"hrs_risk_budget_version":"hrs_minimum_executable_v1"}')),reconcile=AsyncMock(),reserve=reserve,reservation_audit=dict(client_order_id='intent',risk_decision=decision))
     monkeypatch.setattr(p,'RiskPolicyStore',lambda db:store)
-    assert await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1},decision,100,10000)
+    assert await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1,'direction':'long'},decision,100,10000)
     assert seen[0].financial_receipt is not None
     run,kind,payload,envelope=recorded[0]
     assert run=='run-id' and kind=='entry_stage_inputs' and envelope['symbol']=='SUIUSDT'
@@ -112,7 +112,7 @@ async def test_floor_strategy_denies_missing_or_failed_independent_receipt(monke
         await args[5]();return 'intent'
     store=SimpleNamespace(account='test',policy=AsyncMock(return_value=dict(reason='{"hrs_risk_budget_version":"hrs_minimum_executable_v1"}')),reconcile=AsyncMock(),reserve=reserve,reservation_audit=dict(client_order_id='intent',risk_decision=decision))
     monkeypatch.setattr(p,'RiskPolicyStore',lambda db:store)
-    assert await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1},decision,100,10000) is None
+    assert await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1,'direction':'long'},decision,100,10000) is None
 
 
 @pytest.mark.asyncio
@@ -134,7 +134,7 @@ async def test_owned_scope_snapshot_binds_fresh_account_get_not_earlier_equity(m
     store=SimpleNamespace(account='test',policy=AsyncMock(return_value=dict(reason=json.dumps(dict(hrs_risk_budget_version=FLOOR,hrs_margin_scope=HRS_OWNED)))),
         reconcile=AsyncMock(),reserve=reserve,reservation_audit=dict(client_order_id='intent',risk_decision=decision))
     monkeypatch.setattr(p,'RiskPolicyStore',lambda db:store)
-    assert await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1},decision,100,10000)
+    assert await obj._reserve_hrs_entry({'symbol':'SUIUSDT','signal_id':1,'direction':'long'},decision,100,10000)
     assert seen[0].equity==D(500)
     assert captured[0]['account_equity']==D(500)
     assert captured[0]['hrs_margin_scope']==HRS_OWNED

@@ -460,7 +460,8 @@ def test_current_risk_income_report_objects_are_mandatory(case):
     assert sql('CREATE SCHEMA IF NOT EXISTS trading; GRANT USAGE ON SCHEMA trading TO trading_user;').returncode == 0
     contract = {'version': 1, 'schemas': ['trading'],
                 'roles': {'trading_user': {'required': True, 'schemas': {'trading': ['USAGE']}},
-                          'hrs_acceptance_reader': {'required': False, 'schemas': {}}},
+                          'hrs_acceptance_reader': {'required': False, 'schemas': {}},
+                          'entry_protocol_reviewer': {'required': False, 'schemas': {}}},
                 'profiles': source['profiles'], 'objects': rules}
     result, report = run(contract=contract)
     assert result.returncode == 1
@@ -476,3 +477,26 @@ def test_every_manifest_object_has_explicit_availability_classification():
             assert rule.get('optional_reason', '').strip(), rule
     required = {'trade_records', 'execution_fact_income', 'position_claims', 'short_positions'}
     assert all(rule['required'] for rule in source['objects'] if rule.get('name') in required)
+
+
+@pytest.mark.parametrize('drift', ['missing','disabled','bits','function','security','owner'])
+def test_registered_required_trigger_catalog_drift_is_blocking(case, drift):
+    sql, manifest, run = case
+    manifest['objects'][0]['required_triggers']=[dict(name='anchor_guard',tgtype=7,enabled='A',
+        function='app.anchor_guard_fn',security_definer=False,function_owner='acl_test_admin')]
+    assert sql("CREATE FUNCTION app.anchor_guard_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE FUNCTION app.other_guard_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; CREATE TRIGGER anchor_guard BEFORE INSERT ON app.anchor FOR EACH ROW EXECUTE FUNCTION app.anchor_guard_fn(); ALTER TABLE app.anchor ENABLE ALWAYS TRIGGER anchor_guard;").returncode==0
+    result, report=run('apply')
+    assert result.returncode==0, result.stdout+result.stderr
+    queries={
+        'missing':'DROP TRIGGER anchor_guard ON app.anchor;',
+        'disabled':'ALTER TABLE app.anchor DISABLE TRIGGER anchor_guard;',
+        'bits':'DROP TRIGGER anchor_guard ON app.anchor; CREATE TRIGGER anchor_guard BEFORE UPDATE ON app.anchor FOR EACH ROW EXECUTE FUNCTION app.anchor_guard_fn(); ALTER TABLE app.anchor ENABLE ALWAYS TRIGGER anchor_guard;',
+        'function':'DROP TRIGGER anchor_guard ON app.anchor; CREATE TRIGGER anchor_guard BEFORE INSERT ON app.anchor FOR EACH ROW EXECUTE FUNCTION app.other_guard_fn(); ALTER TABLE app.anchor ENABLE ALWAYS TRIGGER anchor_guard;',
+        'security':'ALTER FUNCTION app.anchor_guard_fn() SECURITY DEFINER;',
+        'owner':'ALTER FUNCTION app.anchor_guard_fn() OWNER TO inherited_reader;'}
+    assert sql(queries[drift]).returncode==0
+    result, report=run('audit')
+    assert result.returncode==1
+    assert any(x['code']=='required_trigger_drift' and x['trigger']=='anchor_guard' for x in report['issues'])
+    # Apply is ACL-only and cannot silently repair a guard or function owner.
+    assert run('apply')[0].returncode==1

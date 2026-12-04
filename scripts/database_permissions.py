@@ -93,6 +93,30 @@ def validate(manifest):
                 identifier(column)
                 if not set(privs) <= COLUMN_PRIVS:
                     raise ValueError('invalid column privilege')
+        if 'required_triggers' in rule:
+            triggers = rule['required_triggers']
+            if rule['kind'] != 'table' or not isinstance(triggers, list) or not triggers:
+                raise ValueError('required triggers require a nonempty table contract')
+            names = set()
+            for trigger in triggers:
+                if (not isinstance(trigger, dict)
+                        or not {'name','tgtype','enabled','function','security_definer'} <= set(trigger)
+                        or set(trigger) - {'name','tgtype','enabled','function','security_definer','function_owner'}):
+                    raise ValueError('invalid required trigger contract')
+                identifier(trigger['name'])
+                if trigger['name'] in names:
+                    raise ValueError('duplicate required trigger')
+                names.add(trigger['name'])
+                if (type(trigger['tgtype']) is not int or trigger['tgtype'] not in (7,27,34)
+                        or trigger['enabled'] != 'A' or type(trigger['security_definer']) is not bool):
+                    raise ValueError('invalid required trigger attributes')
+                parts = trigger['function'].split('.')
+                if len(parts) != 2:
+                    raise ValueError('trigger function must be schema qualified')
+                for part in parts:
+                    identifier(part)
+                if 'function_owner' in trigger:
+                    identifier(trigger['function_owner'])
         if 'lock' in rule:
             lock=rule['lock']
             if lock['role'] not in roles or 'UPDATE' not in rule.get('columns',{}).get(lock['role'],{}).get(lock['column'],[]):
@@ -124,7 +148,7 @@ DECLARE
  priv text; permitted jsonb; required_privileges jsonb; rule jsonb; matched jsonb; object_row record;
  column_row record; role_row record; column_name text; column_permissions jsonb;
  object_kind text; object_name text; actual boolean; wanted boolean; lock_rule jsonb;
- mutation_rejected boolean;
+ mutation_rejected boolean; trigger_rule jsonb;
 BEGIN
  IF doc ? 'bootstrap_identity' THEN
   IF EXISTS(SELECT 1 FROM pg_roles WHERE rolname=doc->'bootstrap_identity'->>'bootstrap_role') THEN
@@ -241,6 +265,18 @@ BEGIN
   ) THEN
    issues:=issues || jsonb_build_array(jsonb_build_object('code','missing_immutable_trigger','object',object_name));
   END IF;
+  FOR trigger_rule IN SELECT * FROM jsonb_array_elements(coalesce(rule->'required_triggers','[]'::jsonb)) LOOP
+   IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE t.tgrelid=object_row.oid AND t.tgname=trigger_rule->>'name' AND NOT t.tgisinternal
+     AND t.tgtype::int=(trigger_rule->>'tgtype')::int AND t.tgenabled::text=trigger_rule->>'enabled'
+     AND n.nspname||'.'||p.proname=trigger_rule->>'function'
+     AND p.prosecdef=(trigger_rule->>'security_definer')::boolean
+     AND (NOT trigger_rule ? 'function_owner' OR pg_get_userbyid(p.proowner)=trigger_rule->>'function_owner')
+   ) THEN
+    issues:=issues || jsonb_build_array(jsonb_build_object('code','required_trigger_drift','object',object_name,'trigger',trigger_rule->>'name'));
+   END IF;
+  END LOOP;
   FOR role_name IN SELECT jsonb_object_keys(doc->'roles') LOOP
    IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=role_name) THEN CONTINUE; END IF;
    permitted:=doc->'profiles'->coalesce(rule->'grants'->>role_name,'none')->'allowed';

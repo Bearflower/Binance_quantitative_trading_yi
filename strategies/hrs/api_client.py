@@ -1,6 +1,7 @@
 """HRS GET response classification on the existing bounded read retry path."""
 from aiohttp import ContentTypeError
 import re
+import os
 
 from shared.binance_api import BinanceAPIError, BinanceClient
 
@@ -17,6 +18,11 @@ class HrsReadResponseError(BinanceAPIError):
 
 
 class HrsBinanceClient(BinanceClient):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.entry_capture_slot = os.getenv('HRS_ENTRY_PROTOCOL_SLOT')
+        self.entry_capture_account_id = os.getenv('TRADE_ACCOUNT_ID', 'default')
+
     async def get_account_info(self):
         account = await super().get_account_info()
         if self.use_unified_account is False:
@@ -28,6 +34,9 @@ class HrsBinanceClient(BinanceClient):
         return account
 
     async def _request_once(self, method, endpoint, params=None, signed=True):
+        from .entry_capture import enforce_transport
+        params = dict(params or {})
+        enforce_transport(self, method, endpoint, params)
         try:
             return await super()._request_once(method, endpoint, params, signed)
         except BinanceAPIError as exc:

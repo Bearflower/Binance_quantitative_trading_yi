@@ -997,6 +997,11 @@ class HRSStrategy(BaseStrategy):
         if recorder is not None and recorder.failed:
             signal['_audit_denial'] = 'decision_evidence_incomplete'
             return None
+        from .entry_capture import VERSION
+        slot = getattr(self.binance_client, 'entry_capture_slot', None)
+        if not isinstance(slot, str) or not slot.strip() or signal.get('direction') not in ('long', 'short'):
+            logger.warning('HRS entry protocol identity missing', symbol=symbol)
+            return None
         store = RiskPolicyStore(self.db)
         try:
             await store.reconcile('hrs', self.binance_client)
@@ -1064,6 +1069,8 @@ class HRSStrategy(BaseStrategy):
                         max_slots=self.config.get('trading', {}).get('max_positions', 3),
                         slot_scope=SLOT_SCOPE, slot_evidence=slot_inputs, financial_receipt=financial_receipt)
                 geometry = {'signal_id': identity,
+                            'entry_side': 'BUY' if signal['direction'] == 'long' else 'SELL',
+                            'entry_protocol_slot': slot, 'entry_protocol_version': VERSION,
                             'exit_ratios': [str(x) for x in decision.exit_ratios],
                             'entry_price': str(price), 'quantity': str(quantity)}
                 from .risk_budget import FLOOR

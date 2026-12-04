@@ -89,7 +89,7 @@ async def test_html_order_post_is_never_reclassified_as_a_retryable_read(api):
     from shared.binance_api import UnknownOrderResultError
     calls = responses(api, [Response(502, html=True)])
     with pytest.raises(UnknownOrderResultError):
-        await api._request('POST', '/papi/v1/um/order', dict(symbol='BNBUSDT'), idempotency_key='synthetic')
+        await api._request('POST', '/papi/v1/um/order', dict(symbol='BNBUSDT',side='BUY',type='MARKET',quantity='1',reduceOnly='true'), idempotency_key='synthetic')
     assert len(calls) == 1
 
 

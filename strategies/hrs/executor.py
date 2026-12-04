@@ -357,11 +357,14 @@ class TradingExecutor:
                     or Decimal(str(row['price'])) != price
                     or row['revision'] != decision.policy_revision):
                 raise EntryDenied('HRS reserved order geometry changed')
-            return await self.binance_api.place_order(
-                symbol=symbol, side=side, order_type=self.order_type_entry,
-                quantity=quantity, price=price, timeInForce='GTC',
-                client_order_id=decision.client_order_id,
-            )
+            from .entry_capture import capture_entry
+            async with capture_entry(self.db, self.binance_api, row,
+                                     side=side, order_type=self.order_type_entry):
+                return await self.binance_api.place_order(
+                    symbol=symbol, side=side, order_type=self.order_type_entry,
+                    quantity=quantity, price=price, timeInForce='GTC',
+                    client_order_id=decision.client_order_id,
+                )
 
     @capture_open_execution
     async def execute_short(
