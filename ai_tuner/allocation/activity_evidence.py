@@ -19,6 +19,7 @@ role. A reservation or an unverified HRS signal alone is never such a proof.
 from __future__ import annotations
 
 from collections import defaultdict
+from bisect import bisect_left
 import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -163,14 +164,25 @@ def _entry_role(raw, fill, fills, cursors, flat_by_symbol, account, end):
     return None
 
 
-def _approved_protocols(facts, account_id, runtime_evidence=None):
+def _approved_protocols(facts, account_id, runtime_evidence=None, *,
+                        start_ms=None, end_ms=None, required_created_ms=()):
     boundaries = {str(f['id']): f for f in facts
                   if f.get('account_id') == account_id and f.get('kind') == 'capture_boundary'}
     protocols = []
+    required_created_ms = sorted({v for v in required_created_ms if type(v) is int})
+    scoped = type(start_ms) is int and type(end_ms) is int and start_ms < end_ms
     for fact in facts:
         if fact.get('account_id') != account_id or fact.get('kind') != 'protocol_window':
             continue
         proof = _obj(fact['payload'])
+        left, right = proof.get('start_ms'), proof.get('end_ms')
+        if scoped and type(left) is int and type(right) is int and 0 <= left < right:
+            index = bisect_left(required_created_ms, left)
+            covers_candidate = (index < len(required_created_ms) and required_created_ms[index] < right)
+            if (right <= start_ms or left >= end_ms) and not covers_candidate:
+                continue
+        # Malformed bounds still reach validation; they cannot become a trusted
+        # proof through filtering or fall back into legacy acceptance.
         if ('version' in proof or 'trust_scope' in proof
                 or str(proof.get('source_id', '')).startswith('entry-protocol-v2:')):
             verified = validate_certificate(fact, facts, runtime_evidence, account_id)
@@ -274,7 +286,18 @@ def project_activity_evidence(reservations, observations, fills, cursors, facts,
             right = payload.get('read_until_ms', payload.get('at_ms'))
             if type(right) is int and right < end_ms:
                 flat_by_symbol[payload.get('symbol')].append(payload)
-    protocols = _approved_protocols(facts, account_id, runtime_evidence)
+    required_created_ms = []
+    for reservation in reservations:
+        if reservation.get('account_id') == account_id and reservation.get('state') == 'released':
+            try:
+                created = _ms(reservation['created_at'])
+                if created < end_ms:
+                    required_created_ms.append(created)
+            except (ValueError, TypeError, KeyError):
+                pass  # The independent never-submitted verifier also rejects it.
+    protocols = _approved_protocols(facts, account_id, runtime_evidence,
+                                   start_ms=start_ms, end_ms=end_ms,
+                                   required_created_ms=required_created_ms)
     unsubmitted = _verified_never_submitted(reservations, facts, observations, protocols, account_id, end_ms)
     # Captured intent facts retain released/deleted intents. Legacy snapshots help
     # exact positive attribution but do not establish historical protocol coverage.
