@@ -127,3 +127,43 @@ async def test_missing_or_shared_evidence_storage_denies_without_acquiring_polic
     for invalid in (SimpleNamespace(pool=db.pool),SimpleNamespace(pool=db.pool,entry_protocol_db=db)):
         with pytest.raises(LocalOrderValidationError,match='independent_storage_required'):
             await mod.runtime_claim(invalid,client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure',[OSError('temporary network loss'),asyncpg.ConnectionDoesNotExistError('connection lost')])
+async def test_transient_storage_failure_denies_one_call_then_reaudits_own_committed_boot(runtime_db,monkeypatch,failure):
+    from contextlib import asynccontextmanager
+    mod,db,client,observer,_=runtime_db
+    first=await mod.runtime_claim(db,client)
+    original=db.entry_protocol_db.pool
+    @asynccontextmanager
+    async def unavailable():
+        raise failure
+        yield
+    db.entry_protocol_db.pool=SimpleNamespace(acquire=unavailable)
+    with pytest.raises(LocalOrderValidationError,match='storage_unavailable'):
+        await mod.runtime_claim(db,client)
+    db.entry_protocol_db.pool=original
+    checked=[]
+    monkeypatch.setattr(mod,'_validate_profile',lambda *args:checked.append(True))
+    recovered=await mod.runtime_claim(db,client)
+    assert checked==[True],'recovery must revalidate instead of trusting cached permission'
+    assert recovered['fence'] is first['fence']
+    assert recovered['boot_id']==first['boot_id']
+    assert mod.runtime_receipt_valid(recovered,client) is True
+    assert await observer.fetchval('SELECT count(*) FROM trading.entry_protocol_boot_claim')==1
+
+
+@pytest.mark.asyncio
+async def test_explicit_profile_failure_permanently_fences_previous_receipt_after_storage_recovers(runtime_db,monkeypatch):
+    mod,db,client,observer,_=runtime_db
+    first=await mod.runtime_claim(db,client)
+    def invalid(*args):raise LocalOrderValidationError('profile mismatch')
+    monkeypatch.setattr(mod,'_validate_profile',invalid)
+    with pytest.raises(LocalOrderValidationError,match='profile mismatch'):
+        await mod.runtime_claim(db,client)
+    assert not mod.runtime_receipt_valid(first,client)
+    monkeypatch.setattr(mod,'_validate_profile',lambda *args:None)
+    with pytest.raises(LocalOrderValidationError,match='rearmed_while_process_alive'):
+        await mod.runtime_claim(db,client)
+    assert await observer.fetchval('SELECT count(*) FROM trading.entry_protocol_boot_claim')==1

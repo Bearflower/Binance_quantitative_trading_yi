@@ -202,8 +202,11 @@ async def runtime_claim(db, client):
         except asyncpg.UniqueViolationError as exc:
             raise LocalOrderValidationError('hrs_entry_runtime:boot_already_claimed') from exc
         except Exception as exc:
-            if cached is not None:
-                cached.valid = False
+            # An unavailable store denies this call, but does not contradict
+            # this process's already committed boot. The next call still runs
+            # every catalog/profile/admission/boot check before reuse. Explicit
+            # validation denials above permanently fence the local proof. A
+            # first boot whose commit is uncertain is never cached or adopted.
             raise LocalOrderValidationError('hrs_entry_runtime:storage_unavailable') from exc
 
 
