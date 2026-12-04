@@ -65,6 +65,8 @@ class QuotaWait:
         if not current:
             current=dict(epoch=self.store.active_epoch_id(),started_ms=now_ms,deadline_ms=now_ms+180000)
         current.update(reason=error.kind,last_deferred_ms=now_ms)
+        if isinstance(getattr(error,'budget_details',None),dict):
+            current['budget_details']=error.budget_details
         self.recovery.put(KEY,current);self._first=None
         return True
 

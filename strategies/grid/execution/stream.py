@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Awaitable, Callable, Optional
 
 import aiohttp
-from .read_recovery import ExchangeReadUnavailable
+from .read_recovery import ExchangeReadUnavailable, QuotaDeferred
 
 from shared.binance_api import BinanceAPIError
 
@@ -161,6 +161,7 @@ class UserStream:
             stage = 'listen_key_create'
             socket = None
             try:
+                lease_confirmed_at = time.monotonic()  # conservative request-start anchor
                 key = await self.exchange.start_user_stream()
                 url = user_stream_url(self.mode, key, self.testnet_base, pm=self.pm)
                 async with aiohttp.ClientSession() as session:
@@ -171,25 +172,62 @@ class UserStream:
                         self.collecting = True
                         self.startup_done.set()
                         await self._bootstrap(next_frame)
+                        lease_deadline = lease_confirmed_at + 55 * 60
+                        if not lease_confirmed_at <= time.monotonic() < lease_deadline:
+                            stage = 'renewal_deadline'
+                            raise RuntimeError('listen key renewal deadline expired')
                         self.ready = next_frame.connected()
                         if self.ready:
                             logger.info("grid user stream ready after reconciliation")
                         connected_at = time.monotonic()
-                        keepalive_at = connected_at + 30 * 60
+                        keepalive_at = lease_confirmed_at + 30 * 60
+                        renewal_log_at = float('-inf')
                         while time.monotonic() - connected_at < 23 * 60 * 60:
-                            if time.monotonic() >= keepalive_at:
+                            now = time.monotonic()
+                            if not lease_confirmed_at <= now < lease_deadline:
+                                stage = 'renewal_deadline'
+                                raise RuntimeError('listen key renewal deadline expired')
+                            if now >= keepalive_at:
                                 stage = 'renew'
-                                renewed = await self.exchange.keepalive_user_stream()
-                                if renewed != key:
-                                    raise RuntimeError("listen key changed")
-                                keepalive_at = time.monotonic() + 30 * 60
-                                logger.info("grid user stream renewed")
+                                attempt_started = now
+                                try:
+                                    try:
+                                        renewed = await asyncio.wait_for(self.exchange.keepalive_user_stream(),
+                                                                         timeout=lease_deadline-now)
+                                    except asyncio.TimeoutError:
+                                        stage = 'renewal_deadline'
+                                        raise RuntimeError('listen key renewal result not confirmed before deadline') from None
+                                except QuotaDeferred as exc:
+                                    if (not exc.before_transport or getattr(exc, 'uncertain_write', False)
+                                            or not next_frame.connected()):
+                                        raise
+                                    now = time.monotonic()
+                                    if not lease_confirmed_at <= now < lease_deadline:
+                                        stage = 'renewal_deadline'
+                                        raise RuntimeError('listen key renewal deadline expired') from None
+                                    keepalive_at = min(lease_deadline, now + 5)
+                                    if now - renewal_log_at >= 30:
+                                        logger.info('grid renewal deferred before transport: kind=%s lease_remaining_seconds=%s budget=%s',
+                                                    exc.kind, int(lease_deadline-now), getattr(exc,'budget_details',None))
+                                        renewal_log_at = now
+                                else:
+                                    if not lease_confirmed_at <= time.monotonic() < lease_deadline:
+                                        stage = 'renewal_deadline'
+                                        raise RuntimeError('listen key renewal completed after deadline')
+                                    if renewed != key:
+                                        raise RuntimeError("listen key changed")
+                                    lease_confirmed_at = attempt_started
+                                    lease_deadline = lease_confirmed_at + 55 * 60
+                                    keepalive_at = lease_confirmed_at + 30 * 60
+                                    logger.info("grid user stream renewed")
+                            wait_seconds = max(.001, min(60, keepalive_at-time.monotonic(),
+                                                         lease_deadline-time.monotonic()))
                             try:
                                 stage = 'receive'
-                                message = await next_frame()
+                                message = await asyncio.wait_for(next_frame(), timeout=wait_seconds)
                             except asyncio.TimeoutError:
-                                # Account streams can legitimately be idle. A
-                                # REST reconciliation establishes health.
+                                if wait_seconds < 60:
+                                    continue  # Renewal timer, not an account-idle audit.
                                 stage = 'idle reconciliation'
                                 await self.on_idle()
                                 continue

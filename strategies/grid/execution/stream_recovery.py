@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from .planner import PlannedOrder, PlanLimitExceeded
 from .policy import grid_signal_usable
+from .request_budget import admit_work
 
 logger = logging.getLogger(__name__)
 STREAM_PAUSE = 'user stream disconnected'
@@ -87,7 +88,12 @@ class StreamRecovery:
     async def restore(self, epoch, filters):
         if self.trailing.pending(epoch) or not self.trailing.can_submit(epoch):
             return
-        await self.engine.recover_obligations(epoch, filters)
+        context = self.store.epoch(epoch)
+        levels = tuple(Decimal(v) for v in json.loads(context['levels_json']))
+        if self.engine.pending_obligations(epoch, levels, filters):
+            outcome = await self.engine.recover_obligations(epoch, filters)
+            if outcome != 'IDLE':
+                return  # A posted/waiting pair owns this tick; non-passive work need not starve entries.
         if not self.trailing.can_submit(epoch):
             return
         rows = self.conn.execute("""SELECT s.source_id,o.* FROM grid_stream_restore s
@@ -96,6 +102,8 @@ class StreamRecovery:
         if not rows:
             self.store.set_engine_state('ACTIVE')
             logger.info('grid stream recovery complete: epoch=%s', epoch)
+            return
+        if not admit_work(self.engine.exchange, 300, 'entry_restore'):
             return
         if not await self.engine.reconcile() or not self.trailing.can_submit(epoch):
             return

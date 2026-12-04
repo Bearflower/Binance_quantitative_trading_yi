@@ -4,6 +4,7 @@ All-account ownership scans remain all-account. This caps this executor, not
 other processes on the same IP; server headers provide the shared-IP backstop.
 """
 import asyncio
+import logging
 import time
 from email.utils import parsedate_to_datetime
 from contextvars import ContextVar
@@ -107,6 +108,16 @@ class RequestBudget:
             return self.ip_usage()+weight<=ip_ceiling
         return True
 
+    def diagnostics(self, weight, priority):
+        now = self._prune()
+        critical = priority in ('safety','protection','committed')
+        return dict(required_weight=weight, priority=priority, local_weight=sum(w for _,w in self.used),
+                    local_ceiling=self.local_ceiling(priority), ip_estimated_weight=self.ip_usage(),
+                    ip_ceiling=self.hard_ip_limit if critical else self.ip_soft_limit,
+                    ip_observation_age_ms=None if self.last_ip_observed_at is None else int((now-self.last_ip_observed_at)*1000),
+                    hard_cooldown_ms=max(0,int((self.hard_cooldown_until-now)*1000)),
+                    soft_cooldown_ms=max(0,int((self.soft_cooldown_until-now)*1000)))
+
     def can_plan(self, required):
         # Required already includes the first audit and protection reserve.
         return self.has_capacity(required) and self.ip_usage()+required<=self.ip_soft_limit
@@ -122,7 +133,9 @@ class RequestBudget:
                     if track_ip:self.ip_pending[id(ticket)]=dict(ticket=ticket,weight=weight,issued=now,completed=None)
                     return ticket
                 if not wait:
-                    raise QuotaDeferred('request_headroom')
+                    exc=QuotaDeferred('request_headroom')
+                    exc.budget_details=self.diagnostics(weight,priority)
+                    raise exc
                 critical=priority in ('safety','protection','committed')
                 cooldown=self.hard_cooldown_until if critical else self.cooldown_until
                 delay=max(0,cooldown-now)
@@ -232,6 +245,7 @@ class GridBinanceClient(BinanceClient):
                 or b.ip_usage()>ip_limit):
             exc=QuotaDeferred('pre_transport_headroom',endpoint=endpoint,method=method)
             exc.hard_backoff=now<b.hard_cooldown_until
+            exc.budget_details=b.diagnostics(request_weight(method,endpoint,params),priority)
             raise exc
 
     async def _request_read(self, method, endpoint, params, signed):
@@ -356,3 +370,19 @@ class GridObserverClient(ReadOnlyBinanceClient, GridBinanceClient):
             if exc.code == -1021:
                 raise GridObserverDeferred("Binance timestamp rejected after resync") from exc
             raise
+
+
+def admit_work(exchange, weight, stage):
+    """Avoid spending a partial read batch when a complete operation cannot fit."""
+    client=getattr(exchange,'client',None)
+    if not isinstance(client,GridBinanceClient):return True
+    budget=client.request_budget
+    if budget.has_capacity(weight,priority='normal'):return True
+    notices=getattr(client,'_work_admission_notices',None)
+    if notices is None:client._work_admission_notices=notices={}
+    now=budget.clock()
+    if now-notices.get(stage,float('-inf'))>=30:
+        logging.getLogger(__name__).info('grid work awaiting request budget: stage=%s budget=%s',
+                                         stage,budget.diagnostics(weight,'normal'))
+        notices[stage]=now
+    return False

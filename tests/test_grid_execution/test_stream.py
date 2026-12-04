@@ -40,7 +40,10 @@ async def test_idle_control_frames_do_not_starve_listen_key_renewal(monkeypatch)
     now = [0]
     from types import SimpleNamespace
     monkeypatch.setattr(stream, 'time', SimpleNamespace(monotonic=lambda: now[0]))
+    real_wait_for = asyncio.wait_for
     async def idle_frame_wait(awaitable, timeout):
+        if getattr(getattr(awaitable, 'cr_code', None), 'co_name', None) != 'next_frame':
+            return await real_wait_for(awaitable, timeout)
         awaitable.close()
         now[0] += timeout
         raise asyncio.TimeoutError

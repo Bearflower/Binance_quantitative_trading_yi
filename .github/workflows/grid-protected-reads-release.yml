@@ -16,13 +16,10 @@ jobs:
         include:
           - role: executor
             image: trading-grid
-            base: ghcr.io/bearflower/trading-grid@sha256:5155b1a4f78c084b9f3e5be5199aa8e66ad41e11beb2c454264e4188086d5202
-          - role: exporter
-            image: trading-grid
-            base: ghcr.io/bearflower/trading-grid@sha256:682a9155910440d3d5356543c89dabe3e95bd2c1f3590f93e5e5e498b30ae8fc
+            base: ghcr.io/bearflower/trading-grid@sha256:52ee0ccb80add691fab5338b9127f5532c28055a877877b09939e81767f2e643
           - role: hrs
             image: trading-hrs
-            base: ghcr.io/bearflower/trading-hrs@sha256:344152959fd2de776bab4f6742c845319c1bb838fc9bccaddc1e25331357dd85
+            base: ghcr.io/bearflower/trading-hrs@sha256:1e346b4a5651ac0c41db8bae97b77e5ef21a2f5afde5b01734d36740169ffe26
     steps:
       - uses: actions/checkout@v4
       - name: Prepare reviewed source overlay

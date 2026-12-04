@@ -97,7 +97,9 @@ class ExecutorService:
         if isinstance(client, GridBinanceClient) and not client.request_budget.has_capacity(weight,priority='safety'):
             if client.request_budget.clock() < client.request_budget.hard_cooldown_until:
                 raise ExchangeReadUnavailable('server_backoff', http_status=client.request_budget.last_http_status)
-            raise QuotaDeferred('recovery_batch_budget')
+            exc=QuotaDeferred('recovery_batch_budget')
+            exc.budget_details=client.request_budget.diagnostics(weight,'safety')
+            raise exc
 
     @protected_read_boundary('reconnect')
     async def _on_reconnect(self):
@@ -430,8 +432,7 @@ class ExecutorService:
         context = self.store.epoch(epoch)
         if not context or not context['levels_json']:
             return False
-        levels = tuple(Decimal(value) for value in json.loads(context['levels_json']))
-        return not self.engine.pending_obligations(epoch, levels, self.filters)
+        return True  # Pending unchanged obligations do not invalidate account facts.
 
     def _journal_position(self):
         return sum((Decimal(fill['quantity']) * (1 if fill['side'] == 'BUY' else -1)
@@ -509,6 +510,13 @@ class ExecutorService:
             return False
 
     async def _maintain_active_grid(self, epoch):
+        context = self.store.epoch(epoch)
+        if context and context['levels_json'] and self.filters is not None:
+            levels = tuple(Decimal(v) for v in json.loads(context['levels_json']))
+            if self.engine.pending_obligations(epoch, levels, self.filters):
+                outcome = await self.engine.recover_obligations(epoch, self.filters)
+                if outcome != 'IDLE':
+                    return  # Pair first; do not force a non-passive pair or starve entries.
         if getattr(self, "trailing", None) is not None:
             await self._manage_trailing(epoch, move=True)
         if self.store.active_epoch_id() == epoch:

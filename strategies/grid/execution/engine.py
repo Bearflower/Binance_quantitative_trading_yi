@@ -12,6 +12,7 @@ import time
 import logging
 from .read_recovery import ExchangeReadUnavailable, ProtectedReadRecovery, QuotaDeferred
 from .quota_wait import QuotaWait
+from .request_budget import admit_work
 from .request_budget import request_priority
 
 from shared.binance_api import BinanceAPIError
@@ -215,6 +216,8 @@ class GridEngine:
             if filters is None or (getattr(self,'submission_allowed',None) and not self.submission_allowed()):
                 return True
             for client_id in self.pending_obligations(epoch_id, levels, filters):
+                if not admit_work(self.exchange, 160, 'pair_submit'):
+                    return True
                 if not await self._replenish(client_id, levels, filters):
                     return False
             return True
@@ -247,30 +250,46 @@ class GridEngine:
         return pending
 
     async def recover_obligations(self, epoch_id, filters, *, allow_moving=False):
+        """One bounded pair job: WAIT, IDLE (no passive work), or PROGRESS."""
         allowed=getattr(self,'submission_allowed',None)
-        if allowed is not None and not allowed():return
+        if allowed is not None and not allowed():return 'WAIT'
         if self.trailing is not None and not allow_moving and self.trailing.pending(epoch_id):
-            return
+            return 'WAIT'
         context = self.store.epoch(epoch_id)
-        if not context["levels_json"] or filters is None:
-            return
+        if not context or not context['levels_json'] or filters is None:
+            return 'WAIT'
         import json
-        levels = tuple(Decimal(value) for value in json.loads(context["levels_json"]))
-        if not self.pending_obligations(epoch_id, levels, filters):
-            return
+        levels = tuple(Decimal(value) for value in json.loads(context['levels_json']))
+        pending = self.pending_obligations(epoch_id, levels, filters)
+        if not pending:return 'IDLE'
+        if not admit_work(self.exchange, 300, 'pair_recovery'):return 'WAIT'
         try:
-            if not await self.reconcile() or self.store.engine_state()["state"] != "ACTIVE":
+            passive = pending
+            if self.trailing is not None:
+                mark = await self.exchange.mark_price()
+                passive = []
+                for client_id in pending:
+                    source=self.store.get_order(client_id)
+                    _, target=self.store.adjacent_level(source, levels)
+                    if (target>mark if source['side']=='BUY' else target<mark):passive.append(client_id)
+            if not passive:return 'IDLE'
+            if not await self.reconcile() or self.store.engine_state()['state'] != 'ACTIVE':
                 await self.exit_all(epoch_id)
-                return
-            for client_id in self.pending_obligations(epoch_id, levels, filters):
+                return 'WAIT'
+            for client_id in passive:
+                if not admit_work(self.exchange, 160, 'pair_submit'):return 'WAIT'
+                before=self.store.recovery_journal_digest()
                 if not await self._replenish(client_id, levels, filters):
                     await self.exit_all(epoch_id)
-                    return
+                    return 'WAIT'
+                if self.store.recovery_journal_digest()!=before:return 'PROGRESS'
+            return 'IDLE'
         except ExchangeReadUnavailable:
             raise
         except Exception:
-            self._lock("pending fill obligation recovery failed")
+            self._lock('pending fill obligation recovery failed')
             await self.exit_all(epoch_id)
+            return 'WAIT'
 
     async def _replenish(self, source_client_id, levels, filters):
         with request_priority("normal"):

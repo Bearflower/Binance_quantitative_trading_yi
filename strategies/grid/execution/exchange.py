@@ -11,7 +11,7 @@ from shared.binance_api import BinanceClient, BinanceAPIError
 from shared.readonly_client import ReadOnlyViolationError
 from .contracts import ExecutionSettings, subaccount_pm
 from .planner import ExchangeFilters
-from .request_budget import GridBinanceClient, GridObserverClient
+from .request_budget import GridBinanceClient, GridObserverClient, request_priority
 from .read_recovery import ExchangeReadUnavailable, QuotaDeferred
 
 
@@ -345,8 +345,9 @@ class GridExchange:
         return key
 
     async def keepalive_user_stream(self) -> str:
-        result = await self.client._request_once("PUT", self.listen_key_path,
-                                                 signed=False)
+        with request_priority('safety'):
+            result = await self.client._request_once("PUT", self.listen_key_path,
+                                                     signed=False)
         if not isinstance(result, dict) or self._listen_key is None:
             raise ValueError("user stream renewal unconfirmed")
         key = result.get("listenKey", self._listen_key if self.pm else None)
