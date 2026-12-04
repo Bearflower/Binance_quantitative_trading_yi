@@ -1,0 +1,140 @@
+"""Initializer uses only synthetic host, signing and database adapters."""
+import json
+from pathlib import Path
+import pytest
+
+
+def module():
+    import scripts.hrs_entry_protocol_install as mod
+    return mod
+
+
+@pytest.mark.parametrize('orders,valid', [([],True),([dict(symbol='AAAUSDT',orderId=1,side='SELL',type='LIMIT',positionSide='BOTH',reduceOnly=True,closePosition=False)],True),([dict(symbol='AAAUSDT',algoId=2,side='SELL',orderType='STOP_MARKET',positionSide='BOTH',reduceOnly=False,closePosition=True)],True),([dict(symbol='AAAUSDT',orderId=1,side='BUY',type='LIMIT',positionSide='BOTH',reduceOnly=False)],False),([{'reduceOnly':True}],False),({'orders':[],'nextCursor':'x'},False),([dict(symbol='AAAUSDT',orderId=1,side='SELL',type='LIMIT',positionSide='BOTH',reduceOnly=1)],False)])
+def test_baseline_conservative_protection_shapes(orders,valid):
+    mod=module()
+    if valid:mod.check_orders(orders)
+    else:
+        with pytest.raises(mod.InstallError):mod.check_orders(orders)
+
+
+def test_signed_baseline_all_symbol_both_paths_and_no_secret_output():
+    mod=module();calls=[]
+    def request(url,headers):
+        calls.append((url,headers))
+        if url.endswith('/fapi/v1/time'):return {'serverTime':100000}
+        if '/papi/v1/account?' in url:return {'accountEquity':'1'}
+        return []
+    client=mod.SignedBaselineClient('key-private','secret-private',request=request,monotonic=lambda:1)
+    result=client.capture()
+    assert result['complete'] is True and result['mode']=='portfolio_margin'
+    assert any('/papi/v1/um/openOrders?' in u for u,_ in calls)
+    assert any('/papi/v1/um/algo/openAlgoOrders?' in u and 'algoType=CONDITIONAL' in u for u,_ in calls)
+    assert all('symbol=' not in u and 'cursor=' not in u for u,_ in calls)
+    assert 'secret-private' not in json.dumps(result) and 'key-private' not in json.dumps(result)
+
+
+@pytest.mark.parametrize('response',[{}, {'orders':[]}, {'accountEquity':'NaN'}])
+def test_missing_mode_or_partial_cursor_response_blocks(response):
+    mod=module()
+    def request(url,headers):
+        return {'serverTime':100000} if url.endswith('/fapi/v1/time') else response
+    with pytest.raises(mod.InstallError):mod.SignedBaselineClient('key','secret',request=request).capture()
+
+
+def adapters():
+    mod=module()
+    class Session:
+        def __init__(self):self.calls=[]
+        def execute(self,sql):self.calls.append(sql)
+        def query_json(self,sql):
+            self.calls.append(sql)
+            if 'install:identity' in sql:return {'current_user':'trading_migration_admin','observed_at':'2026-12-04T00:00:00Z'}
+            if 'install:existing' in sql:return []
+            if 'install:audit' in sql:return {'healthy':True}
+            if 'install:insert' in sql:return {'id':10,'observed_at':'2026-12-04T00:00:02Z'}
+            raise AssertionError(sql)
+    class Client:
+        def capture(self):return dict(version='hrs_entry_installation_baseline_v2',mode='portfolio_margin',complete=True,credential_fingerprint='a'*64,start_ms=1796342400000,end_ms=1796342401000,ordinary=[],algo=[],endpoints=['/papi/v1/um/openOrders','/papi/v1/um/algo/openAlgoOrders'])
+    class Host:
+        def prepare(self,**kwargs):
+            self.kwargs=kwargs
+            return dict(credential_fingerprint='a'*64,host_boot_id='11111111-1111-4111-8111-111111111111',daemon_epoch='b'*64,installed_at=kwargs['installed_at'],retired_predecessors=[],release_sha=kwargs['release_sha']),Client()
+        def verify(self,profile):self.profile=profile
+    return Session(),Host()
+
+
+def test_initialization_is_privileged_prospective_fenced_and_private(tmp_path):
+    import hashlib
+    from strategies.hrs.entry_protocol_contract import profile_digest
+    mod=module();session,host=adapters()
+    result=mod.install(session,host,root=Path(__file__).resolve().parents[2],release_sha='c'*40,baseline_dir=tmp_path/'private')
+    assert result['status']=='INSTALLED'
+    assert session.calls[0].startswith('BEGIN') and '7183' in session.calls[2]
+    assert session.calls[-1]=='COMMIT'
+    assert not any('SET LOCAL ROLE entry_protocol_reviewer' in q for q in session.calls)
+    files=list((tmp_path/'private').glob('*.json'));assert len(files)==1
+    assert files[0].stat().st_mode & 0o777==0o600
+    assert host.profile['installation_baseline_digest']==hashlib.sha256(files[0].read_bytes()).hexdigest()
+    assert host.profile['profile_hash']==profile_digest(host.profile)
+    assert len(host.profile['guard_files'])==11
+    assert 'key-private' not in json.dumps(result)
+
+
+@pytest.mark.parametrize('bad',['identity','existing','audit','runtime','partial_baseline','fingerprint'])
+def test_install_blocks_without_forging_boundary(tmp_path,bad):
+    mod=module();session,host=adapters()
+    query=session.query_json
+    def q(sql):
+        if bad=='identity' and 'install:identity' in sql:return {'current_user':'entry_protocol_reviewer','observed_at':'2026-12-04T00:00:00Z'}
+        if bad=='existing' and 'install:existing' in sql:return [{'id':1}]
+        if bad=='audit' and 'install:audit' in sql:return {'healthy':False}
+        return query(sql)
+    session.query_json=q
+    if bad=='runtime':host.verify=lambda profile: (_ for _ in ()).throw(ValueError('private-secret'))
+    prepare=host.prepare
+    def wrapped(**kwargs):
+        profile,client=prepare(**kwargs)
+        capture=client.capture
+        def changed():
+            baseline=capture()
+            if bad=='partial_baseline':baseline['complete']=False
+            if bad=='fingerprint':baseline['credential_fingerprint']='d'*64
+            return baseline
+        client.capture=changed
+        return profile,client
+    host.prepare=wrapped
+    result=mod.install(session,host,root=Path(__file__).resolve().parents[2],release_sha='c'*40,baseline_dir=tmp_path/'private')
+    assert result['status']=='BLOCKED_DATA' and 'private-secret' not in json.dumps(result)
+    assert not any('install:insert' in sql for sql in session.calls)
+    assert session.calls[-1]=='ROLLBACK'
+
+
+@pytest.mark.parametrize('bad',[None,'missing_secret','duplicate_env','release','runtime','retired_live'])
+def test_docker_installer_binds_deployed_source_release_private_env_and_retirement(monkeypatch,bad):
+    mod=module();identity='1'*64;retired='2'*64;slot='11111111-1111-4111-8111-111111111111'
+    raw=dict(Id=identity,Config=dict(Env=['BINANCE_API_KEY=key-private','BINANCE_API_SECRET=secret-private','HRS_ENTRY_PROTOCOL_SLOT='+slot],Cmd=['python','-m','strategies.hrs.main'],Entrypoint=None,WorkingDir='/app'))
+    old=dict(Id=retired,Config=dict(Cmd=['python','-m','strategies.hrs.main'],Entrypoint=None,WorkingDir='/app'),State=dict(Running=False,FinishedAt='2026-12-03T00:00:00Z'),HostConfig=dict(RestartPolicy=dict(Name='no')))
+    if bad=='missing_secret':raw['Config']['Env'].pop(1)
+    if bad=='duplicate_env':raw['Config']['Env'].append('BINANCE_API_KEY=other')
+    if bad=='retired_live':old['State']['Running']=True
+    def run(runner,argv):
+        if argv[1]=='inspect':return json.dumps([old if argv[-1]==retired else raw])
+        return 'GIT_SHA='+('d' if bad=='release' else 'c')*40+'\n'
+    monkeypatch.setattr(mod,'_run',run)
+    monkeypatch.setattr(mod,'host_epoch',lambda **kwargs:dict(host_boot_id=slot,daemon_epoch='b'*64))
+    class Host:
+        def __init__(self,**kwargs):pass
+        def inspect_runtimes(self,profile,**kwargs):
+            if bad=='runtime':raise ValueError('secret-private')
+            assert profile['guard_files']=={'strategies/hrs/main.py':'a'*64}
+            return [dict(container_id=identity,running=True,healthy=True,restart_count=0)]
+    monkeypatch.setattr(mod,'DockerHost',Host)
+    adapter=mod.DockerInstallation()
+    if bad:
+        with pytest.raises(mod.InstallError) as error:
+            adapter.prepare(account_id='default',release_sha='c'*40,guard_files={'strategies/hrs/main.py':'a'*64},installed_at='2026-12-04T00:00:00Z',retired_ids=[retired])
+        assert 'secret-private' not in str(error.value)
+    else:
+        profile,client=adapter.prepare(account_id='default',release_sha='c'*40,guard_files={'strategies/hrs/main.py':'a'*64},installed_at='2026-12-04T00:00:00Z',retired_ids=[retired])
+        assert profile['retired_predecessors']==[dict(container_id=retired,finished_at='2026-12-03T00:00:00Z')]
+        assert 'key-private' not in json.dumps(profile) and 'secret-private' not in json.dumps(profile)
