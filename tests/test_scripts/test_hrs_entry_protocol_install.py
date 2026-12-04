@@ -141,3 +141,52 @@ def test_docker_installer_binds_deployed_source_release_private_env_and_retireme
         assert profile['command']==['python','-m','strategies.hrs.main']
         assert profile['retired_predecessors']==[dict(container_id=retired,finished_at='2026-12-03T00:00:00Z')]
         assert 'key-private' not in json.dumps(profile) and 'secret-private' not in json.dumps(profile)
+
+
+def test_install_uses_explicit_independently_reviewed_guard_manifest(tmp_path):
+    from strategies.hrs.entry_protocol_contract import GUARD_FILES
+    mod=module();session,host=adapters()
+    guards={name:'d'*64 for name in GUARD_FILES}
+    result=mod.install(session,host,root=tmp_path/'absent-source-root',release_sha='c'*40,baseline_dir=tmp_path/'private',guard_files=guards)
+    assert result['status']=='INSTALLED'
+    assert host.kwargs['guard_files']==guards
+    assert host.profile['guard_files']==guards
+
+
+@pytest.mark.parametrize('bad',['missing','extra','short','uppercase','notdict'])
+def test_install_rejects_malformed_reviewed_manifest_before_boundary_write(tmp_path,bad):
+    from strategies.hrs.entry_protocol_contract import GUARD_FILES
+    mod=module();session,host=adapters()
+    guards={name:'d'*64 for name in GUARD_FILES}
+    if bad=='missing':guards.pop(GUARD_FILES[0])
+    if bad=='extra':guards['extra.py']='e'*64
+    if bad=='short':guards[GUARD_FILES[0]]='x'
+    if bad=='uppercase':guards[GUARD_FILES[0]]='D'*64
+    if bad=='notdict':guards=[]
+    result=mod.install(session,host,root=Path(__file__).resolve().parents[2],release_sha='c'*40,baseline_dir=tmp_path/'private',guard_files=guards)
+    assert result['status']=='BLOCKED_DATA'
+    assert not any('install:insert' in sql for sql in session.calls)
+
+
+def test_explicit_manifest_does_not_replace_independent_docker_verification(tmp_path):
+    from strategies.hrs.entry_protocol_contract import GUARD_FILES
+    mod=module();session,host=adapters()
+    host.verify=lambda profile: (_ for _ in ()).throw(ValueError('actual hash drift'))
+    result=mod.install(session,host,root=tmp_path/'absent',release_sha='c'*40,baseline_dir=tmp_path/'private',guard_files={p:'d'*64 for p in GUARD_FILES})
+    assert result['status']=='BLOCKED_DATA'
+    assert session.calls[-1]=='ROLLBACK'
+
+
+@pytest.mark.parametrize('bad',[None,'writable','symlink','duplicate','malformed'])
+def test_reviewed_guard_manifest_file_rejects_uncontrolled_or_ambiguous_artifacts(tmp_path,bad):
+    from strategies.hrs.entry_protocol_contract import GUARD_FILES
+    mod=module();guards={name:'d'*64 for name in GUARD_FILES}
+    path=tmp_path/'guards.json';path.write_text(json.dumps(guards));path.chmod(0o600)
+    if bad=='writable':path.chmod(0o666)
+    if bad=='symlink':
+        link=tmp_path/'link.json';link.symlink_to(path);path=link
+    if bad=='duplicate':path.write_text('{"x":"one","x":"two"}')
+    if bad=='malformed':path.write_text('[]')
+    if bad:
+        with pytest.raises(mod.InstallError):mod.load_guard_manifest(path)
+    else:assert mod.load_guard_manifest(path)==guards

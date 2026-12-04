@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import stat
 import sys
 import time
 from urllib.parse import urlencode
@@ -24,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts.hrs_entry_protocol_host import DockerHost, PsqlSession, host_epoch, quote, json_literal, _run
-from strategies.hrs.entry_protocol_contract import VERSION, RUNTIME_AUDIT_SQL, digest, profile_digest, profile_fingerprint
+from strategies.hrs.entry_protocol_contract import GUARD_FILES, VERSION, RUNTIME_AUDIT_SQL, digest, profile_digest, profile_fingerprint
 
 
 class InstallError(RuntimeError):
@@ -200,8 +201,31 @@ def _save_baseline(directory, baseline):
     return hashlib.sha256(content).hexdigest()
 
 
+def _reviewed_guards(value):
+    _need(isinstance(value,dict) and set(value)==set(GUARD_FILES)
+          and all(isinstance(v,str) and re.fullmatch('[a-f0-9]{64}',v) for v in value.values()),
+          'reviewed guard manifest invalid')
+    return dict(value)
+
+
+def load_guard_manifest(path):
+    # Host deployment stores the reviewed CI artifact as root; CI may run as its
+    # own user. Neither case permits another user to mutate the expected hashes.
+    path=Path(path)
+    info=path.lstat()
+    _need(stat.S_ISREG(info.st_mode) and info.st_uid in (0,os.geteuid())
+          and info.st_mode & 0o022==0,'reviewed guard manifest must be privately controlled')
+    def unique(pairs):
+        result={}
+        for key,value in pairs:
+            _need(key not in result,'duplicate reviewed guard manifest identity')
+            result[key]=value
+        return result
+    return _reviewed_guards(json.loads(path.read_text(),object_pairs_hook=unique))
+
+
 def install(session, host, *, root, release_sha, baseline_dir, account_id='default',
-            reviewed_by='host-entry-protocol-installer-v2', retired_ids=()):
+            reviewed_by='host-entry-protocol-installer-v2', retired_ids=(), guard_files=None):
     """Install one prospective privileged anchor under the actual account writer fence."""
     begun=False
     try:
@@ -221,7 +245,7 @@ def install(session, host, *, root, release_sha, baseline_dir, account_id='defau
         for sql in (RUNTIME_AUDIT_SQL,CAPTURE_AUDIT_SQL):
             audit=session.query_json('/* install:audit */ SELECT row_to_json(a) FROM ('+sql+') a')
             _need(audit.get('healthy') is True,'catalog capture audit failed')
-        hashes=profile_fingerprint(root)
+        hashes=profile_fingerprint(root) if guard_files is None else _reviewed_guards(guard_files)
         metadata,client=host.prepare(account_id=account_id,release_sha=release_sha,guard_files=hashes,
                                      installed_at=installed_at,retired_ids=retired_ids)
         baseline=client.capture()
@@ -256,6 +280,7 @@ def main(argv=None):
     parser.add_argument('--root',type=Path,default=ROOT)
     parser.add_argument('--release-sha',required=True)
     parser.add_argument('--baseline-dir',type=Path,required=True)
+    parser.add_argument('--guard-manifest',type=Path,help='reviewed CI artifact: exact guard path-to-SHA256 JSON map')
     parser.add_argument('--account',default='default')
     parser.add_argument('--container',default='trading_system-hrs')
     parser.add_argument('--admin',default='trading_migration_admin')
@@ -263,9 +288,10 @@ def main(argv=None):
     parser.add_argument('--retired-container',action='append',default=[])
     args=parser.parse_args(argv)
     try:
+        guards=load_guard_manifest(args.guard_manifest) if args.guard_manifest else None
         with PsqlSession(admin=args.admin,database=args.database) as session:
             result=install(session,DockerInstallation(container=args.container),root=args.root,release_sha=args.release_sha,
-                           baseline_dir=args.baseline_dir,account_id=args.account,retired_ids=args.retired_container)
+                           baseline_dir=args.baseline_dir,account_id=args.account,retired_ids=args.retired_container,guard_files=guards)
     except Exception:result=dict(status='BLOCKED_DATA',reason='initializer_session_unavailable')
     print(json.dumps(result,sort_keys=True))
     return 0 if result['status']=='INSTALLED' else 2
