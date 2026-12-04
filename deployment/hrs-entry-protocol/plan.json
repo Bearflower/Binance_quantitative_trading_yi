@@ -15,7 +15,9 @@
         "strategies/hrs/entry_protocol_runtime.py": null,
         "ai_tuner/allocation/activity_evidence.py": "16f3059c83eed015661e3b5fe1f473b9162710d75c75f2d05629a60668d5ab54",
         "ai_tuner/allocation/entry_protocol.py": null,
-        "strategies/hrs/entry_protocol_contract.py": null
+        "strategies/hrs/entry_protocol_contract.py": null,
+        "strategies/hrs/historical_read_budget.py": null,
+        "strategies/hrs/equity_service.py": "7e975ca584777893b12099b847c381f3c662a553ab4ee4a2a0fc608a301cece9"
       },
       "runtime_env": {
         "HRS_ENTRY_PROTOCOL_SLOT": "a5af8994-9a12-5d87-bbd8-4b1963a8a5df"
