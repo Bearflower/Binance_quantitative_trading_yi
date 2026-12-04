@@ -30,7 +30,7 @@ import uuid
 from shared.accounting.account_cutover import FILL_SOURCES, account_cutover_ms, coverage_watermark
 from shared.readonly_client import ReadOnlyBinanceClient
 from ai_tuner.allocation.entry_protocol import validate_certificate
-from strategies.hrs.entry_protocol_contract import CERT_VERSION
+from strategies.hrs.entry_protocol_contract import CERT_VERSION, RUNTIME_AUDIT_SQL
 
 STRATEGIES = frozenset(('btc_eth', 'btc_eth_aggressive', 'hrs', 'new_coin'))
 SOURCE = 'signed_pm_get_order_v1'
@@ -546,26 +546,7 @@ WHERE f.account_id=$1 AND f.kind <> 'collection_boundary'
         AND (f.payload->>'at_ms')::numeric < extract(epoch FROM last_fill.trade_time)*1000))
 ORDER BY f.id
 """
-_RUNTIME_AUDIT = """
-WITH expected(rel,name,bits,fn,guard) AS (VALUES
- ('trading.entry_protocol_runtime_admission','entry_protocol_runtime_admission_immutable',27,'reject_entry_activity_mutation',false),
- ('trading.entry_protocol_runtime_admission','entry_protocol_runtime_admission_no_truncate',34,'reject_entry_activity_mutation',false),
- ('trading.entry_protocol_runtime_admission','entry_protocol_admission_guard',7,'guard_entry_protocol_admission',true),
- ('trading.entry_protocol_boot_claim','entry_protocol_boot_claim_immutable',27,'reject_entry_activity_mutation',false),
- ('trading.entry_protocol_boot_claim','entry_protocol_boot_claim_no_truncate',34,'reject_entry_activity_mutation',false),
- ('trading.entry_protocol_boot_claim','entry_protocol_boot_guard',7,'guard_entry_protocol_boot',true),
- ('trading.entry_protocol_runtime_event','entry_protocol_runtime_event_immutable',27,'reject_entry_activity_mutation',false),
- ('trading.entry_protocol_runtime_event','entry_protocol_runtime_event_no_truncate',34,'reject_entry_activity_mutation',false),
- ('trading.entry_protocol_runtime_event','entry_protocol_event_guard',7,'guard_entry_protocol_event',true),
- ('trading.entry_protocol_transport_receipt','entry_protocol_transport_receipt_immutable',27,'reject_entry_activity_mutation',false),
- ('trading.entry_protocol_transport_receipt','entry_protocol_transport_receipt_no_truncate',34,'reject_entry_activity_mutation',false),
- ('trading.entry_protocol_transport_receipt','entry_protocol_transport_guard',7,'guard_entry_protocol_transport',true))
-SELECT count(t.oid)=12 AND bool_and(NOT t.tgisinternal AND t.tgenabled='A'
- AND t.tgtype=e.bits AND p.proname=e.fn AND n.nspname='trading' AND NOT p.prosecdef
- AND (NOT e.guard OR pg_get_userbyid(p.proowner)='trading_migration_admin')) AS healthy
-FROM expected e LEFT JOIN pg_trigger t ON t.tgrelid=to_regclass(e.rel) AND t.tgname=e.name
-LEFT JOIN pg_proc p ON p.oid=t.tgfoid LEFT JOIN pg_namespace n ON n.oid=p.pronamespace
-"""
+_RUNTIME_AUDIT = RUNTIME_AUDIT_SQL
 
 
 _INSERT_FACT = 'INSERT INTO trading.entry_activity_source_fact(account_id,kind,payload) VALUES($1,$2,$3::jsonb)'

@@ -163,3 +163,10 @@ async def test_reader_runs_separate_runtime_catalog_audit_and_blocks_failed_proo
     assert 'count(t.oid)=12' in _RUNTIME_AUDIT
     assert "pg_get_userbyid(p.proowner)='trading_migration_admin'" in _RUNTIME_AUDIT
     assert "t.tgenabled='A'" in _RUNTIME_AUDIT and 'NOT p.prosecdef' in _RUNTIME_AUDIT
+
+
+def test_runtime_catalog_contract_is_shared_without_ai_tuner_import():
+    from strategies.hrs.entry_protocol_contract import RUNTIME_AUDIT_SQL
+    from ai_tuner.allocation.activity_evidence import _RUNTIME_AUDIT
+    assert RUNTIME_AUDIT_SQL == _RUNTIME_AUDIT
+    assert 'count(t.oid)=12' in RUNTIME_AUDIT_SQL
