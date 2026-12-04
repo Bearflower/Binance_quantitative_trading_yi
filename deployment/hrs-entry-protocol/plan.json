@@ -1,5 +1,5 @@
 {
-  "permission_manifest_sha256": "97176e24198210c1fa4fd5bf820817893d58cc2f3160b28cfb519a126f363c0d",
+  "permission_manifest_sha256": "350cb88ca4b4b461d27ee25151e0b7f7c232f8ab68a8213156c034624c96221d",
   "services": [
     {
       "name": "hrs",

@@ -115,6 +115,9 @@
       "schemas": {
         "trading": [
           "USAGE"
+        ],
+        "public": [
+          "USAGE"
         ]
       },
       "note": "NOLOGIN host-only reviewed producer/certificate authority; SET ROLE after local administrator connection. No DDL or order capabilities."
