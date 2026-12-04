@@ -59,6 +59,28 @@ def host_epoch(*, runner=subprocess.run, read_text=None):
         raise HostAdapterError('cannot establish host/daemon epoch') from None
 
 
+def configured_account_mode(environ):
+    """Stdlib mirror of shared.binance_account_mode.configured_pm's triad."""
+    try:
+        modes = set()
+        for key, choices in (
+            ('BINANCE_ACCOUNT_MODE', {'pm': True, 'classic': False}),
+            ('BINANCE_USE_PM', {'true': True, 'false': False}),
+            ('USE_UNIFIED_ACCOUNT', {'true': True, 'false': False}),
+        ):
+            value = environ.get(key, '').strip().lower()
+            if value:
+                if value not in choices:
+                    raise ValueError()
+                modes.add(choices[value])
+        if len(modes) > 1:
+            raise ValueError()
+        pm = modes.pop() if modes else True
+        return 'portfolio_margin' if pm else 'classic_um'
+    except Exception:
+        raise HostAdapterError('invalid or inconsistent account mode') from None
+
+
 def inspect_runtime(raw, profile, *, observed_at, source_hashes=None, epoch=None):
     """Return only allowlisted metadata; stopped source is deliberately unobserved."""
     try:
@@ -77,6 +99,11 @@ def inspect_runtime(raw, profile, *, observed_at, source_hashes=None, epoch=None
             if not sep or key in env:
                 raise ValueError()
             env[key] = value
+        account_mode = configured_account_mode(env)
+        if ((profile.get('source_version') == 'hrs_entry_transport_v2' and 'account_mode' not in profile)
+            or profile.get('account_mode', 'portfolio_margin') not in ('classic_um', 'portfolio_margin')
+            or profile.get('account_mode', 'portfolio_margin') != account_mode):
+            raise ValueError()
         # Python startup/import overrides can change the submitted execution namespace.
         if profile.get('pythonpath', '') not in ('', '/app') or env.get('PYTHONPATH', '') != profile.get('pythonpath', ''):
             raise ValueError()
@@ -116,7 +143,7 @@ def inspect_runtime(raw, profile, *, observed_at, source_hashes=None, epoch=None
             finished_at=state.get('FinishedAt'), running=running,
             healthy=state.get('Health', {}).get('Status', 'none') in ('none', 'healthy'),
             restart_count=raw['RestartCount'], restart_disabled=raw['HostConfig']['RestartPolicy']['Name'] in ('no', ''),
-            name=raw.get('Name', '').lstrip('/'), slot_id=slot, account_id=account,
+            name=raw.get('Name', '').lstrip('/'), slot_id=slot, account_id=account, account_mode=account_mode,
             credential_fingerprint=fingerprint, image_id=raw['Image'],
             guard_files=source_hashes if running else None, observed_at=observed_at)
         if epoch:

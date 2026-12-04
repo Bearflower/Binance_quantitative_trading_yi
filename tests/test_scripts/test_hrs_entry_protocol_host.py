@@ -236,3 +236,40 @@ def test_config_mount_exception_cannot_overlap_a_profile_source_file():
     p['guard_files']['strategies/hrs/tuning_overrides/hidden.py']='b'*64
     raw['Mounts']=[dict(Destination='/app/strategies/hrs/tuning_overrides',Type='bind',RW=False)]
     with pytest.raises(h.HostAdapterError):h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=p['guard_files'])
+
+@pytest.mark.parametrize('env,expected',[
+    ({},'portfolio_margin'),
+    ({'BINANCE_ACCOUNT_MODE':' PM '},'portfolio_margin'),
+    ({'BINANCE_ACCOUNT_MODE':'classic'},'classic_um'),
+    ({'BINANCE_USE_PM':'false'},'classic_um'),
+    ({'USE_UNIFIED_ACCOUNT':'true'},'portfolio_margin'),
+    ({'BINANCE_ACCOUNT_MODE':'classic','BINANCE_USE_PM':'false','USE_UNIFIED_ACCOUNT':'false'},'classic_um'),
+    ({'BINANCE_ACCOUNT_MODE':'pm','BINANCE_USE_PM':'true','USE_UNIFIED_ACCOUNT':'true'},'portfolio_margin'),
+    ({'BINANCE_ACCOUNT_MODE':'','BINANCE_USE_PM':' '},'portfolio_margin'),
+])
+def test_host_account_mode_matches_runtime_configured_pm(env,expected):
+    h=host()
+    from shared.binance_account_mode import configured_pm
+    assert h.configured_account_mode(env)==expected
+    assert (expected=='portfolio_margin') is configured_pm(env)
+
+@pytest.mark.parametrize('env',[
+    {'BINANCE_ACCOUNT_MODE':'portfolio_margin'},
+    {'BINANCE_USE_PM':'1'},
+    {'USE_UNIFIED_ACCOUNT':'0'},
+    {'BINANCE_ACCOUNT_MODE':'classic','BINANCE_USE_PM':'true'},
+    {'BINANCE_ACCOUNT_MODE':'pm','USE_UNIFIED_ACCOUNT':'false'},
+])
+def test_host_account_mode_rejects_invalid_or_inconsistent_flags(env):
+    h=host()
+    with pytest.raises(h.HostAdapterError): h.configured_account_mode(env)
+
+
+def test_descriptor_binds_explicit_v2_profile_to_resolved_classic_mode():
+    h=host();raw,p,hashes=fixture();p.update(source_version='hrs_entry_transport_v2',account_mode='classic_um')
+    raw['Config']['Env'] += ['BINANCE_ACCOUNT_MODE=classic','BINANCE_USE_PM=false','USE_UNIFIED_ACCOUNT=false']
+    assert h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=hashes)['account_mode']=='classic_um'
+    p['account_mode']='portfolio_margin'
+    with pytest.raises(h.HostAdapterError):h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=hashes)
+    p.pop('account_mode')
+    with pytest.raises(h.HostAdapterError):h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=hashes)
