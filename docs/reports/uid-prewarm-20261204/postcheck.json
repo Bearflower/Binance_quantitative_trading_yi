@@ -1,0 +1,178 @@
+{
+  "source": "4a33ee711822a7c7a95276130162076a29a19f7a",
+  "deploy_id": "00000401",
+  "services": {
+    "trading_system-mtcps-xau-calibrated-shadow": {
+      "id": "8ce709a03b028e4edf80f61739b0e8a1241c392686ba1d4d45a0d5dcdaf59873",
+      "image_id": "sha256:c1f2b8ecfe9ac882a105ac04e98e50bcd06c45bae3a2b1f644ddcc0bf506d68c",
+      "image_created": "2026-12-04T02:40:39.174935458Z",
+      "started": "2026-12-04T02:47:34.138014633Z",
+      "health": "healthy",
+      "version": "GIT_SHA=4a33ee711822a7c7a95276130162076a29a19f7a\nDEPLOY_ID=00000401\nBUILD_RUN_ID=47253147838",
+      "sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4",
+      "md5": "f774c1fec2261e61cc6b0f63ddc6f49b",
+      "timestamp_warning_count": 0
+    },
+    "trading_system-grid-executor": {
+      "id": "1350368e222bcf9ecedd835f8d1db2526cdaf174813575b5fb3323dcfd110d56",
+      "image_id": "sha256:52ee0ccb80add691fab5338b9127f5532c28055a877877b09939e81767f2e643",
+      "image_created": "2026-12-04T02:40:27.568385319Z",
+      "started": "2026-12-04T02:48:46.106943246Z",
+      "health": "healthy",
+      "version": "GIT_SHA=4a33ee711822a7c7a95276130162076a29a19f7a\nDEPLOY_ID=00000401\nBUILD_RUN_ID=47253147838",
+      "sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4",
+      "md5": "f774c1fec2261e61cc6b0f63ddc6f49b",
+      "timestamp_warning_count": 0
+    },
+    "trading_system-hrs": {
+      "id": "1c8a1aaa5ba1c7d8b2eebfbcf46c346900bf2e0b13e8a9e8e71b8262145e2e61",
+      "image_id": "sha256:b160e229a7ad5ff3dc4f60ae385d9258c777f89d6a642173408f9e6ab3d4fbf7",
+      "image_created": "2026-12-04T02:40:38.055346579Z",
+      "started": "2026-12-04T02:50:20.467330192Z",
+      "health": "healthy",
+      "version": "GIT_SHA=4a33ee711822a7c7a95276130162076a29a19f7a\nDEPLOY_ID=00000401\nBUILD_RUN_ID=47253147838",
+      "sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4",
+      "md5": "f774c1fec2261e61cc6b0f63ddc6f49b",
+      "timestamp_warning_count": 0
+    },
+    "trading_system-grid": {
+      "id": "61b2e878212615c77cb7211126de50656e6e7bede8b68ca8fcf390495f9ab839",
+      "image_id": "sha256:c811f6948619b0a86e80df285197a61033d6b832b55e57397aac8de39e62e5b9",
+      "image_created": "2026-12-04T02:40:28.595370132Z",
+      "started": "2026-12-04T02:51:28.927868204Z",
+      "health": "healthy",
+      "version": "GIT_SHA=4a33ee711822a7c7a95276130162076a29a19f7a\nDEPLOY_ID=00000401\nBUILD_RUN_ID=47253147838",
+      "sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4",
+      "md5": "f774c1fec2261e61cc6b0f63ddc6f49b",
+      "timestamp_warning_count": 0
+    },
+    "trading_system-mtcps-xau-shadow": {
+      "id": "560f37180bc3a8c6697e2424c205635f19a8d45568976212c1144fe265ad5676",
+      "image_id": "sha256:d75664710ff20dc4aae30018729a758bfc921ef21bab76f27e3b8599a7b972bd",
+      "image_created": "2026-12-04T02:41:11.33894277Z",
+      "started": "2026-12-04T02:53:03.784520915Z",
+      "health": "healthy",
+      "version": "GIT_SHA=4a33ee711822a7c7a95276130162076a29a19f7a\nDEPLOY_ID=00000401\nBUILD_RUN_ID=47253147838",
+      "sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4",
+      "md5": "f774c1fec2261e61cc6b0f63ddc6f49b",
+      "timestamp_warning_count": 0
+    },
+    "trading_system-btc_eth_aggressive": {
+      "id": "ded13e279b5716f8a4610a2422b011ec29aed0a340023f3cb9776faac2be19f0",
+      "image_id": "sha256:c0bcbafdab23cc245be7ed0828a652e4676d8a2197de7a3a3a69edca6598a419",
+      "image_created": "2026-12-04T02:39:41.550316166Z",
+      "started": "2026-12-04T02:54:13.065846799Z",
+      "health": "healthy",
+      "version": "GIT_SHA=4a33ee711822a7c7a95276130162076a29a19f7a\nDEPLOY_ID=00000401\nBUILD_RUN_ID=47253147838",
+      "sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4",
+      "md5": "f774c1fec2261e61cc6b0f63ddc6f49b",
+      "timestamp_warning_count": 0
+    },
+    "trading_system-new_coin": {
+      "id": "68a8f92a020eab6f16b7019c89efd0f25e58fab67dc4ced92450c7d98aec185c",
+      "image_id": "sha256:194fa01749e73fb5bfe07e1473e93fb3966e56e7d66607b5fbc0f8c9d1cd5d3d",
+      "image_created": "2026-12-04T02:41:26.252212649Z",
+      "started": "2026-12-04T02:55:21.854327823Z",
+      "health": "healthy",
+      "version": "GIT_SHA=4a33ee711822a7c7a95276130162076a29a19f7a\nDEPLOY_ID=00000401\nBUILD_RUN_ID=47253147838",
+      "sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4",
+      "md5": "f774c1fec2261e61cc6b0f63ddc6f49b",
+      "timestamp_warning_count": 0
+    },
+    "trading_system-execution-facts": {
+      "id": "583d97b1bcb96ab0b14b9acf36c3990cce23b8686645cc90d4c7c5b3683fe81a",
+      "image_id": "sha256:51454d5bd16426340f08a62b6c750236a1348b287637f78375ac4cc70c3a57c2",
+      "image_created": "2026-12-04T02:39:40.589851063Z",
+      "started": "2026-12-04T02:56:31.077496544Z",
+      "health": "healthy",
+      "version": "GIT_SHA=4a33ee711822a7c7a95276130162076a29a19f7a\nDEPLOY_ID=00000401\nBUILD_RUN_ID=47253147838",
+      "sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4",
+      "md5": "f774c1fec2261e61cc6b0f63ddc6f49b",
+      "timestamp_warning_count": 0
+    },
+    "trading_system-btc_eth": {
+      "id": "79b8f181b89f5bd6d0a5e0c1852612cbeae66de62d23463a8d5f5602143f7d4a",
+      "image_id": "sha256:7d657e93b84f870915a61677be14bf81c5c91d7140b47ea0ed8a3e1f21bbd861",
+      "image_created": "2026-12-04T02:39:42.262858214Z",
+      "started": "2026-12-04T02:57:45.236289295Z",
+      "health": "healthy",
+      "version": "GIT_SHA=4a33ee711822a7c7a95276130162076a29a19f7a\nDEPLOY_ID=00000401\nBUILD_RUN_ID=47253147838",
+      "sha256": "d8a08035260a6df020f58bd27380be09c84cae5fb67de5db8b5bf34ef3e886e4",
+      "md5": "f774c1fec2261e61cc6b0f63ddc6f49b",
+      "timestamp_warning_count": 0
+    },
+    "ai-tuner": {
+      "id": "6b711aff715f0339a2e87377779870e2104248052fdaa56eb9fb904f2cde6015",
+      "image_id": "sha256:28e783c8743204a6853833c440f9f68d8db2a9240554aeabfb973483090a2bbd",
+      "image_created": "2026-12-04T02:39:41.556180292Z",
+      "started": "2026-12-04T02:57:57.603053349Z",
+      "health": "healthy",
+      "version": "GIT_SHA=4a33ee711822a7c7a95276130162076a29a19f7a\nDEPLOY_ID=00000401\nBUILD_RUN_ID=47253147838",
+      "sha256": "f5abf6cb8d6233240cecfe3b0162f5bb77ff02c8bd309fff9a586c7994b4defa",
+      "md5": "eb818567ea1e1faab6369da644eeb531",
+      "timestamp_warning_count": 0
+    }
+  },
+  "sampler_successes": {
+    "sample_risk": 3,
+    "sample_activity": 3
+  },
+  "sampling": {
+    "account-risk-latest.json": {
+      "mtime": 1796353218.2699938,
+      "data": {
+        "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+        "as_of_ms": 1796353218017,
+        "known_breach": null,
+        "reasons": [],
+        "flat_anchor_error": null
+      }
+    },
+    "entry-activity-latest.json": {
+      "mtime": 1796353210.7359886,
+      "data": {
+        "status": null,
+        "as_of_ms": null,
+        "known_breach": null,
+        "reasons": null,
+        "flat_anchor_error": null
+      }
+    }
+  },
+  "existing_accounting_fix_preserved": true,
+  "protected_health": {
+    "trading_system-kline": {
+      "id": "97b7c0094049bb23014df43495104d40c5a7cebd85b96433790cc16d44df2a2d",
+      "health": "healthy",
+      "started": "2026-11-27T23:34:49.370187774Z"
+    },
+    "trading_system-kline-monitor": {
+      "id": "226075f5ccd1ecb0058dc19744afb4ce630bb72fd8f7a431482fdeebf2dc8fd2",
+      "health": "healthy",
+      "started": "2026-11-27T23:36:43.278792733Z"
+    },
+    "ai-tuner-funding-schedule": {
+      "id": "a7070f69ab32391061c1fa235f1aa46046ab86af593ccd900a5ac29295e53c0d",
+      "health": "healthy",
+      "started": "2026-12-02T10:18:48.203992241Z"
+    },
+    "ai-tuner-snapshot": {
+      "id": "0e46f31fe06a0bba037287c345d3f180efb155dc55d44f108b74e5aac065c35d",
+      "health": "healthy",
+      "started": "2026-12-02T10:18:11.341378895Z"
+    }
+  },
+  "ci_run": 47253147838,
+  "permission_after": {
+    "checked_at": "2026-12-04T03:00:06.573761+00:00",
+    "ok": true,
+    "issues": [],
+    "objects_checked": 1365
+  },
+  "inventory_after": {
+    "issues": [],
+    "active": 32,
+    "retired": 20
+  },
+  "fresh_sampling_validated": true
+}
