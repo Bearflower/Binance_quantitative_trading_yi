@@ -142,24 +142,33 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
         row = normalize(dict(original))
         if row.get('account_id') != account_id:
             continue
-        if _ms(row['observed_at']) > cutoff_ms and row.get('kind') in ('observed', 'stopped'):
+        learned_later = _ms(row['observed_at']) > cutoff_ms
+        if learned_later and row.get('kind') == 'observed':
             continue
         _require(row.get('created_by') == REVIEWER and _hex(row.get('event_key'))
-                 and (row.get('slot_id'), row.get('generation')) in by_runtime
-                 and row.get('kind') in ('observed', 'stopped', 'missing', 'source_denied', 'continuity_gap'), 'invalid lifecycle event')
+                 and row.get('kind') in ('observed', 'stopped', 'missing', 'source_denied', 'continuity_gap'),
+                 'invalid lifecycle event')
         at = _ms(row['event_time'])
-        key = (row.get('slot_id'), row.get('generation'))
-        _require(row['kind'] != 'observed' or key not in retired_stops or at <= retired_stops[key],
-                 'retired runtime observed alive')
         _require(_ms(row['observed_at']) >= at, 'future lifecycle event')
         if row['kind'] in ('missing', 'source_denied', 'continuity_gap'):
             payload = row.get('payload') or {}
             left = payload.get('start_ms', at)
-            right = payload.get('end_ms', cutoff_ms)
-            _require(type(left) is int and type(right) is int and left <= right, 'invalid gap')
+            right = payload.get('end_ms', max(cutoff_ms, at))
+            _require(type(left) is int and type(right) is int and 0 <= left <= right, 'invalid gap')
             _require(right < start_ms or left >= end_ms, 'runtime continuity lost')
+            # A later generation is not part of this committed runtime prefix.
+            # Only a well-formed reviewer interval proven wholly outside this
+            # certificate may be ignored before checking prefix membership.
+            if learned_later:
+                continue
         if row['kind'] == 'stopped':
             _require(not start_ms <= at < end_ms, 'runtime stopped within interval')
+            if learned_later:
+                continue
+        key = (row.get('slot_id'), row.get('generation'))
+        _require(key in by_runtime, 'unknown lifecycle runtime')
+        _require(row['kind'] != 'observed' or key not in retired_stops or at <= retired_stops[key],
+                 'retired runtime observed alive')
     for key, row in by_runtime.items():
         stopped_before = any(e['kind'] == 'stopped' and e['slot_id'] == key[0]
                              and e['generation'] == key[1] and _ms(e['event_time']) < start_ms

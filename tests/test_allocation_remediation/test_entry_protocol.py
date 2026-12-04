@@ -225,3 +225,29 @@ def test_old_profile_observed_alive_after_recorded_retirement_is_rejected():
     facts,runtime=upgrade_fixture()
     runtime['events'].append(dict(runtime['events'][1],id=3,generation=1,event_key='d'*64))
     with pytest.raises(ValueError):build_certificate(facts,runtime,account_id='default',boundary_id=2,start_ms=1767225603000,end_ms=1767225604000,cutoff_ms=1767225725000)
+
+
+def test_future_admission_outside_negative_does_not_invalidate_prior_certificate():
+    from ai_tuner.allocation.entry_protocol import validate_certificate
+    facts,runtime,fact=certificate()
+    runtime['admissions'].append(dict(runtime['admissions'][0],id=2,generation=2,admitted_at='2026-01-02T00:00:00Z',producer_started_at='2026-01-02T00:00:00Z'))
+    runtime['boots'].append(dict(runtime['boots'][0],generation=2,boot_id=str(UUID(int=4)),claimed_at='2026-01-02T00:00:00Z'))
+    runtime['events'].append(dict(id=2,account_id='default',slot_id=str(UUID(int=2)),generation=2,kind='continuity_gap',event_time='2026-01-02T00:01:00Z',observed_at='2026-01-02T00:01:00Z',event_key='b'*64,payload={'start_ms':1767312000000,'end_ms':1767312060000},created_by='entry_protocol_reviewer'))
+    assert validate_certificate(fact,facts,runtime,'default') is not None
+    runtime['events'][-1]['payload']['start_ms']=fact['payload']['start_ms']
+    assert validate_certificate(fact,facts,runtime,'default') is None
+
+
+@pytest.mark.parametrize('bad',[{'start_ms':'not-time','end_ms':1767312060000},{'start_ms':1767312060001,'end_ms':1767312060000}])
+def test_malformed_future_negative_cannot_claim_proven_outside_interval(bad):
+    from ai_tuner.allocation.entry_protocol import validate_certificate
+    facts,runtime,fact=certificate()
+    runtime['events'].append(dict(id=2,account_id='default',slot_id=str(UUID(int=2)),generation=2,kind='continuity_gap',event_time='2026-01-02T00:01:00Z',observed_at='2026-01-02T00:01:00Z',event_key='b'*64,payload=bad,created_by='entry_protocol_reviewer'))
+    assert validate_certificate(fact,facts,runtime,'default') is None
+
+
+def test_late_learned_stop_overlapping_old_certificate_remains_authoritative():
+    from ai_tuner.allocation.entry_protocol import validate_certificate
+    facts,runtime,fact=certificate()
+    runtime['events'].append(dict(id=2,account_id='default',slot_id=str(UUID(int=2)),generation=2,kind='stopped',event_time='2026-01-01T00:00:00.5Z',observed_at='2026-01-02T00:01:00Z',event_key='b'*64,payload={'restart_disabled':True},created_by='entry_protocol_reviewer'))
+    assert validate_certificate(fact,facts,runtime,'default') is None
