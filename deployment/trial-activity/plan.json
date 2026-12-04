@@ -4,8 +4,8 @@
     {
       "name": "ai-tuner",
       "container": "ai-tuner",
-      "container_id": "e0e02c952d6a21149aa8900b5d9924bd26fe3095bdb5aa7fe172e05b6c7a178f",
-      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:585732c45816160f1de424cd78f517a9e80bc1e4943b845d0c62922a72f1b23d",
+      "container_id": "6b711aff715f0339a2e87377779870e2104248052fdaa56eb9fb904f2cde6015",
+      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:28e783c8743204a6853833c440f9f68d8db2a9240554aeabfb973483090a2bbd",
       "files": {
         "ai_tuner/allocation/activity_evidence.py": "1b30b5850dcdaefc1f01b69e8c5a41f1cc7372f77c9beef0305fc07e5e749b8e"
       },
