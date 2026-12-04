@@ -11,7 +11,8 @@ COMMON = ('ai_tuner/allocation/activity_evidence.py','ai_tuner/allocation/entry_
           'strategies/hrs/entry_protocol_contract.py')
 HRS = tuple('strategies/hrs/'+name+'.py' for name in
             ('api_client','executor','strategy','main','entry_capture','entry_protocol_runtime'))
-FILES = {'hrs': set(COMMON+HRS), 'ai-tuner': set(COMMON)}
+HRS_BACKGROUND = ('strategies/hrs/historical_read_budget.py','strategies/hrs/equity_service.py')
+FILES = {'hrs': set(COMMON+HRS+HRS_BACKGROUND), 'ai-tuner': set(COMMON)}
 SERVICES = {'hrs':'trading_system-hrs','ai-tuner':'ai-tuner'}
 SLOT_KEY = 'HRS_ENTRY_PROTOCOL_SLOT'
 UNTOUCHED = {'shared/binance_api.py','shared/order_submission_authorization.py',

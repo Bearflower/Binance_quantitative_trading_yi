@@ -66,7 +66,7 @@ from .funding_reference import read_forecasts_prefix,load_forecasts_ref,evidence
 from .loss_gate import GateHistory, SHANGHAI, evaluate_loss_gate
 from .loss_gate_repository import LossGateSession, RepositoryConflict, ledger_from_dict, ledger_to_dict
 from .risk_ledger import CashFlow, LedgerNotReady, LedgerObservation, PositionMark, initialize_ledger, reconcile_ledger
-from .history_tolerance import accepted_history, verify_resume_state, observed_historical_incomes, retained_income_events, observed_gate, AcceptedAllocationSelector
+from .history_tolerance import accepted_history, verify_resume_sampling_amendment, observed_historical_incomes, retained_income_events, observed_gate, AcceptedAllocationSelector
 
 log = structlog.get_logger()
 
@@ -114,6 +114,7 @@ class HrsEquityService:
             raise ValueError('equity_refresh_interval_invalid')
         self._closed = asyncio.Event()
         self._refresh_lock = asyncio.Lock()
+        self._last_refresh_completed = None
         self._anchor_inventory=()
         self._order_source_cache={}
         self._mark_bar_cache={}
@@ -145,12 +146,17 @@ class HrsEquityService:
 
     async def run(self):
         while not self._closed.is_set():
-            started=monotonic()
-            await self.refresh()
-            try:
-                await asyncio.wait_for(self._closed.wait(), timeout=max(0,self.refresh_seconds-(monotonic()-started)))
-            except asyncio.TimeoutError:
-                pass
+            if self._last_refresh_completed is not None:
+                delay = self.refresh_seconds - (monotonic() - self._last_refresh_completed)
+                if delay > 0:
+                    try:
+                        await asyncio.wait_for(self._closed.wait(), timeout=delay)
+                    except asyncio.TimeoutError:
+                        pass
+                    # A foreground refresh may have completed during this wait.
+                    # Recompute its cooldown before beginning another full scan.
+                    continue
+            await self.refresh(background=True)
 
     async def _capture(self):
         started = self._now()
@@ -1280,7 +1286,7 @@ class HrsEquityService:
         segment = actual['segment_id']
         session = LossGateSession(connection, self.account, segment)
         stored = await session.load()
-        verify_resume_state(policy, stored)
+        await verify_resume_sampling_amendment(connection, policy, stored)
         state = stored.ledger
         if as_of <= state.as_of:
             raise EvidenceBlocked('observation_not_advanced')
@@ -1724,8 +1730,13 @@ class HrsEquityService:
                 await connection.execute('SELECT pg_advisory_xact_lock(hashtextextended($1,7183))',self.account)
                 return await self._projection(connection,0,result,evidence)
 
-    async def refresh(self):
+    async def refresh(self, *, background=False):
         async with self._refresh_lock:
+            # A foreground scan may have completed while this background attempt
+            # waited for the lock. Foreground callers remain immediately eligible.
+            if (background and self._last_refresh_completed is not None
+                    and monotonic() - self._last_refresh_completed < self.refresh_seconds):
+                return None
             try:
                 if self.db.pool is None:
                     await self.db.connect()
@@ -1780,3 +1791,5 @@ class HrsEquityService:
                     log.error('hrs_equity_denial_not_persisted',error_type=type(publication_error).__name__)
                     return dict(ready=False,allowed=False,reasons=[reason,'projection_publication_failed'],
                                 as_of=None,valid_until=None,policy_revision=0,evidence_sha256=None)
+            finally:
+                self._last_refresh_completed = monotonic()
