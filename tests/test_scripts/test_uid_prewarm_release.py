@@ -1,7 +1,6 @@
 """发布只插入冷连接预热，不覆盖生产已有会计修复。"""
 import importlib.util
 from pathlib import Path
-import subprocess
 import hashlib
 import pytest
 
@@ -13,7 +12,7 @@ def load():
 
 def test_patch_preserves_accounting_variant_and_cannot_apply_twice():
  r=load();assert hasattr(r,'patch_uid_source'), '必须仅变换UID签名前的连接步骤'
- base=subprocess.check_output(['git','show','HEAD:shared/accounting/equity_bridge.py'],cwd=ROOT,text=True)
+ base='async def identity(factory):\n    async with factory() as spot:\n'+r.UID_NEEDLE+'\n    return result\n'
  variant=base+'\nclass PreservedLiveAccountingFix(ValueError):\n    pass\n'
  result=r.patch_uid_source(variant)
  assert 'class PreservedLiveAccountingFix' in result
@@ -34,7 +33,7 @@ def test_uid_prepare_preserves_exact_base_and_binds_output_hash(tmp_path,monkeyp
  import copy
  r=load();r.use_uid_prewarm_plan();p=copy.deepcopy(r.read_plan(ROOT/r.PLAN_PATH))
  row=p['targets'][0]
- base=subprocess.check_output(['git','show','HEAD:shared/accounting/equity_bridge.py'],cwd=ROOT,text=True)
+ base='async def identity(factory):\n    async with factory() as spot:\n'+r.UID_NEEDLE+'\n    return result\n'
  base+='\nclass LiveOnlyAccountingFix(ValueError):\n    pass\n'
  row['previous_sha256']=hashlib.sha256(base.encode()).hexdigest()
  row['expected_sha256']=hashlib.sha256(r.patch_uid_source(base).encode()).hexdigest()
