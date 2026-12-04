@@ -242,3 +242,31 @@ def test_install_classic_baseline_matches_explicit_runtime_profile(tmp_path):
     assert host.profile['account_mode']=='classic_um'
     baseline=json.loads(next((tmp_path/'private').glob('*.json')).read_text())
     assert baseline['mode']=='classic_um' and baseline['endpoints']==['/fapi/v1/openOrders','/fapi/v1/openAlgoOrders']
+
+@pytest.mark.parametrize('change',[None,'status','running','restarts','started','finished','future_created','entrypoint','working_dir','restart_policy','command'])
+def test_initializer_classifies_only_explicit_verified_never_started_ids(monkeypatch,change):
+    mod=module();identity='1'*64;retired='2'*64;zero='0001-01-01T00:00:00Z';slot='11111111-1111-4111-8111-111111111111'
+    raw=dict(Id=identity,Config=dict(Env=['BINANCE_API_KEY=key-private','BINANCE_API_SECRET=secret-private','HRS_ENTRY_PROTOCOL_SLOT='+slot],Cmd=['python','-m','strategies.hrs.main'],Entrypoint=None,WorkingDir='/app'))
+    old=dict(Id=retired,Created='2026-12-03T00:00:00Z',RestartCount=0,Config=dict(Cmd=['python','-m','strategies.hrs.main'],Entrypoint=None,WorkingDir='/app'),State=dict(Status='created',Running=False,StartedAt=zero,FinishedAt=zero),HostConfig=dict(RestartPolicy=dict(Name='no')))
+    if change=='status':old['State']['Status']='exited'
+    if change=='running':old['State']['Running']=True
+    if change=='restarts':old['RestartCount']=1
+    if change=='started':old['State']['StartedAt']='2026-12-03T00:00:01Z'
+    if change=='finished':old['State']['FinishedAt']='2026-12-03T00:00:02Z'
+    if change=='future_created':old['Created']='2026-12-05T00:00:00Z'
+    if change=='entrypoint':old['Config']['Entrypoint']=['evil']
+    if change=='working_dir':old['Config']['WorkingDir']='/evil'
+    if change=='restart_policy':old['HostConfig']['RestartPolicy']['Name']='always'
+    if change=='command':old['Config']['Cmd']=['sh','-c','echo hrs']
+    def run(runner,argv):return json.dumps([old if argv[-1]==retired else raw]) if argv[1]=='inspect' else 'GIT_SHA='+'c'*40+'\n'
+    monkeypatch.setattr(mod,'_run',run);monkeypatch.setattr(mod,'host_epoch',lambda **kwargs:dict(host_boot_id=slot,daemon_epoch='b'*64))
+    class Host:
+        def __init__(self,**kwargs):pass
+        def inspect_runtimes(self,profile,**kwargs):return [dict(container_id=identity,running=True,healthy=True,restart_count=0)]
+    monkeypatch.setattr(mod,'DockerHost',Host)
+    adapter=mod.DockerInstallation()
+    if change:
+        with pytest.raises(mod.InstallError):adapter.prepare(account_id='default',release_sha='c'*40,guard_files={},installed_at='2026-12-04T00:00:00Z',retired_ids=[retired])
+    else:
+        profile,_=adapter.prepare(account_id='default',release_sha='c'*40,guard_files={},installed_at='2026-12-04T00:00:00Z',retired_ids=[retired])
+        assert profile['retired_predecessors']==[dict(container_id=retired,lifecycle='never_started',created_at=old['Created'],started_at=zero,finished_at=zero)]

@@ -139,7 +139,7 @@ jobs:
           tar --exclude=.git --exclude=.hrs-entry-protocol-build -czf "$RUNNER_TEMP/release.tgz" .
           ssh -o ConnectTimeout=15 root@43.156.242.184 "mkdir -p '$DEST'"
           scp -o ConnectTimeout=15 "$RUNNER_TEMP/release.tgz" "root@43.156.242.184:$DEST/release.tgz"
-          ssh -o ConnectTimeout=15 root@43.156.242.184 "tar -xzf '$DEST/release.tgz' -C '$DEST'"
+          ssh -o ConnectTimeout=15 root@43.156.242.184 "tar --no-same-owner -xzf '$DEST/release.tgz' -C '$DEST'"
           AI_IMAGE=$(cat release-candidates/ai-tuner-image.txt)
           HRS_IMAGE=$(cat release-candidates/hrs-image.txt)
           ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 root@43.156.242.184 "python3 '$DEST/deployment/hrs-entry-protocol/activate.py' '$GITHUB_SHA' '$AI_IMAGE' '$HRS_IMAGE' '$GITHUB_RUN_NUMBER' '$GITHUB_RUN_ID' '$GITHUB_RUN_ATTEMPT'"

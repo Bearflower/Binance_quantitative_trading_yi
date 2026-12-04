@@ -50,8 +50,8 @@ def test_only_exact_immutable_two_production_bases_are_overlaid(tmp_path):
             assert (f'RUN test ! -e /app/{path}' if before is None else before) in docker
             assert (folder/path).read_bytes()==(ROOT/path).read_bytes()
         assert 'DEPLOY_ID=00000301' in (folder/'VERSION').read_text()
-    assert p['services'][0]['base_image'].endswith('adddc5892be9c1b295c206aa83a983be31f30523c617b7e32e6eb574a93cc7b1')
-    assert p['services'][1]['base_image'].endswith('8ebd619362ec04f130e8d9aea2c3d93ceb1eb2923a2477effe8dc4f3deaa2acc')
+    assert p['services'][0]['base_image'].endswith('f7244d7dcb1476186796206a3f369c002043243102f05ae063236cd886924c61')
+    assert p['services'][1]['base_image'].endswith('1a3be1daf00120cee0d1e0d159f07a0b1c6c2484ed781f88a220991b3b0bb1c4')
 
 
 @pytest.mark.parametrize('bad',['scope','hash','env','slot','container','base'])
@@ -144,12 +144,13 @@ def test_stopped_predecessor_uses_archives_for_existing_and_absence_without_star
     assert len(requests)==2 and all(method=='GET' and '/archive?path=' in url for method,url in requests)
 
 
-def test_overlay_hashes_use_distinct_reviewed_reader_bases():
+def test_successful_v3_bases_pin_identical_verified_reader_sources():
     p=plan();read='ai_tuner/allocation/activity_evidence.py'
     hrs,ai=p['services']
-    assert hrs['files'][read]!=ai['files'][read]
-    assert hrs['files'][read].startswith('16f3')
-    assert ai['files'][read].startswith('9cd9')
+    digest=hashlib.sha256((ROOT/read).read_bytes()).hexdigest()
+    assert hrs['files'][read]==ai['files'][read]==digest
+    for spec in p['services']:
+        assert all(before==hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path,before in spec['files'].items())
 
 
 def test_slot_cannot_replace_unexpected_existing_runtime_identity():

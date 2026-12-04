@@ -273,3 +273,37 @@ def test_descriptor_binds_explicit_v2_profile_to_resolved_classic_mode():
     with pytest.raises(h.HostAdapterError):h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=hashes)
     p.pop('account_mode')
     with pytest.raises(h.HostAdapterError):h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=hashes)
+
+ZERO_DOCKER_TIME='0001-01-01T00:00:00Z'
+
+@pytest.mark.parametrize('change',[None,'status','running','restart_count','started','finished','created','restart_policy','working_dir','command','readonly_alias','entrypoint'])
+def test_explicit_never_started_retirement_is_rechecked_on_every_inventory(monkeypatch,change):
+    h=host();raw,p,_=fixture();raw['Created']='2026-12-04T00:00:00Z'
+    raw['State']=dict(Status='created',Running=False,StartedAt=ZERO_DOCKER_TIME,FinishedAt=ZERO_DOCKER_TIME)
+    raw['RestartCount']=0;raw['HostConfig']['RestartPolicy']['Name']='no'
+    raw['Config']['Env']=[]
+    p.update(installed_at='2026-12-04T00:01:00Z',retired_predecessors=[dict(container_id=raw['Id'],lifecycle='never_started',created_at=raw['Created'],started_at=ZERO_DOCKER_TIME,finished_at=ZERO_DOCKER_TIME)])
+    if change=='status':raw['State']['Status']='exited'
+    if change=='running':raw['State']['Running']=True
+    if change=='restart_count':raw['RestartCount']=1
+    if change=='started':raw['State']['StartedAt']='2026-12-04T00:00:01Z'
+    if change=='finished':raw['State']['FinishedAt']='2026-12-04T00:00:02Z'
+    if change=='created':raw['Created']='2026-12-04T00:00:01Z'
+    if change=='restart_policy':raw['HostConfig']['RestartPolicy']['Name']='unless-stopped'
+    if change=='working_dir':raw['Config']['WorkingDir']='/evil'
+    if change=='command':raw['Config']['Cmd']=['sh','-c','python -m strategies.hrs.main']
+    if change=='readonly_alias':raw['Config']['Cmd']=['python','-m','strategies.hrs.acceptance_report','--interval','900']
+    if change=='entrypoint':raw['Config']['Entrypoint']=['evil']
+    monkeypatch.setattr(h,'host_epoch',lambda **kwargs:dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
+    def runner(argv,**kwargs):return subprocess.CompletedProcess(argv,0,'a\n' if argv[1]=='ps' else json.dumps([raw]),'')
+    if change:
+        with pytest.raises(h.HostAdapterError):h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')
+    else:assert h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')==[]
+
+
+def test_unlisted_never_started_container_is_not_implicitly_retired(monkeypatch):
+    h=host();raw,p,_=fixture();raw['State']=dict(Status='created',Running=False,StartedAt=ZERO_DOCKER_TIME,FinishedAt=ZERO_DOCKER_TIME)
+    raw['Config']['Env']=[];raw['HostConfig']['RestartPolicy']['Name']='no'
+    monkeypatch.setattr(h,'host_epoch',lambda **kwargs:dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
+    def runner(argv,**kwargs):return subprocess.CompletedProcess(argv,0,'a\n' if argv[1]=='ps' else json.dumps([raw]),'')
+    with pytest.raises(h.HostAdapterError):h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')

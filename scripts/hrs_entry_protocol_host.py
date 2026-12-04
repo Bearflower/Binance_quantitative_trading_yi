@@ -153,6 +153,28 @@ def inspect_runtime(raw, profile, *, observed_at, source_hashes=None, epoch=None
         raise HostAdapterError('runtime does not match reviewed execution profile') from None
 
 
+def never_started_retirement(raw, *, installed_at):
+    """Validate an explicitly selected, permanently disabled created standby."""
+    try:
+        state, config = raw['State'], raw['Config']
+        created = datetime.fromisoformat(raw['Created'].replace('Z', '+00:00'))
+        installed = datetime.fromisoformat(installed_at.replace('Z', '+00:00'))
+        zero = r'0001-01-01T00:00:00(?:\.0{1,9})?Z'
+        if (not re.fullmatch('[a-f0-9]{64}', raw['Id'])
+            or config['Cmd'] not in (['python', '-m', 'strategies.hrs.main'], ['python3', '-m', 'strategies.hrs.main'])
+            or config.get('Entrypoint') not in (None, []) or config.get('WorkingDir') != '/app'
+            or state['Status'] != 'created' or state['Running'] is not False
+            or type(raw['RestartCount']) is not int or raw['RestartCount'] != 0
+            or raw['HostConfig']['RestartPolicy']['Name'] != 'no'
+            or not re.fullmatch(zero, state['StartedAt']) or not re.fullmatch(zero, state['FinishedAt'])
+            or created.tzinfo is None or installed.tzinfo is None or created > installed):
+            raise ValueError()
+        return dict(container_id=raw['Id'], lifecycle='never_started', created_at=raw['Created'],
+                    started_at=state['StartedAt'], finished_at=state['FinishedAt'])
+    except Exception:
+        raise HostAdapterError('never-started retirement unverified') from None
+
+
 class DockerHost:
     def __init__(self, *, runner=subprocess.run, read_text=None):
         self.runner, self.read_text = runner, read_text
@@ -183,6 +205,15 @@ class DockerHost:
                         raise HostAdapterError('unknown live HRS producer')
                     continue
                 if retired:
+                    if len(retired) != 1:
+                        raise HostAdapterError('duplicate retired producer')
+                    lifecycle = retired[0].get('lifecycle', 'stopped')
+                    if lifecycle == 'never_started':
+                        if retired[0] != never_started_retirement(raw, installed_at=profile['installed_at']):
+                            raise HostAdapterError('never-started producer identity drift')
+                        continue
+                    if lifecycle != 'stopped':
+                        raise HostAdapterError('unknown retired lifecycle')
                     def stamp(value):
                         result = datetime.fromisoformat(value.replace('Z', '+00:00'))
                         if result.tzinfo is None:

@@ -24,7 +24,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts.hrs_entry_protocol_host import DockerHost, PsqlSession, host_epoch, quote, json_literal, _run, configured_account_mode as _host_account_mode
+from scripts.hrs_entry_protocol_host import DockerHost, PsqlSession, host_epoch, quote, json_literal, _run, configured_account_mode as _host_account_mode, never_started_retirement
 from strategies.hrs.entry_protocol_contract import GUARD_FILES, VERSION, RUNTIME_AUDIT_SQL, digest, profile_digest, profile_fingerprint
 
 
@@ -167,6 +167,10 @@ class DockerInstallation:
             for identity in retired_ids:
                 _need(re.fullmatch('[a-f0-9]{64}',identity),'invalid retired identity')
                 old,=json.loads(_run(self.runner,['docker','inspect',identity]))
+                _need(old['Id']==identity and old['Id']!=raw['Id'],'retired predecessor identity unverified')
+                if old['State'].get('Status') == 'created' or re.fullmatch(r'0001-01-01T00:00:00(?:\.0{1,9})?Z',old['State']['FinishedAt']):
+                    profile['retired_predecessors'].append(never_started_retirement(old,installed_at=installed_at))
+                    continue
                 _need(old['Id']==identity and old['Id']!=raw['Id'] and old['State']['Running'] is False
                       and old['HostConfig']['RestartPolicy']['Name'] in ('','no')
                       and old['Config']['Cmd'] in (['python','-m','strategies.hrs.main'],['python3','-m','strategies.hrs.main'])
