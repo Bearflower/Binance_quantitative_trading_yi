@@ -8,6 +8,25 @@ from types import SimpleNamespace
 
 import pytest
 
+
+def test_protected_health_failure_keeps_gate_and_records_exact_service(tmp_path):
+    from types import SimpleNamespace
+    mod=load('activate')
+    def reject(before,live):raise RuntimeError('health degraded')
+    driver=SimpleNamespace(verify_protected=reject,protected_state=lambda row:{
+        'id':row['Id'],'started_at':row['State']['StartedAt'],
+        'health':row['State']['Health']['Status']})
+    live={'Name':'/trading_system-grid-executor','Id':'a'*64,'State':{
+        'StartedAt':'2026-12-04T00:00:00Z','Health':{'Status':'unhealthy','Log':[
+            {'Start':'now','End':'later','ExitCode':1,'Output':'private diagnostic'}]}}}
+    with pytest.raises(RuntimeError,match='health degraded'):
+        mod.record_protected_check(driver,{'health':'healthy'},live,tmp_path)
+    row=json.loads((tmp_path/'protected-health-observations.jsonl').read_text())
+    assert row['name']=='trading_system-grid-executor'
+    assert row['after']['health']=='unhealthy'
+    assert row['probes'][0]['exit_code']==1
+    assert 'private diagnostic' not in json.dumps(row)
+
 ROOT=Path(__file__).resolve().parents[2]
 
 def load(name):

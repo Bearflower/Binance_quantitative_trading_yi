@@ -1,7 +1,9 @@
 """Scoped activation with existing locks, five layers, retention and rollback."""
 import copy
+import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -20,6 +22,19 @@ def load(name,path):
 _prepare=load('hrs_protocol_prepare',Path(__file__).with_name('prepare.py'))
 _trial=load('hrs_protocol_safe_queue',ROOT/'deployment/trial-activity/activate.py')
 activate_when_available=_trial.activate_when_available
+
+
+def record_protected_check(driver, before, live, state, *, verify=None):
+    """Keep the failing service/probes before the unchanged rollback gate raises."""
+    row=dict(name=live['Name'].lstrip('/'),before=before,after=driver.protected_state(live),
+        probes=[dict(start=p.get('Start'),end=p.get('End'),exit_code=p.get('ExitCode'),
+                     output_sha256=hashlib.sha256(p.get('Output','').encode()).hexdigest())
+                for p in live['State'].get('Health',{}).get('Log',[])])
+    path=state/'protected-health-observations.jsonl'
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600)
+    with os.fdopen(fd,'a') as handle:
+        handle.write(json.dumps(row,sort_keys=True)+'\n');handle.flush();os.fsync(handle.fileno())
+    return (verify or driver.verify_protected)(before,live)
 
 
 def candidate_body(old,image_id,source,spec):
@@ -77,6 +92,7 @@ def configure_driver():
     driver=load('hrs_protocol_activation_driver',ROOT/'deployment/ai-tuner-risk-alerts/activate.py')
     plan=json.loads((ROOT/'deployment/hrs-entry-protocol/plan.json').read_text())
     original=driver.verify_predecessor
+    original_protected=driver.verify_protected
     def predecessor(old,spec):
         driver.require(old['Id']==spec['container_id'],'reviewed predecessor container changed')
         original(old,spec)
@@ -84,6 +100,8 @@ def configure_driver():
             driver.require(driver.sources(old['Id'],plan['untouched_guard_files'])==plan['untouched_guard_files'],
                            'untouched guard source drift')
     driver.PLAN_RELATIVE='deployment/hrs-entry-protocol/plan.json';driver.STATE_PREFIX='hrs-entry-protocol-'
+    driver.verify_protected=lambda before,live:record_protected_check(driver,before,live,
+        driver.ROOT/'.releases'/(driver.STATE_PREFIX+sys.argv[1]),verify=original_protected)
     driver.verify_predecessor=predecessor
     # The following hook supplies the complete scoped clone, bypassing the
     # generic driver's historical directory-mount removal behavior.
