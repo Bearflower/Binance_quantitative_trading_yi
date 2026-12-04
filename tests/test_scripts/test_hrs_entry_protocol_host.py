@@ -208,3 +208,31 @@ def test_retired_id_cannot_be_hidden_by_switching_to_readonly_command(monkeypatc
     monkeypatch.setattr(h,'host_epoch',lambda **kwargs: dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
     def runner(argv,**kwargs):return subprocess.CompletedProcess(argv,0,'a\n' if argv[1]=='ps' else json.dumps([raw]),'')
     with pytest.raises(h.HostAdapterError):h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')
+
+@pytest.mark.parametrize('destination', ['/app/strategies/hrs/config.yaml','/app/strategies/hrs/tuning_overrides'])
+def test_exact_readonly_data_config_mounts_are_allowed(destination):
+    h=host();raw,p,hashes=fixture()
+    raw['Mounts']=[dict(Destination=destination,Type='bind',RW=False)]
+    assert h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=hashes)['running']
+
+@pytest.mark.parametrize('destination,rw,mount_type', [
+    ('/app/strategies/hrs/config.yaml',True,'bind'),
+    ('/app/strategies/hrs/tuning_overrides',True,'bind'),
+    ('/app/strategies/hrs/tuning_overrides',False,'volume'),
+    ('/app/strategies/hrs/tuning_overrides/module.py',False,'bind'),
+    ('/app/strategies/hrs/tuning_overrides/../main.py',False,'bind'),
+    ('/app/strategies/hrs',False,'bind'),
+    ('/app/strategies/hrs/main.py',False,'bind'),
+    ('/app/strategies',False,'bind'),
+    ('/app/shared',False,'bind'),
+])
+def test_config_mount_exception_never_allows_writes_or_source_paths(destination,rw,mount_type):
+    h=host();raw,p,hashes=fixture();raw['Mounts']=[dict(Destination=destination,Type=mount_type,RW=rw)]
+    with pytest.raises(h.HostAdapterError):h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=hashes)
+
+
+def test_config_mount_exception_cannot_overlap_a_profile_source_file():
+    h=host();raw,p,hashes=fixture()
+    p['guard_files']['strategies/hrs/tuning_overrides/hidden.py']='b'*64
+    raw['Mounts']=[dict(Destination='/app/strategies/hrs/tuning_overrides',Type='bind',RW=False)]
+    with pytest.raises(h.HostAdapterError):h.inspect_runtime(raw,p,observed_at='2026-12-04T01:00:00Z',source_hashes=p['guard_files'])

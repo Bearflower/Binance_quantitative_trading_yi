@@ -89,12 +89,19 @@ def inspect_runtime(raw, profile, *, observed_at, source_hashes=None, epoch=None
         fingerprint = _hash(env['BINANCE_API_KEY'].strip())
         if not env['BINANCE_API_KEY'].strip() or account != profile['account_id'] or fingerprint != profile['credential_fingerprint']:
             raise ValueError()
-        protected = [PurePosixPath(root + '/' + name) for name in profile['guard_files']]
-        protected += [PurePosixPath('/app/strategies'), PurePosixPath('/app/shared'), PurePosixPath('/usr'), PurePosixPath('/bin'), PurePosixPath('/lib'), PurePosixPath('/lib64'), PurePosixPath('/etc/ld.so.preload')]
+        source_paths = [PurePosixPath(root + '/' + name) for name in profile['guard_files']]
+        protected = source_paths + [PurePosixPath('/app/strategies'), PurePosixPath('/app/shared'), PurePosixPath('/usr'), PurePosixPath('/bin'), PurePosixPath('/lib'), PurePosixPath('/lib64'), PurePosixPath('/etc/ld.so.preload')]
         for mount in raw.get('Mounts', []):
             path = PurePosixPath(mount['Destination'])
             if '..' in path.parts or not path.is_absolute():
                 raise ValueError()
+            # These fixed mounts are data-only: config_loader/decision_context read
+            # YAML with safe_load and version.yaml; neither imports from this folder.
+            if str(path) in ('/app/strategies/hrs/config.yaml', '/app/strategies/hrs/tuning_overrides'):
+                if (mount.get('Type') != 'bind' or mount.get('RW') is not False
+                    or any(path == p or path in p.parents or p in path.parents for p in source_paths)):
+                    raise ValueError()
+                continue
             if any(path == p or path in p.parents or p in path.parents for p in protected):
                 raise ValueError()
         running = state['Running']
