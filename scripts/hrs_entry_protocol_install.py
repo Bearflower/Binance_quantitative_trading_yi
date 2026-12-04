@@ -24,7 +24,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts.hrs_entry_protocol_host import DockerHost, PsqlSession, host_epoch, quote, json_literal, _run
+from scripts.hrs_entry_protocol_host import DockerHost, PsqlSession, host_epoch, quote, json_literal, _run, configured_account_mode as _host_account_mode
 from strategies.hrs.entry_protocol_contract import GUARD_FILES, VERSION, RUNTIME_AUDIT_SQL, digest, profile_digest, profile_fingerprint
 
 
@@ -76,13 +76,15 @@ def _http_json(url, headers):
 
 
 class SignedBaselineClient:
-    """PM-only: a successful authenticated PM account read establishes the mode.
+    """Explicit mode only: authenticated reads independently establish the mode.
 
     Current algo endpoint matches shared.binance_api.get_open_algo_orders and the
     Binance UM algo migration; no conditional legacy fallback hides a failed read.
     """
-    def __init__(self, key, secret, *, request=_http_json, monotonic=time.monotonic):
+    def __init__(self, key, secret, *, account_mode='portfolio_margin', request=_http_json, monotonic=time.monotonic):
         _need(isinstance(key, str) and key.strip() and isinstance(secret, str) and secret.strip(), 'credentials missing')
+        _need(account_mode in ('portfolio_margin','classic_um'),'explicit supported account mode required')
+        self.account_mode=account_mode
         self._key, self._secret = key.strip(), secret.strip()
         self._request, self._monotonic = request, monotonic
 
@@ -96,22 +98,30 @@ class SignedBaselineClient:
                               timestamp=before['serverTime'] + int((self._monotonic()-started)*1000))
                 query = urlencode(fields)
                 signature = hmac.new(self._secret.encode(), query.encode(), hashlib.sha256).hexdigest()
-                return self._request('https://papi.binance.com'+path+'?'+query+'&signature='+signature,
+                return self._request(('https://papi.binance.com' if self.account_mode=='portfolio_margin' else 'https://fapi.binance.com')+path+'?'+query+'&signature='+signature,
                                      {'X-MBX-APIKEY':self._key})
-            account = signed('/papi/v1/account')
-            _need(isinstance(account,dict) and Decimal(str(account['accountEquity'])).is_finite(), 'PM account mode unverified')
-            ordinary = signed('/papi/v1/um/openOrders')
-            algo = signed('/papi/v1/um/algo/openAlgoOrders', {'algoType':'CONDITIONAL'})
+            if self.account_mode=='portfolio_margin':
+                account = signed('/papi/v1/account')
+                _need(isinstance(account,dict) and Decimal(str(account['accountEquity'])).is_finite(), 'PM account mode unverified')
+                endpoints=['/papi/v1/um/openOrders','/papi/v1/um/algo/openAlgoOrders']
+            else:
+                account=signed('/fapi/v1/accountConfig')
+                _need(isinstance(account,dict) and account.get('canTrade') is True
+                      and account.get('dualSidePosition') is False and account.get('multiAssetsMargin') is False,
+                      'classic account mode unverified')
+                endpoints=['/fapi/v1/openOrders','/fapi/v1/openAlgoOrders']
+            ordinary=signed(endpoints[0])
+            algo=signed(endpoints[1],{'algoType':'CONDITIONAL'})
             check_orders(ordinary)
             check_orders(algo)
             after = self._request('https://fapi.binance.com/fapi/v1/time', {})
             _need(type(after.get('serverTime')) is int
                   and 0 <= after['serverTime']-before['serverTime'] <= 10000
                   and 0 <= self._monotonic()-started <= 10, 'baseline capture interval unverified')
-            return dict(version='hrs_entry_installation_baseline_v2', mode='portfolio_margin', complete=True,
+            return dict(version='hrs_entry_installation_baseline_v2', mode=self.account_mode, complete=True,
                         credential_fingerprint=hashlib.sha256(self._key.encode()).hexdigest(),
                         start_ms=before['serverTime'], end_ms=after['serverTime'], ordinary=ordinary, algo=algo,
-                        endpoints=['/papi/v1/um/openOrders','/papi/v1/um/algo/openAlgoOrders'])
+                        endpoints=endpoints)
         except Exception:
             raise InstallError('signed baseline incomplete or entry-capable orders unproven') from None
 
@@ -120,6 +130,14 @@ def _ms(value):
     stamp=datetime.fromisoformat(value.replace('Z','+00:00'))
     _need(stamp.tzinfo is not None, 'aware installation timestamp required')
     return int(stamp.timestamp()*1000)
+
+
+def configured_account_mode(environ):
+    """Share the host's stdlib configured_pm contract and sanitize failures."""
+    try:
+        return _host_account_mode(environ)
+    except Exception:
+        raise InstallError('configured account mode invalid or conflicting') from None
 
 
 class DockerInstallation:
@@ -140,7 +158,7 @@ class DockerInstallation:
             _need(env.get('PYTHONPATH','') in ('','/app'),'unreviewed Python import path')
             key,secret=env['BINANCE_API_KEY'].strip(),env['BINANCE_API_SECRET'].strip()
             _need(key and secret and env.get('TRADE_ACCOUNT_ID','default')==account_id,'runtime account binding missing')
-            profile=dict(account_id=account_id,guard_files=guard_files,pythonpath=env.get('PYTHONPATH',''),
+            profile=dict(account_id=account_id,account_mode=configured_account_mode(env),guard_files=guard_files,pythonpath=env.get('PYTHONPATH',''),
                          command=raw['Config']['Cmd'],entrypoint=raw['Config'].get('Entrypoint'),
                          working_dir=raw['Config'].get('WorkingDir'),credential_fingerprint=hashlib.sha256(key.encode()).hexdigest(),
                          installed_at=installed_at,retired_predecessors=[],release_sha=release_sha,
@@ -173,7 +191,7 @@ class DockerInstallation:
             _need(versions.get('GIT_SHA')==release_sha,'deployed release identity mismatch')
             self._initial_runtime=live[0]
             profile['runtime_identity']=live[0]
-            return profile,SignedBaselineClient(key,secret)
+            return profile,SignedBaselineClient(key,secret,account_mode=profile['account_mode'])
         except Exception:
             raise InstallError('deployed source, runtime, environment or release unverified') from None
 
@@ -182,7 +200,7 @@ class DockerInstallation:
             descriptors=DockerHost(runner=self.runner,read_text=self.read_text).inspect_runtimes(profile,observed_at=profile['installed_at'])
             live=[r for r in descriptors if r['running']]
             _need(len(live)==1 and live[0]['container_id']==self._runtime_id,'runtime changed during installation')
-            fields=('container_id','started_at','restart_count','guard_files','credential_fingerprint','host_boot_id','daemon_epoch','healthy')
+            fields=('container_id','started_at','restart_count','guard_files','credential_fingerprint','host_boot_id','daemon_epoch','healthy','account_mode')
             _need(all(live[0][k]==self._initial_runtime[k] for k in fields),'runtime changed during installation')
         except Exception:
             raise InstallError('runtime changed during installation') from None
@@ -249,9 +267,11 @@ def install(session, host, *, root, release_sha, baseline_dir, account_id='defau
         metadata,client=host.prepare(account_id=account_id,release_sha=release_sha,guard_files=hashes,
                                      installed_at=installed_at,retired_ids=retired_ids)
         baseline=client.capture()
-        _need(baseline.get('complete') is True and baseline.get('mode')=='portfolio_margin'
+        _need(baseline.get('complete') is True and baseline.get('mode')==metadata.get('account_mode')
+              and metadata.get('account_mode') in ('portfolio_margin','classic_um')
               and baseline.get('credential_fingerprint')==metadata['credential_fingerprint']
-              and baseline.get('endpoints')==['/papi/v1/um/openOrders','/papi/v1/um/algo/openAlgoOrders']
+              and baseline.get('endpoints')==(['/papi/v1/um/openOrders','/papi/v1/um/algo/openAlgoOrders']
+                  if metadata['account_mode']=='portfolio_margin' else ['/fapi/v1/openOrders','/fapi/v1/openAlgoOrders'])
               and type(baseline.get('start_ms')) is int and type(baseline.get('end_ms')) is int
               and _ms(installed_at)-5000<=baseline['start_ms']<=baseline['end_ms']<=baseline['start_ms']+10000,
               'complete current account baseline required')

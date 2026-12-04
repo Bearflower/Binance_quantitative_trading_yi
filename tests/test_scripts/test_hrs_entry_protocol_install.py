@@ -58,7 +58,7 @@ def adapters():
     class Host:
         def prepare(self,**kwargs):
             self.kwargs=kwargs
-            return dict(credential_fingerprint='a'*64,host_boot_id='11111111-1111-4111-8111-111111111111',daemon_epoch='b'*64,installed_at=kwargs['installed_at'],retired_predecessors=[],release_sha=kwargs['release_sha']),Client()
+            return dict(account_mode='portfolio_margin',credential_fingerprint='a'*64,host_boot_id='11111111-1111-4111-8111-111111111111',daemon_epoch='b'*64,installed_at=kwargs['installed_at'],retired_predecessors=[],release_sha=kwargs['release_sha']),Client()
         def verify(self,profile):self.profile=profile
     return Session(),Host()
 
@@ -190,3 +190,55 @@ def test_reviewed_guard_manifest_file_rejects_uncontrolled_or_ambiguous_artifact
     if bad:
         with pytest.raises(mod.InstallError):mod.load_guard_manifest(path)
     else:assert mod.load_guard_manifest(path)==guards
+
+
+def test_classic_baseline_is_explicit_and_authenticates_exact_mode_without_pm_fallback():
+    mod=module();calls=[]
+    def request(url,headers):
+        calls.append(url)
+        if url.endswith('/fapi/v1/time'):return {'serverTime':100000}
+        if '/fapi/v1/accountConfig?' in url:return dict(canTrade=True,dualSidePosition=False,multiAssetsMargin=False)
+        return []
+    result=mod.SignedBaselineClient('key-private','secret-private',account_mode='classic_um',request=request,monotonic=lambda:1).capture()
+    assert result['mode']=='classic_um'
+    assert result['endpoints']==['/fapi/v1/openOrders','/fapi/v1/openAlgoOrders']
+    assert all(url.startswith('https://fapi.binance.com/') for url in calls)
+    assert any('/fapi/v1/openAlgoOrders?' in url and 'algoType=CONDITIONAL' in url for url in calls)
+
+
+@pytest.mark.parametrize('config',[{},dict(canTrade=1,dualSidePosition=False,multiAssetsMargin=False),dict(canTrade=True,dualSidePosition=True,multiAssetsMargin=False),dict(canTrade=True,dualSidePosition=False,multiAssetsMargin=True)])
+def test_unverified_classic_mode_never_falls_back_to_pm(config):
+    mod=module();calls=[]
+    def request(url,headers):
+        calls.append(url)
+        return {'serverTime':100000} if url.endswith('/fapi/v1/time') else config
+    with pytest.raises(mod.InstallError):mod.SignedBaselineClient('key','secret',account_mode='classic_um',request=request).capture()
+    assert all('papi.binance.com' not in url for url in calls)
+
+
+@pytest.mark.parametrize('env',[{}, {'BINANCE_ACCOUNT_MODE':'classic'}, {'BINANCE_ACCOUNT_MODE':' PM '}, {'BINANCE_USE_PM':'false','USE_UNIFIED_ACCOUNT':'false'}, {'BINANCE_ACCOUNT_MODE':'classic','USE_UNIFIED_ACCOUNT':'true'}, {'USE_UNIFIED_ACCOUNT':'1'}])
+def test_initializer_mode_parser_exactly_matches_trading_configuration(env):
+    from shared.binance_account_mode import configured_pm
+    mod=module()
+    try:expected='portfolio_margin' if configured_pm(env) else 'classic_um'
+    except ValueError:
+        with pytest.raises(mod.InstallError):mod.configured_account_mode(env)
+    else:assert mod.configured_account_mode(env)==expected
+
+
+def test_install_classic_baseline_matches_explicit_runtime_profile(tmp_path):
+    mod=module();session,host=adapters();prepare=host.prepare
+    def classic(**kwargs):
+        profile,client=prepare(**kwargs);profile['account_mode']='classic_um'
+        capture=client.capture
+        def baseline():
+            result=capture();result.update(mode='classic_um',endpoints=['/fapi/v1/openOrders','/fapi/v1/openAlgoOrders'])
+            return result
+        client.capture=baseline
+        return profile,client
+    host.prepare=classic
+    result=mod.install(session,host,root=Path(__file__).resolve().parents[2],release_sha='c'*40,baseline_dir=tmp_path/'private')
+    assert result['status']=='INSTALLED'
+    assert host.profile['account_mode']=='classic_um'
+    baseline=json.loads(next((tmp_path/'private').glob('*.json')).read_text())
+    assert baseline['mode']=='classic_um' and baseline['endpoints']==['/fapi/v1/openOrders','/fapi/v1/openAlgoOrders']
