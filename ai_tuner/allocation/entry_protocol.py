@@ -171,12 +171,14 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
                  and p.get('state') == 'submitting' and p.get('client_order_id') in clients,
                  'transport requires committed submitting intent')
         geometry = p.get('geometry') or {}
-        side = str(geometry.get('side') or geometry.get('direction') or '').upper()
+        side = str(geometry.get('entry_side') or '').upper()
         side = {'LONG': 'BUY', 'SHORT': 'SELL'}.get(side, side)
         _require(row.get('client_order_id') == p['client_order_id'] and row.get('symbol') == p['symbol']
                  and row.get('quantity') == p.get('quantity') and row.get('side') == side
+                 and geometry.get('entry_protocol_slot') == row.get('slot_id')
+                 and geometry.get('entry_protocol_version') == VERSION
                  and row.get('order_type') in ('MARKET', 'LIMIT')
-                 and (row['order_type'] != 'LIMIT' or row.get('limit_price') == geometry.get('price')), 'transport intent mismatch')
+                 and (row['order_type'] != 'LIMIT' or row.get('limit_price') == p.get('price')), 'transport intent mismatch')
         transport_clients.add(row['client_order_id'])
     body = dict(version=CERT_VERSION, account_id=account_id, strategy_ids=['hrs'], capture_boundary_id=boundary_id,
                 profile_hash=profile['profile_hash'], baseline_digest=profile['installation_baseline_digest'],

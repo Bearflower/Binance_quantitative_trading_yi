@@ -78,13 +78,14 @@ def test_timestamp_precision_and_json_decimal_parity():
     assert digest({'payload':'{"quantity":0.1234567890123456789}'})==digest({'payload':{'quantity':Decimal('0.1234567890123456789')}})
 
 
-def test_transport_receipt_binds_committed_submitting_state_without_counting_execution():
+@pytest.mark.parametrize('order_type', ['MARKET', 'LIMIT'])
+def test_transport_receipt_binds_committed_submitting_state_without_counting_execution(order_type):
     from ai_tuner.allocation.entry_protocol import build_certificate, validate_certificate
     facts,runtime=fixture()
-    intent=dict(account_id='default',strategy_id='hrs',client_order_id='entry',symbol='AAAUSDT',quantity=Decimal('2'),state='reserved',geometry={'side':'BUY'},created_at='2026-01-01T00:00:00Z')
+    intent=dict(account_id='default',strategy_id='hrs',client_order_id='entry',symbol='AAAUSDT',quantity=Decimal('2'),state='reserved',price=Decimal('123.40'),geometry={'entry_side':'BUY','entry_price':'123.40','entry_protocol_slot':str(UUID(int=2)),'entry_protocol_version':'hrs_entry_transport_v2'},created_at='2026-01-01T00:00:00Z')
     facts.append(dict(id=2,account_id='default',kind='intent',created_by='postgres',observed_at='2026-01-01T00:00:00Z',payload=intent))
     facts.append(dict(id=3,account_id='default',kind='intent_state',created_by='postgres',observed_at='2026-01-01T00:00:00.1Z',payload=dict(intent,state='submitting')))
-    runtime['transports']=[dict(receipt_id=str(UUID(int=4)),account_id='default',client_order_id='entry',intent_fact_id=3,slot_id=str(UUID(int=2)),generation=1,boot_id=str(UUID(int=3)),profile_hash=facts[0]['payload']['profile_hash'],symbol='AAAUSDT',side='BUY',quantity=2,order_type='MARKET',limit_price=None,admitted_at='2026-01-01T00:00:00.2Z',created_by='trading_user')]
+    runtime['transports']=[dict(receipt_id=str(UUID(int=4)),account_id='default',client_order_id='entry',intent_fact_id=3,slot_id=str(UUID(int=2)),generation=1,boot_id=str(UUID(int=3)),profile_hash=facts[0]['payload']['profile_hash'],symbol='AAAUSDT',side='BUY',quantity=2,order_type=order_type,limit_price=Decimal('123.4') if order_type=='LIMIT' else None,admitted_at='2026-01-01T00:00:00.2Z',created_by='trading_user')]
     p=build_certificate(facts,runtime,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225601001,cutoff_ms=1767225721001)
     assert p['transport_count']==1 and p['intent_count']==1
     fact=dict(id=4,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=p)
@@ -170,3 +171,15 @@ def test_runtime_catalog_contract_is_shared_without_ai_tuner_import():
     from ai_tuner.allocation.activity_evidence import _RUNTIME_AUDIT
     assert RUNTIME_AUDIT_SQL == _RUNTIME_AUDIT
     assert 'count(t.oid)=12' in RUNTIME_AUDIT_SQL
+
+
+def test_reviewer_cannot_downgrade_certificate_to_marker_free_legacy_proof():
+    from ai_tuner.allocation.activity_evidence import _approved_protocols
+    facts,runtime,fact=certificate()
+    p=fact['payload']
+    fact['payload']={key:p[key] for key in ('capture_boundary_id','start_ms','end_ms','strategy_ids','reviewed_by','source_id','all_entry_paths_before_submit','symbol_universe_complete')}
+    fact['payload']['source_id']='legacy-forged'
+    fact['payload']['symbols']=['AAAUSDT']
+    assert _approved_protocols(facts+[fact],'default',runtime)==[]
+    fact['created_by']='postgres'
+    assert len(_approved_protocols(facts+[fact],'default',runtime))==1

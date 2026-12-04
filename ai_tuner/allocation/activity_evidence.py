@@ -178,7 +178,7 @@ def _approved_protocols(facts, account_id, runtime_evidence=None):
                 protocols.append(verified)
             continue
         boundary = boundaries.get(str(proof.get('capture_boundary_id')))
-        if (boundary and fact.get('created_by') not in (None, 'trading_user')
+        if (boundary and fact.get('created_by') not in (None, 'trading_user', 'entry_protocol_reviewer')
                 and proof.get('all_entry_paths_before_submit') is True
                 and proof.get('reviewed_by') and proof.get('source_id')
                 and type(proof.get('start_ms')) is int and type(proof.get('end_ms')) is int
