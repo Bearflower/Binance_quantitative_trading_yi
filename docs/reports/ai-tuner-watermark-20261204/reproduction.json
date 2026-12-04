@@ -1,0 +1,11 @@
+{
+  "source": "two production failure ages 2026-12-04; local pure gate+notice simulation only",
+  "watermark_ages_ms": [
+    227312,
+    152846
+  ],
+  "financial_blocks_preserved": 2,
+  "new_fault_notices": 0,
+  "new_recovery_notices": 0,
+  "external_messages_sent": 0
+}

@@ -1,0 +1,34 @@
+{
+  "source": "6c4d409d7fc19a6b8384b372b518c80426e56845",
+  "deploy_id": "00000401",
+  "run_id": "47251399553",
+  "preexisting_health": {},
+  "services": [
+    {
+      "name": "ai-tuner",
+      "image": "ghcr.io/bearflower/trading-ai-tuner@sha256:585732c45816160f1de424cd78f517a9e80bc1e4943b845d0c62922a72f1b23d",
+      "new_id": "e0e02c952d6a21149aa8900b5d9924bd26fe3095bdb5aa7fe172e05b6c7a178f",
+      "started_at": "2026-12-04T02:28:05.03169102Z",
+      "files": {
+        "ai_tuner/monitor/evidence_jobs.py": "006f109b97f8edcd3f5140933b801939d0d52ee56809b81eaaf89e54d685d34d",
+        "ai_tuner/monitor/classic_account_risk.py": "2045eb7d2d68510efce54ed18d97cbc05f3415be980f05849b0ca46966224afc"
+      },
+      "md5": "bab6f0937bdf7c8921a8a1897e95ec8a  /app/ai_tuner/monitor/evidence_jobs.py\ndf4bc36ea881f6ac0122e5b3a1cdff97  /app/ai_tuner/monitor/classic_account_risk.py",
+      "version": "GIT_SHA=6c4d409d7fc19a6b8384b372b518c80426e56845\nDEPLOY_ID=00000401\nBUILD_RUN_ID=47251399553\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-04T02:25:55.372787567Z"
+    },
+    {
+      "name": "trading_system-hrs",
+      "image": "ghcr.io/bearflower/trading-hrs@sha256:81c587c9b32030be83092af7ba98c719c296588cd76240d5d5c41b1d135ed2ba",
+      "new_id": "2ff72b02fdf8784d95aab39a31724bde45edeee4d2e44ef7473029eb57e306a8",
+      "started_at": "2026-12-04T02:28:43.081422783Z",
+      "files": {
+        "ai_tuner/monitor/evidence_jobs.py": "006f109b97f8edcd3f5140933b801939d0d52ee56809b81eaaf89e54d685d34d",
+        "ai_tuner/monitor/classic_account_risk.py": "2045eb7d2d68510efce54ed18d97cbc05f3415be980f05849b0ca46966224afc"
+      },
+      "md5": "bab6f0937bdf7c8921a8a1897e95ec8a  /app/ai_tuner/monitor/evidence_jobs.py\ndf4bc36ea881f6ac0122e5b3a1cdff97  /app/ai_tuner/monitor/classic_account_risk.py",
+      "version": "GIT_SHA=6c4d409d7fc19a6b8384b372b518c80426e56845\nDEPLOY_ID=00000401\nBUILD_RUN_ID=47251399553\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-04T02:25:58.293656114Z"
+    }
+  ]
+}

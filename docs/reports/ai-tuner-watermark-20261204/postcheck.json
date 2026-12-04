@@ -1,0 +1,79 @@
+{
+  "latest": {
+    "as_of_ms": 1796351429751,
+    "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+    "reasons": [],
+    "max_drawdown_ratio": "0.009419684559387575174846349328"
+  },
+  "attribution": {
+    "ready": true,
+    "reason": null,
+    "pending": [],
+    "coverage_end_ms": 1796351400277
+  },
+  "notification_state": {
+    "active_alert": false,
+    "alert_signature": null,
+    "alert_transient": false,
+    "failure_count": 0,
+    "first_failure_ms": null,
+    "first_healthy_ms": 1796351430006,
+    "healthy_count": 1,
+    "last_delivered_ms": 1796350383261,
+    "transient": true,
+    "version": 1
+  },
+  "health": [
+    {
+      "attribution_reasons": [
+        "classic_native_watermark_stale"
+      ],
+      "collection_error_code": null,
+      "coverage_end_ms": 1796054399999,
+      "financial_as_of_ms": 1796351351118,
+      "notice_delivered": false,
+      "notice_event": null,
+      "observed_ms": 1796351351399,
+      "reasons": [
+        "current_income_attribution_pending"
+      ],
+      "status": "BLOCKED_DATA",
+      "symbols": [],
+      "watermark_age_ms": 296951400
+    }
+  ],
+  "samples": [
+    {
+      "at_ms": 1796351303154,
+      "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+      "reasons": []
+    },
+    {
+      "at_ms": 1796351351118,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "current_income_attribution_pending"
+      ]
+    },
+    {
+      "at_ms": 1796351429751,
+      "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+      "reasons": []
+    }
+  ],
+  "services": {
+    "ai-tuner": {
+      "healthy": "healthy",
+      "restarts": 0
+    },
+    "trading_system-hrs": {
+      "healthy": "healthy",
+      "restarts": 0
+    },
+    "trading_system-kline-monitor": {
+      "healthy": "healthy",
+      "restarts": 0
+    }
+  },
+  "new_notices_delivered": false
+}
