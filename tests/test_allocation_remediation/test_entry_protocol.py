@@ -12,7 +12,7 @@ def test_contract_canonical_database_and_json_parity():
 
 def fixture():
     from strategies.hrs.entry_protocol_contract import GUARD_FILES, profile_digest
-    p = dict(source_version='hrs_entry_transport_v2', account_id='default', credential_fingerprint='a'*64,
+    p = dict(source_version='hrs_entry_transport_v2', account_id='default', account_mode='portfolio_margin', credential_fingerprint='a'*64,
              guard_files={k:'b'*64 for k in GUARD_FILES}, reviewed_by='reviewer', release_sha='c'*40,
              installation_baseline_digest='d'*64, host_boot_id=str(UUID(int=1)), daemon_epoch='e'*64)
     p['profile_hash'] = profile_digest(p)
@@ -251,3 +251,16 @@ def test_late_learned_stop_overlapping_old_certificate_remains_authoritative():
     facts,runtime,fact=certificate()
     runtime['events'].append(dict(id=2,account_id='default',slot_id=str(UUID(int=2)),generation=2,kind='stopped',event_time='2026-01-01T00:00:00.5Z',observed_at='2026-01-02T00:01:00Z',event_key='b'*64,payload={'restart_disabled':True},created_by='entry_protocol_reviewer'))
     assert validate_certificate(fact,facts,runtime,'default') is None
+
+
+@pytest.mark.parametrize('mode',[None,'invalid'])
+def test_certificate_requires_explicit_verified_profile_account_mode(mode):
+    from ai_tuner.allocation.entry_protocol import build_certificate
+    from strategies.hrs.entry_protocol_contract import profile_digest
+    facts,runtime=fixture()
+    if mode is None:facts[0]['payload'].pop('account_mode',None)
+    else:facts[0]['payload']['account_mode']=mode
+    facts[0]['payload']['profile_hash']=profile_digest(facts[0]['payload'])
+    runtime['admissions'][0]['profile_hash']=facts[0]['payload']['profile_hash']
+    with pytest.raises(ValueError,match='profile'):
+        build_certificate(facts,runtime,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225601001,cutoff_ms=1767225721001)

@@ -53,6 +53,7 @@ def _validated_profile(boundary, account_id, start_ms):
     _require(boundary.get('created_by') not in (None, 'trading_user', REVIEWER)
              and _ms(boundary['observed_at']) < start_ms, 'privileged prospective anchor required')
     _require(profile.get('source_version') == VERSION and profile.get('account_id') == account_id
+             and profile.get('account_mode') in ('classic_um','portfolio_margin')
              and _hex(profile.get('credential_fingerprint'))
              and profile.get('reviewed_by') and _hex(profile.get('release_sha'), 40)
              and _hex(profile.get('installation_baseline_digest'))
