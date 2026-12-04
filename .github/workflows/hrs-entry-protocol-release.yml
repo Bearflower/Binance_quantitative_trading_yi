@@ -94,9 +94,11 @@ jobs:
           set -euo pipefail
           docker pull "$IMAGE"
           docker run --rm -i --network none --read-only --entrypoint python "$IMAGE" -B -c 'import hashlib,json,sys; r=json.load(sys.stdin); assert all(hashlib.sha256(open("/app/"+p,"rb").read()).hexdigest()==h for p,h in r.items())' < ".hrs-entry-protocol-build/$SERVICE/expected.json"
-          docker run --rm --network none --read-only --entrypoint python "$IMAGE" -B -c 'from ai_tuner.allocation.activity_evidence import project_activity_evidence; from strategies.hrs.entry_protocol_contract import GUARD_FILES; assert len(GUARD_FILES)==11'
+          docker run --rm --network none --read-only --entrypoint python "$IMAGE" -B -c 'from strategies.hrs.entry_protocol_contract import GUARD_FILES; assert len(GUARD_FILES)==11'
           if [ "$SERVICE" = hrs ]; then
             docker run --rm --network none --read-only --entrypoint python "$IMAGE" -B -c 'import strategies.hrs.main, strategies.hrs.entry_capture, strategies.hrs.entry_protocol_runtime'
+          else
+            docker run --rm --network none --read-only --entrypoint python "$IMAGE" -B -c 'from ai_tuner.allocation.activity_evidence import project_activity_evidence'
           fi
           docker run --rm --network none --read-only --entrypoint cat "$IMAGE" /app/VERSION > actual-VERSION
           cmp actual-VERSION ".hrs-entry-protocol-build/$SERVICE/VERSION"
