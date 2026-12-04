@@ -183,3 +183,45 @@ def test_reviewer_cannot_downgrade_certificate_to_marker_free_legacy_proof():
     assert _approved_protocols(facts+[fact],'default',runtime)==[]
     fact['created_by']='postgres'
     assert len(_approved_protocols(facts+[fact],'default',runtime))==1
+
+
+def upgrade_fixture():
+    from strategies.hrs.entry_protocol_contract import profile_digest
+    facts,runtime=fixture()
+    new=copy.deepcopy(facts[0]);new.update(id=2,observed_at='2026-01-01T00:00:02Z')
+    new['payload']['release_sha']='f'*40
+    new['payload']['guard_files'][next(iter(new['payload']['guard_files']))]='c'*64
+    new['payload']['profile_hash']=profile_digest(new['payload'])
+    facts.append(new)
+    runtime['events']=[dict(id=1,account_id='default',slot_id=str(UUID(int=2)),generation=1,kind='stopped',event_time='2026-01-01T00:00:01Z',observed_at='2026-01-01T00:00:01Z',event_key='b'*64,payload={'restart_disabled':True},created_by='entry_protocol_reviewer')]
+    runtime['admissions'].append(dict(runtime['admissions'][0],id=2,generation=2,profile_boundary_id=2,profile_hash=new['payload']['profile_hash'],producer_started_at='2026-01-01T00:00:02Z',admitted_at='2026-01-01T00:00:02Z'))
+    runtime['boots'].append(dict(runtime['boots'][0],generation=2,boot_id=str(UUID(int=4)),claimed_at='2026-01-01T00:00:02Z'))
+    runtime['events'].append(dict(runtime['events'][0],id=2,generation=2,kind='observed',event_time='2026-01-01T00:00:05Z',observed_at='2026-01-01T00:00:05Z',event_key='c'*64,payload={}))
+    return facts,runtime
+
+
+def test_new_reviewed_profile_can_follow_proven_stopped_old_profile():
+    from ai_tuner.allocation.entry_protocol import build_certificate
+    facts,runtime=upgrade_fixture()
+    p=build_certificate(facts,runtime,account_id='default',boundary_id=2,start_ms=1767225603000,end_ms=1767225604000,cutoff_ms=1767225725000)
+    assert p['profile_hash']==facts[1]['payload']['profile_hash']
+    assert p['intent_count']==0
+
+
+@pytest.mark.parametrize('bad',['missing_stop','restart_enabled','late_stop','bad_old_profile','old_active_observed'])
+def test_profile_rollover_never_adopts_old_unretired_runtime(bad):
+    from ai_tuner.allocation.entry_protocol import build_certificate
+    facts,runtime=upgrade_fixture()
+    if bad=='missing_stop':runtime['events'].pop(0)
+    if bad=='restart_enabled':runtime['events'][0]['payload']['restart_disabled']=False
+    if bad=='late_stop':runtime['events'][0].update(event_time='2026-01-01T00:00:03Z',observed_at='2026-01-01T00:00:03Z')
+    if bad=='bad_old_profile':facts[0]['payload']['release_sha']='bad'
+    if bad=='old_active_observed':runtime['events'][0].update(kind='observed',event_time='2026-01-01T00:00:05Z',observed_at='2026-01-01T00:00:05Z')
+    with pytest.raises(ValueError):build_certificate(facts,runtime,account_id='default',boundary_id=2,start_ms=1767225603000,end_ms=1767225604000,cutoff_ms=1767225725000)
+
+
+def test_old_profile_observed_alive_after_recorded_retirement_is_rejected():
+    from ai_tuner.allocation.entry_protocol import build_certificate
+    facts,runtime=upgrade_fixture()
+    runtime['events'].append(dict(runtime['events'][1],id=3,generation=1,event_key='d'*64))
+    with pytest.raises(ValueError):build_certificate(facts,runtime,account_id='default',boundary_id=2,start_ms=1767225603000,end_ms=1767225604000,cutoff_ms=1767225725000)

@@ -48,6 +48,22 @@ def _prefix(rows, account, time_key, cutoff, identity):
     return sorted(result, key=lambda row: tuple(str(row[k]) for k in identity))
 
 
+def _validated_profile(boundary, account_id, start_ms):
+    profile = boundary['payload']
+    _require(boundary.get('created_by') not in (None, 'trading_user', REVIEWER)
+             and _ms(boundary['observed_at']) < start_ms, 'privileged prospective anchor required')
+    _require(profile.get('source_version') == VERSION and profile.get('account_id') == account_id
+             and _hex(profile.get('credential_fingerprint'))
+             and profile.get('reviewed_by') and _hex(profile.get('release_sha'), 40)
+             and _hex(profile.get('installation_baseline_digest'))
+             and _hex(profile.get('daemon_epoch')) and _uuid(profile.get('host_boot_id'))
+             and isinstance(profile.get('guard_files'), dict)
+             and set(profile['guard_files']) == set(GUARD_FILES)
+             and all(_hex(v) for v in profile['guard_files'].values())
+             and profile.get('profile_hash') == profile_digest(profile), 'invalid enforced profile')
+    return profile
+
+
 def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start_ms,
                       end_ms, cutoff_ms, reviewed_by='host-entry-protocol-reviewer-v2'):
     _require(all(type(v) is int for v in (start_ms, end_ms, cutoff_ms))
@@ -61,18 +77,7 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
                and str(f.get('id')) == str(boundary_id) and f.get('kind') == 'capture_boundary']
     _require(len(anchors) == 1, 'profile anchor missing')
     boundary = anchors[0]
-    profile = boundary['payload']
-    _require(boundary.get('created_by') not in (None, 'trading_user', REVIEWER)
-             and _ms(boundary['observed_at']) < start_ms, 'privileged prospective anchor required')
-    _require(profile.get('source_version') == VERSION and profile.get('account_id') == account_id
-             and _hex(profile.get('credential_fingerprint'))
-             and profile.get('reviewed_by') and _hex(profile.get('release_sha'), 40)
-             and _hex(profile.get('installation_baseline_digest'))
-             and _hex(profile.get('daemon_epoch')) and _uuid(profile.get('host_boot_id'))
-             and isinstance(profile.get('guard_files'), dict)
-             and set(profile['guard_files']) == set(GUARD_FILES)
-             and all(_hex(v) for v in profile['guard_files'].values())
-             and profile.get('profile_hash') == profile_digest(profile), 'invalid enforced profile')
+    profile = _validated_profile(boundary, account_id, start_ms)
     intents = []
     clients = set()
     for fact in facts:
@@ -97,23 +102,39 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
     events = _prefix(evidence.get('events', []), account_id, 'observed_at', cutoff_ms, ('event_key',))
     transports = _prefix(evidence.get('transports', []), account_id, 'admitted_at', cutoff_ms, ('receipt_id',))
     _require(admissions and boots, 'admission and exclusive boot required')
-    by_runtime = {}
+    by_runtime, runtime_profiles, retired_stops = {}, {}, {}
+    boundaries = {str(f['id']): f for f in facts if f.get('account_id') == account_id and f.get('kind') == 'capture_boundary'}
     for row in admissions:
         key = (_uuid(row['slot_id']), row['generation'])
+        own_boundary = boundaries.get(str(row.get('profile_boundary_id')))
+        _require(own_boundary is not None, 'runtime profile anchor missing')
+        own_profile = _validated_profile(own_boundary, account_id, start_ms)
+        if str(row.get('profile_boundary_id')) != str(boundary_id):
+            stops = [e for e in events if e.get('slot_id') == key[0] and e.get('generation') == key[1]
+                     and e.get('kind') == 'stopped' and e.get('created_by') == REVIEWER
+                     and (e.get('payload') or {}).get('restart_disabled') is True
+                     and _ms(row['admitted_at']) <= _ms(e['event_time']) <= _ms(boundary['observed_at'])
+                     and _ms(e['observed_at']) <= _ms(boundary['observed_at'])]
+            _require(stops and _ms(own_boundary['observed_at']) < _ms(boundary['observed_at']),
+                     'old runtime not retired before new profile')
+            retired_stops[key] = min(_ms(e['event_time']) for e in stops)
         _require(type(row['generation']) is int and row['generation'] > 0
                  and row.get('created_by') == REVIEWER and _hex(row.get('container_id'))
-                 and str(row.get('profile_boundary_id')) == str(boundary_id)
-                 and row.get('profile_hash') == profile['profile_hash']
-                 and row.get('credential_fingerprint') == profile['credential_fingerprint']
+                 and row.get('profile_hash') == own_profile['profile_hash']
+                 and row.get('credential_fingerprint') == own_profile['credential_fingerprint']
                  and _ms(row['producer_started_at']) <= _ms(row['admitted_at']), 'unreviewed runtime')
         by_runtime[key] = row
+        runtime_profiles[key] = own_profile
+    _require(any(str(r.get('profile_boundary_id')) == str(boundary_id) for r in admissions),
+             'current reviewed runtime missing')
     by_boot = {}
     for row in boots:
         key = (_uuid(row['slot_id']), row['generation'])
         _uuid(row['boot_id'])
         _require(key in by_runtime and row.get('created_by') == 'trading_user'
-                 and row.get('credential_fingerprint') == profile['credential_fingerprint']
-                 and _ms(row['claimed_at']) >= _ms(by_runtime[key]['admitted_at']), 'invalid boot')
+                 and row.get('credential_fingerprint') == runtime_profiles[key]['credential_fingerprint']
+                 and _ms(row['claimed_at']) >= _ms(by_runtime[key]['admitted_at'])
+                 and (key not in retired_stops or _ms(row['claimed_at']) <= retired_stops[key]), 'invalid boot')
         by_boot[key] = row
     _require(set(by_runtime) == set(by_boot), 'unclaimed runtime')
     # Negative evidence remains authoritative even when discovered after the committed cutoff.
@@ -127,6 +148,9 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
                  and (row.get('slot_id'), row.get('generation')) in by_runtime
                  and row.get('kind') in ('observed', 'stopped', 'missing', 'source_denied', 'continuity_gap'), 'invalid lifecycle event')
         at = _ms(row['event_time'])
+        key = (row.get('slot_id'), row.get('generation'))
+        _require(row['kind'] != 'observed' or key not in retired_stops or at <= retired_stops[key],
+                 'retired runtime observed alive')
         _require(_ms(row['observed_at']) >= at, 'future lifecycle event')
         if row['kind'] in ('missing', 'source_denied', 'continuity_gap'):
             payload = row.get('payload') or {}
@@ -162,7 +186,8 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
         key = (row.get('slot_id'), row.get('generation'))
         fact = intent_by_id.get(str(row.get('intent_fact_id')))
         _require(fact and key in by_boot and row.get('boot_id') == by_boot[key]['boot_id']
-                 and row.get('profile_hash') == profile['profile_hash']
+                 and row.get('profile_hash') == runtime_profiles[key]['profile_hash']
+                 and (key not in retired_stops or _ms(row['admitted_at']) <= retired_stops[key])
                  and row.get('created_by') == 'trading_user'
                  and row.get('client_order_id') not in transport_clients
                  and _ms(row['admitted_at']) >= max(_ms(fact['observed_at']), _ms(by_boot[key]['claimed_at'])), 'invalid transport attribution')
