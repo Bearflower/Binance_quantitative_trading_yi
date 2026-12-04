@@ -114,6 +114,7 @@ class HrsEquityService:
             raise ValueError('equity_refresh_interval_invalid')
         self._closed = asyncio.Event()
         self._refresh_lock = asyncio.Lock()
+        self._last_refresh_completed = None
         self._anchor_inventory=()
         self._order_source_cache={}
         self._mark_bar_cache={}
@@ -145,12 +146,17 @@ class HrsEquityService:
 
     async def run(self):
         while not self._closed.is_set():
-            started=monotonic()
+            if self._last_refresh_completed is not None:
+                delay = self.refresh_seconds - (monotonic() - self._last_refresh_completed)
+                if delay > 0:
+                    try:
+                        await asyncio.wait_for(self._closed.wait(), timeout=delay)
+                    except asyncio.TimeoutError:
+                        pass
+                    # A foreground refresh may have completed during this wait.
+                    # Recompute its cooldown before beginning another full scan.
+                    continue
             await self.refresh()
-            try:
-                await asyncio.wait_for(self._closed.wait(), timeout=max(0,self.refresh_seconds-(monotonic()-started)))
-            except asyncio.TimeoutError:
-                pass
 
     async def _capture(self):
         started = self._now()
@@ -1780,3 +1786,5 @@ class HrsEquityService:
                     log.error('hrs_equity_denial_not_persisted',error_type=type(publication_error).__name__)
                     return dict(ready=False,allowed=False,reasons=[reason,'projection_publication_failed'],
                                 as_of=None,valid_until=None,policy_revision=0,evidence_sha256=None)
+            finally:
+                self._last_refresh_completed = monotonic()

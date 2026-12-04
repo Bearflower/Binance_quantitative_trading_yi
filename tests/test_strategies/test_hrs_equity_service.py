@@ -920,13 +920,14 @@ async def test_all_reconciliation_raw_parents_are_checked_before_source_prefix_r
 
 
 @pytest.mark.asyncio
-async def test_refresh_loop_uses_start_cadence_when_collection_takes_95_seconds(monkeypatch):
+async def test_refresh_loop_waits_after_completion_when_collection_takes_95_seconds(monkeypatch):
     import strategies.hrs.equity_service as module
     service=HrsEquityService(None,None,None,None)
     elapsed=[0.0];starts=[]
     monkeypatch.setattr(module,'monotonic',lambda:elapsed[0],raising=False)
     async def refresh():
         starts.append(elapsed[0]);elapsed[0]+=95
+        service._last_refresh_completed=elapsed[0]
         if len(starts)==2:await service.close()
     async def wait_for(waiter,timeout):
         waiter.close();elapsed[0]+=timeout
@@ -934,14 +935,15 @@ async def test_refresh_loop_uses_start_cadence_when_collection_takes_95_seconds(
     service.refresh=refresh
     monkeypatch.setattr(module.asyncio,'wait_for',wait_for)
     await service.run()
-    assert starts==[0,95]  # A fixed post-refresh30s wait would make125s.
+    assert starts==[0,125]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('cancel_scan',[False,True])
-async def test_start_cadence_yields_to_queued_scan_and_preserves_lock_cancellation(monkeypatch,cancel_scan):
+async def test_completion_cooldown_yields_to_queued_scan_and_preserves_lock_cancellation(monkeypatch,cancel_scan):
     import strategies.hrs.equity_service as module
     service=HrsEquityService(None,None,None,None)
+    real_wait_for=asyncio.wait_for
     elapsed=[0.0];order=[];first=asyncio.Event();release=asyncio.Event()
     monkeypatch.setattr(module,'monotonic',lambda:elapsed[0])
     async def refresh():
@@ -952,7 +954,13 @@ async def test_start_cadence_yields_to_queued_scan_and_preserves_lock_cancellati
             elif who=='scan':
                 elapsed[0]+=24;await asyncio.sleep(0)
             else:await service.close()
+            service._last_refresh_completed=elapsed[0]
     service.refresh=refresh
+    async def wait_for(waiter,timeout):
+        waiter.close();elapsed[0]+=timeout
+        await asyncio.sleep(0)
+        raise asyncio.TimeoutError
+    monkeypatch.setattr(module.asyncio,'wait_for',wait_for)
     background=asyncio.create_task(service.run(),name='background')
     await first.wait()
     scan=asyncio.create_task(service.refresh(),name='scan')
@@ -962,8 +970,8 @@ async def test_start_cadence_yields_to_queued_scan_and_preserves_lock_cancellati
         scan.cancel()
         with pytest.raises(asyncio.CancelledError):await scan
     release.set()
-    if not cancel_scan:await asyncio.wait_for(scan,timeout=120)
-    await asyncio.wait_for(background,timeout=1)
+    if not cancel_scan:await real_wait_for(scan,timeout=1)
+    await real_wait_for(background,timeout=1)
     assert order==(['background','background'] if cancel_scan else ['background','scan','background'])
     assert not service._refresh_lock.locked()
 
