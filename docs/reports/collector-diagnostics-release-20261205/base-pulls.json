@@ -3,120 +3,140 @@
     "container": "trading_system-grid-executor",
     "base": "ghcr.io/bearflower/trading-grid@sha256:e73a3a9a94e5a3c5ce6c7b82c7c306b1e655059d187e2876b1c3bcae60fe3086",
     "id": "sha256:e73a3a9a94e5a3c5ce6c7b82c7c306b1e655059d187e2876b1c3bcae60fe3086",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-hrs-acceptance",
-    "base": "ghcr.io/bearflower/trading-hrs-acceptance@sha256:9c9d342110c374d95799cdb406aafae797853efd3b980ba3f622c1692429041c",
-    "id": "sha256:9c9d342110c374d95799cdb406aafae797853efd3b980ba3f622c1692429041c",
-    "pull_ok": true
+    "base": "ghcr.io/bearflower/trading-hrs-acceptance@sha256:9a333b37e99865c647657ee391250319beca21815b67f0c5101db6d8d035007a",
+    "id": "sha256:9a333b37e99865c647657ee391250319beca21815b67f0c5101db6d8d035007a",
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "ai-tuner",
     "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:8c848d7dd96cab2f3d7fcfe491591dab470277451bb45f563726e8036b1d2632",
     "id": "sha256:8c848d7dd96cab2f3d7fcfe491591dab470277451bb45f563726e8036b1d2632",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-hrs",
-    "base": "ghcr.io/bearflower/trading-hrs@sha256:670b44547f4aad0cffbdb00d2e2df80284389cbd391d19f3b10064c80d4c96ea",
-    "id": "sha256:670b44547f4aad0cffbdb00d2e2df80284389cbd391d19f3b10064c80d4c96ea",
-    "pull_ok": true
+    "base": "ghcr.io/bearflower/trading-hrs@sha256:ceb03fcaeece25ab86ccf6f511bf53691b7b7f3647c7ca4604e88184b21a2f3d",
+    "id": "sha256:ceb03fcaeece25ab86ccf6f511bf53691b7b7f3647c7ca4604e88184b21a2f3d",
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-btc_eth_aggressive",
     "base": "ghcr.io/bearflower/trading-btc-eth-aggr@sha256:67e846207f5edb20726e9eba988ff16b49ea6d25108071334de612cad6f71505",
     "id": "sha256:67e846207f5edb20726e9eba988ff16b49ea6d25108071334de612cad6f71505",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-btc_eth",
     "base": "ghcr.io/bearflower/trading-btc-eth@sha256:7d657e93b84f870915a61677be14bf81c5c91d7140b47ea0ed8a3e1f21bbd861",
     "id": "sha256:7d657e93b84f870915a61677be14bf81c5c91d7140b47ea0ed8a3e1f21bbd861",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-execution-facts",
-    "base": "ghcr.io/bearflower/trading-hrs@sha256:51454d5bd16426340f08a62b6c750236a1348b287637f78375ac4cc70c3a57c2",
-    "id": "sha256:51454d5bd16426340f08a62b6c750236a1348b287637f78375ac4cc70c3a57c2",
-    "pull_ok": true
+    "base": "ghcr.io/bearflower/trading-execution-facts@sha256:5e1f417ebeac86f781b11bf3278b6524103ec20c5bbb0a9547de198c22121aa4",
+    "id": "sha256:5e1f417ebeac86f781b11bf3278b6524103ec20c5bbb0a9547de198c22121aa4",
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-new_coin",
     "base": "ghcr.io/bearflower/trading-new-coin@sha256:194fa01749e73fb5bfe07e1473e93fb3966e56e7d66607b5fbc0f8c9d1cd5d3d",
     "id": "sha256:194fa01749e73fb5bfe07e1473e93fb3966e56e7d66607b5fbc0f8c9d1cd5d3d",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-mtcps-xau-shadow",
     "base": "ghcr.io/bearflower/trading-btc-eth@sha256:d75664710ff20dc4aae30018729a758bfc921ef21bab76f27e3b8599a7b972bd",
     "id": "sha256:d75664710ff20dc4aae30018729a758bfc921ef21bab76f27e3b8599a7b972bd",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-grid",
     "base": "ghcr.io/bearflower/trading-grid@sha256:c811f6948619b0a86e80df285197a61033d6b832b55e57397aac8de39e62e5b9",
     "id": "sha256:c811f6948619b0a86e80df285197a61033d6b832b55e57397aac8de39e62e5b9",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-mtcps-xau-calibrated-shadow",
     "base": "ghcr.io/bearflower/trading-btc-eth@sha256:c1f2b8ecfe9ac882a105ac04e98e50bcd06c45bae3a2b1f644ddcc0bf506d68c",
     "id": "sha256:c1f2b8ecfe9ac882a105ac04e98e50bcd06c45bae3a2b1f644ddcc0bf506d68c",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-grid-dashboard-exporter",
     "base": "ghcr.io/bearflower/trading-grid@sha256:1bec15721c6c8290f09608ce274d0048936792ee27eca9032b3e377e8181bfcb",
     "id": "sha256:1bec15721c6c8290f09608ce274d0048936792ee27eca9032b3e377e8181bfcb",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-grid-realtime",
     "base": "ghcr.io/bearflower/trading-grid@sha256:bfccf47c4ef16c35286182cd0ceecaab12bb7a932049be6b37685bb854bc5fbb",
     "id": "sha256:bfccf47c4ef16c35286182cd0ceecaab12bb7a932049be6b37685bb854bc5fbb",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "dashboard-api",
     "base": "ghcr.io/bearflower/trading-dashboard-api@sha256:89d5a2fbad00d5b9fdf1981536a6eb416631108d634fa83b72cbdb966ed5f589",
     "id": "sha256:89d5a2fbad00d5b9fdf1981536a6eb416631108d634fa83b72cbdb966ed5f589",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "ai-tuner-funding-schedule",
     "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:499524f1571e518f70acf949e240cfd2156fbe4c41a05adae9fe8fbbaab3847e",
     "id": "sha256:499524f1571e518f70acf949e240cfd2156fbe4c41a05adae9fe8fbbaab3847e",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "ai-tuner-snapshot",
     "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:a592be204c5e3cacaed985d9485c885910f97e262e57cba1e9c11bd55d3ca1cd",
     "id": "sha256:a592be204c5e3cacaed985d9485c885910f97e262e57cba1e9c11bd55d3ca1cd",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-market-cap",
     "base": "ghcr.io/bearflower/trading-hrs@sha256:5e5600654c24da7e1129513f001c08d5f98b4d1a5cba6f049399723dcac5c6ae",
     "id": "sha256:5e5600654c24da7e1129513f001c08d5f98b4d1a5cba6f049399723dcac5c6ae",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-grid-pg-projector",
     "base": "ghcr.io/bearflower/trading-grid@sha256:65713e9a0c7c50f13664483d8c615cf271033c43aef7fc9e878c8e54c4ec187c",
     "id": "sha256:65713e9a0c7c50f13664483d8c615cf271033c43aef7fc9e878c8e54c4ec187c",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-grid-notifier",
     "base": "ghcr.io/bearflower/trading-grid@sha256:9c5e16de96042846b12ef82128a2d3cf44737115e2da8a78fa2d9a8402ba20d5",
     "id": "sha256:9c5e16de96042846b12ef82128a2d3cf44737115e2da8a78fa2d9a8402ba20d5",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   },
   {
     "container": "trading_system-mtpcs-direction-shadow",
     "base": "ghcr.io/bearflower/trading-btc-eth@sha256:65ce532cdddff0d1ea01c69c7e2a8731ec538efeff3a533ff771976ce5d435bb",
     "id": "sha256:65ce532cdddff0d1ea01c69c7e2a8731ec538efeff3a533ff771976ce5d435bb",
-    "pull_ok": true
+    "pull_ok": true,
+    "live_clone_ok": true
   }
 ]

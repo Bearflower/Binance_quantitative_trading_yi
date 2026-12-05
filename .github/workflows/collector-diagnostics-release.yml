@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt -r ai_tuner/requirements.txt
-      - run: python -m pytest -q tests/test_scripts/test_collector_diagnostics_release.py tests/test_scripts/test_uid_prewarm_release.py tests/test_scripts/test_ai_tuner_budget_release.py tests/test_shared/test_utils.py tests/test_shared/test_retry_exception_diagnostics.py tests/test_shared/test_market_cap*.py tests/test_ai_tuner_mvp/test_inspection_log_severity.py tests/test_ai_tuner_mvp/test_funding_schedule*.py ai_tuner/tests/test_request_budget.py tests/test_shared/test_readonly_client.py
+      - run: python -m pytest -q tests/test_scripts/test_collector_diagnostics_release.py tests/test_scripts/test_daily_dec5_release.py tests/test_scripts/test_uid_prewarm_release.py tests/test_scripts/test_ai_tuner_budget_release.py tests/test_shared/test_utils.py tests/test_shared/test_retry_exception_diagnostics.py tests/test_shared/test_market_cap*.py tests/test_ai_tuner_mvp/test_inspection_log_severity.py tests/test_ai_tuner_mvp/test_funding_schedule*.py ai_tuner/tests/test_request_budget.py tests/test_shared/test_readonly_client.py
       - id: plan
         run: echo "matrix=$(python3 scripts/ai_tuner_budget_release.py --collector-diagnostics matrix)" >> "$GITHUB_OUTPUT"
   build:

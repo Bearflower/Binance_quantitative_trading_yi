@@ -45,7 +45,7 @@ DIAGNOSTIC_SCOPE = {'ai-tuner': ('ai-tuner',
  'dashboard-api': ('dashboard-api', ('shared/utils.py',), 'ghcr.io/bearflower/trading-dashboard-api'),
  'execution-facts': ('trading_system-execution-facts',
                      ('shared/utils.py',),
-                     'ghcr.io/bearflower/trading-hrs'),
+                     'ghcr.io/bearflower/trading-execution-facts'),
  'grid': ('trading_system-grid', ('shared/utils.py',), 'ghcr.io/bearflower/trading-grid'),
  'grid-dashboard-exporter': ('trading_system-grid-dashboard-exporter',
                              ('shared/utils.py',),
@@ -91,7 +91,9 @@ def use_collector_diagnostics_plan():
     TARGETS = DIAGNOSTIC_SCOPE
     PLAN_PATH = Path('deployment/collector-diagnostics/plan.json')
     paths = sorted({p for _, files, _ in TARGETS.values() for p in files})
-    BUNDLE_FILES = (str(PLAN_PATH), 'scripts/ai_tuner_budget_release.py', *paths, *AUDIT_FILES)
+    BUNDLE_FILES = (str(PLAN_PATH), 'scripts/ai_tuner_budget_release.py', *paths, *AUDIT_FILES,
+                    'deployment/daily-dec5/activate.py', 'deployment/ai-tuner-risk-alerts/activate.py',
+                    'scripts/deploy_full_regression.py', 'scripts/full_regression_build.py')
 
 
 UID_PROFILE = False
@@ -315,6 +317,10 @@ def clone_body(old, target, image, source, mount_sources=None):
     body.pop('MacAddress', None)
     env = dict(v.split('=', 1) for v in entries)
     env.update(target['environment'])
+    if DIAGNOSTIC_PROFILE and target['name'] in {'hrs','hrs-acceptance','execution-facts','market-cap'}:
+        for key in ('HRS_IMAGE_REVISION','HRS_RELEASE_SHA'):
+            if key in env:
+                env[key] = source
     body['Env'] = [k + '=' + v for k, v in env.items()]
     body['Labels'] = dict(body.get('Labels') or {}, **{'codex.server-inspection.source': source, 'org.opencontainers.image.revision': source})
     host = copy.deepcopy(old['HostConfig'])
@@ -465,6 +471,8 @@ class Release:
         require(sha256(__file__) == self.doc['files']['scripts/ai_tuner_budget_release.py'], 'executor mismatch')
         plan = read_plan(self.bundle / PLAN_PATH)
         self.rows = self.doc['targets']
+        if DIAGNOSTIC_PROFILE:
+            self.rows = sorted(self.rows, key=lambda r: ({'execution-facts': 0, 'hrs': 1}.get(r['name'], 2), r['name']))
         require(len(self.rows) == len(TARGETS) and {r['name'] for r in self.rows} == set(TARGETS), 'release target mismatch')
         for r in self.rows:
             t = next(t for t in plan['targets'] if t['name'] == r['name'])
@@ -591,7 +599,8 @@ class Release:
         self.save('protected.json', protected)
         self.audit('stage')
         prepared = []
-        for row in self.rows:
+        stage_rows = sorted(self.rows, key=lambda r: r['name'] == 'hrs') if DIAGNOSTIC_PROFILE else self.rows
+        for row in stage_rows:
             old = inspect(row['container'])
             require(old['Id'] == row['old_id'] and old['Image'] == row['old_image'] and old['State']['Running'], 'predecessor changed')
             if DIAGNOSTIC_PROFILE:
@@ -629,7 +638,29 @@ class Release:
             time.sleep(2)
         raise ReleaseError('candidate healthcheck timed out')
 
+    def hrs_support(self):
+        if not hasattr(self, '_hrs_support'):
+            spec = importlib.util.spec_from_file_location('diagnostic_daily_guard', self.bundle/'deployment/daily-dec5/activate.py')
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            self._hrs_support = module, module.load_driver()
+        return self._hrs_support
+
+    def verify_hrs(self, identifier):
+        module, driver = self.hrs_support()
+        module.generation(driver, identifier, self.state)
+
     def rollback(self, row, old, new_id):
+        if DIAGNOSTIC_PROFILE and row['name'] == 'hrs':
+            module, driver = self.hrs_support()
+            wrapped = {'old': old, 'new_id': new_id, 'spec': {
+                'name': 'hrs', 'container': row['container'], 'files': row['previous_hashes']}}
+            failures = module.rollback(driver, [wrapped], [wrapped], self.state, self.source)
+            restored = wrapped.get('rollback_replacement', old['Id'])
+            self.save('hrs-rollback.json', {'old_id': old['Id'], 'restored_id': restored,
+                                          'candidate_id': new_id, 'failures': failures})
+            require(not failures, 'HRS fresh-identity rollback failed')
+            return
         run('docker', 'update', '--restart=no', new_id)
         new = inspect(new_id)
         if new['State']['Running']:
@@ -648,6 +679,49 @@ class Release:
         restored = self.healthy(old['Id'])
         require(restored['Id'] == row['old_id'] and restored['Image'] == row['old_image'], 'rollback identity mismatch')
 
+    def reconcile_rollback(self, staged, failures):
+        ids = run('docker', 'ps', '-aq').split()
+        containers = json.loads(run('docker', 'inspect', *ids))
+        by_id = {c['Id']: c for c in containers}
+        for record in staged['targets']:
+            current = by_id.get(record['new_id'])
+            if current and current['State']['Status'] == 'created':
+                zero = r'0001-01-01T00:00:00(?:\.0{1,9})?Z'
+                require(not current['State']['Running'] and current['RestartCount'] == 0
+                        and current['State'].get('Pid') == 0
+                        and all(re.fullmatch(zero, current['State'].get(k, '')) for k in ('StartedAt','FinishedAt'))
+                        and current['Config']['Labels'].get('codex.server-inspection.source') == self.source,
+                        'unused rollback candidate provenance mismatch')
+                self.save('never-started-'+current['Id']+'.json', current)
+                run('docker', 'rm', current['Id'])
+        if failures:
+            return
+        ids = run('docker', 'ps', '-aq').split()
+        containers = json.loads(run('docker', 'inspect', *ids)); by_id = {c['Id']: c for c in containers}
+        retired = []
+        for record in staged['targets']:
+            for identifier in (record['new_id'], record['old_id']):
+                c = by_id.get(identifier)
+                if c and not c['State']['Running'] and c['HostConfig']['RestartPolicy']['Name'] == 'no':
+                    name = next(r['container'] for r in self.rows if r['name'] == record['name'])
+                    retired.append((c, name))
+        require(sha256(INVENTORY_FILE) == read_plan(self.bundle/PLAN_PATH)['inventory_sha256'], 'inventory drift during rollback')
+        spec = importlib.util.spec_from_file_location('rollback_inventory', INVENTORY_FILE)
+        inventory = importlib.util.module_from_spec(spec); spec.loader.exec_module(inventory)
+        registry = self.project/'.ops/container_retirements.json'
+        with (self.project/'.ops/container_retirements.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
+            document = json.loads(registry.read_text())
+            for c, successor in retired:
+                if not any(e['id'] == c['Id'] for e in document['entries']):
+                    document['entries'].append(inventory.lifecycle_entry(
+                        c, successor=successor, lifecycle='retired', reason='本次失败发布已由验证的恢复实例接替',
+                        evidence=str(self.state/'activation.json')))
+            _, _, issues = inventory.partition(containers, document)
+            require(not issues, 'rollback retirement inventory invalid')
+            private_write(registry, document)
+        self.save('rollback-retirements.json', {'retired_ids': [c['Id'] for c, _ in retired]})
+
     def verify_current(self, state):
         require(state['source'] == self.source and len(state['targets']) == len(TARGETS), 'incomplete active evidence')
         protected = json.loads((self.state / 'protected.json').read_text())
@@ -663,6 +737,8 @@ class Release:
             self.verify_clone(old, current, body, active=True)
             self.verify_mount(row, body)
             run('docker', 'exec', current['Id'], 'python', '-B', '-c', code_check(row))
+            if DIAGNOSTIC_PROFILE and row['name'] == 'hrs':
+                self.verify_hrs(current['Id'])
 
     def finalize(self):
         state = json.loads((self.state / 'activation.json').read_text())
@@ -691,6 +767,9 @@ class Release:
                 spec = row['mount_override']
                 require(tree_digest(spec['source']) == spec['tree_sha256'], 'code mount changed after stage')
                 self.verify_mount(row, json.loads((self.state / (row['name']+'-body.json')).read_text()))
+            if DIAGNOSTIC_PROFILE and row['name'] == 'execution-facts':
+                module, driver = self.hrs_support()
+                module.collector_idle(driver, old['Id'])
             originals[row['name']] = old
         attempted = []
         state = {'source': self.source, 'status': 'activating', 'targets': []}
@@ -706,6 +785,9 @@ class Release:
                         time.sleep(1)
                     slot = verify_funding_cutover()
                     self.save('funding-cutover.json', {'slot_epoch': slot, 'persisted_success': True})
+                if DIAGNOSTIC_PROFILE and row['name'] == 'execution-facts':
+                    module, driver = self.hrs_support()
+                    module.collector_idle(driver, old['Id'])
                 attempted.append((row, old, new_id))
                 state['targets'].append({'name': row['name'], 'old_id': old['Id'], 'new_id': new_id, 'phase': 'stopping'})
                 self.save('activation.json', state)
@@ -715,6 +797,8 @@ class Release:
                 run('docker', 'rename', new_id, row['container'])
                 run('docker', 'start', new_id)
                 current = self.healthy(new_id)
+                if DIAGNOSTIC_PROFILE and row['name'] == 'hrs':
+                    self.verify_hrs(new_id)
                 run('docker', 'exec', new_id, 'python', '-B', '-c', code_check(row))
                 logs = subprocess.run(['docker','logs','--since',current['State']['StartedAt'],new_id], text=True,capture_output=True,timeout=30)
                 self.save(row['name']+'-logs.json',dict(stdout=logs.stdout,stderr=logs.stderr,returncode=logs.returncode))
@@ -742,6 +826,12 @@ class Release:
                     failures.append({'name':row['name'], 'error_type':type(exc).__name__})
             state.update(status='failed', rollback_failures=failures)
             self.save('activation.json', state)
+            if DIAGNOSTIC_PROFILE:
+                try:
+                    self.reconcile_rollback(staged, failures)
+                except Exception as exc:
+                    state['rollback_cleanup_error'] = type(exc).__name__
+                    self.save('activation.json', state)
             raise
         state['status'] = 'runtime_verified'
         self.save('activation.json', state)

@@ -173,3 +173,89 @@ def test_staged_mount_drift_cannot_pass_activation_or_final_verification(tmp_pat
     release.verify_mount(row,body)
     (destination/'business.py').write_text('DRIFT')
     with pytest.raises(r.ReleaseError,match='staged code mount drift'):release.verify_mount(row,body)
+
+
+def test_hrs_rollback_delegates_fresh_identity_and_previous_source_checks(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    r=load();r.use_collector_diagnostics_plan()
+    release=object.__new__(r.Release);release.state=tmp_path;release.source='a'*40
+    old={'Id':'b'*64};row={'name':'hrs','container':'trading_system-hrs','previous_hashes':{'shared/utils.py':'old-sha'}}
+    seen=[]
+    def rollback(driver,rows,activated,state,source):
+        seen.extend(rows); rows[0]['rollback_replacement']='c'*64;return []
+    module=SimpleNamespace(rollback=rollback)
+    release.hrs_support=lambda:(module,object())
+    monkeypatch.setattr(r,'inspect',lambda _:dict(Id='c'*64,Image='old-image'))
+    release.rollback(row,old,'d'*64)
+    assert seen[0]['spec']['files']==row['previous_hashes']
+    assert json.loads((tmp_path/'hrs-rollback.json').read_text())['restored_id']=='c'*64
+
+
+def test_protocol_support_is_bundled_and_guard_is_not_just_container_health():
+    r=load();assert hasattr(r.Release,'verify_hrs')
+    r.use_collector_diagnostics_plan()
+    assert 'deployment/daily-dec5/activate.py' in r.BUNDLE_FILES
+    assert 'deployment/ai-tuner-risk-alerts/activate.py' in r.BUNDLE_FILES
+
+
+def test_hrs_generation_guard_is_mandatory_even_if_container_healthy(tmp_path):
+    from types import SimpleNamespace
+    r=load();release=object.__new__(r.Release);release.state=tmp_path
+    def denied(*args):raise r.ReleaseError('boot identity not verified')
+    release.hrs_support=lambda:(SimpleNamespace(generation=denied),object())
+    with pytest.raises(r.ReleaseError,match='boot identity'):release.verify_hrs('a'*64)
+
+
+@pytest.mark.parametrize('restart_count,allowed',[(0,True),(1,False)])
+def test_failed_rollout_only_cleans_never_started_own_candidates(tmp_path,monkeypatch,restart_count,allowed):
+    r=load();release=object.__new__(r.Release);release.state=tmp_path;release.source='f'*40
+    candidate={'Id':'a'*64,'RestartCount':restart_count,'State':{'Status':'created','Running':False,'Pid':0,
+        'StartedAt':'0001-01-01T00:00:00Z','FinishedAt':'0001-01-01T00:00:00Z'},
+        'Config':{'Labels':{'codex.server-inspection.source':release.source}}}
+    calls=[]
+    def run(*args,**kw):
+        calls.append(args)
+        if args[1]=='ps':return candidate['Id']
+        if args[1]=='inspect':return json.dumps([candidate])
+        return ''
+    monkeypatch.setattr(r,'run',run)
+    if allowed:release.reconcile_rollback({'targets':[{'new_id':candidate['Id']}]},['other failure'])
+    else:
+        with pytest.raises(r.ReleaseError,match='provenance'):release.reconcile_rollback({'targets':[{'new_id':candidate['Id']}]},['other failure'])
+    assert (('docker','rm',candidate['Id']) in calls) is allowed
+
+
+def test_forward_hrs_metadata_tracks_new_image_but_business_environment_is_preserved():
+    r=load();r.use_collector_diagnostics_plan()
+    row=next(x for x in r.read_plan(ROOT/r.PLAN_PATH)['targets'] if x['name']=='hrs')
+    old={'Id':row['old_id'],'Image':row['old_image'],'Name':'/'+row['container'],'State':{'Running':True},
+         'Config':{'Env':['HRS_IMAGE_REVISION='+'b'*40,'HRS_RELEASE_SHA='+'b'*40,'LOSS_CAP=6'],'Cmd':['python','main.py'],'Labels':{}},
+         'HostConfig':{'RestartPolicy':{'Name':'unless-stopped'},'Binds':[]},'Mounts':[],
+         'NetworkSettings':{'Networks':{}}}
+    body=r.clone_body(old,row,'sha256:'+'a'*64,'c'*40)
+    env=dict(v.split('=',1) for v in body['Env'])
+    assert env=={'HRS_IMAGE_REVISION':'c'*40,'HRS_RELEASE_SHA':'c'*40,'LOSS_CAP':'6'}
+
+
+def test_protocol_support_loads_from_complete_release_bundle_without_checkout(tmp_path):
+    import os,shutil,subprocess,sys
+    r=load();r.use_collector_diagnostics_plan()
+    bundle=tmp_path/'bundle'
+    for relative in r.BUNDLE_FILES:
+        target=bundle/relative;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(ROOT/relative,target)
+    code="import importlib.util;from pathlib import Path;s=importlib.util.spec_from_file_location('release',"+repr(str(bundle/'scripts/ai_tuner_budget_release.py'))+");r=importlib.util.module_from_spec(s);s.loader.exec_module(r);o=object.__new__(r.Release);o.bundle=Path("+repr(str(bundle))+");m,d=o.hrs_support();assert callable(m.generation) and callable(m.rollback) and callable(d.stopped_sources)"
+    env=dict(os.environ);env.pop('PYTHONPATH',None)
+    result=subprocess.run([sys.executable,'-I','-B','-c',code],cwd=tmp_path,env=env,capture_output=True,text=True)
+    assert result.returncode==0,result.stderr
+
+
+def test_rollback_inventory_hash_is_checked_before_loading_code(tmp_path,monkeypatch):
+    from unittest.mock import Mock
+    r=load();release=object.__new__(r.Release);release.bundle=tmp_path;release.rows=[]
+    monkeypatch.setattr(r,'run',lambda *a,**kw:'a'*64 if a[1]=='ps' else json.dumps([{'Id':'a'*64}]))
+    monkeypatch.setattr(r,'read_plan',lambda p:{'inventory_sha256':'b'*64})
+    monkeypatch.setattr(r,'sha256',lambda p:'c'*64)
+    loader=Mock(side_effect=AssertionError('drifted inventory must not execute'))
+    monkeypatch.setattr(r.importlib.util,'spec_from_file_location',loader)
+    with pytest.raises(r.ReleaseError,match='inventory drift'):release.reconcile_rollback({'targets':[]},[])
+    loader.assert_not_called()

@@ -23,9 +23,9 @@
     {
       "name": "hrs-acceptance",
       "container": "trading_system-hrs-acceptance",
-      "old_id": "0cbe128a5c6a2521da85312bfbe2410ffc799ad17578150ca8350ee3e8fec66a",
-      "old_image": "sha256:9c9d342110c374d95799cdb406aafae797853efd3b980ba3f622c1692429041c",
-      "base": "ghcr.io/bearflower/trading-hrs-acceptance@sha256:9c9d342110c374d95799cdb406aafae797853efd3b980ba3f622c1692429041c",
+      "old_id": "f7c38ccb9d16284156f261b8aad19e23a549b98a93fbcf9631e8ce64ec5608b1",
+      "old_image": "sha256:9a333b37e99865c647657ee391250319beca21815b67f0c5101db6d8d035007a",
+      "base": "ghcr.io/bearflower/trading-hrs-acceptance@sha256:9a333b37e99865c647657ee391250319beca21815b67f0c5101db6d8d035007a",
       "repository": "ghcr.io/bearflower/trading-hrs-acceptance",
       "files": [
         "shared/utils.py"
@@ -62,9 +62,9 @@
     {
       "name": "hrs",
       "container": "trading_system-hrs",
-      "old_id": "5fe98ebfa5a099e24903f8227ef65325c1d2fac8632763c5c77b65e9f0c6a61c",
-      "old_image": "sha256:670b44547f4aad0cffbdb00d2e2df80284389cbd391d19f3b10064c80d4c96ea",
-      "base": "ghcr.io/bearflower/trading-hrs@sha256:670b44547f4aad0cffbdb00d2e2df80284389cbd391d19f3b10064c80d4c96ea",
+      "old_id": "20e2ed837deb02158fee1468b55272f6eef4b4cb55ca78d76a7695a3a1a75da9",
+      "old_image": "sha256:ceb03fcaeece25ab86ccf6f511bf53691b7b7f3647c7ca4604e88184b21a2f3d",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:ceb03fcaeece25ab86ccf6f511bf53691b7b7f3647c7ca4604e88184b21a2f3d",
       "repository": "ghcr.io/bearflower/trading-hrs",
       "files": [
         "shared/utils.py",
@@ -121,10 +121,10 @@
     {
       "name": "execution-facts",
       "container": "trading_system-execution-facts",
-      "old_id": "583d97b1bcb96ab0b14b9acf36c3990cce23b8686645cc90d4c7c5b3683fe81a",
-      "old_image": "sha256:51454d5bd16426340f08a62b6c750236a1348b287637f78375ac4cc70c3a57c2",
-      "base": "ghcr.io/bearflower/trading-hrs@sha256:51454d5bd16426340f08a62b6c750236a1348b287637f78375ac4cc70c3a57c2",
-      "repository": "ghcr.io/bearflower/trading-hrs",
+      "old_id": "3dec0a7abc455818749e3e5c2ef2cd37f6045a5e8637fd83fd6ddf5d814a2f6b",
+      "old_image": "sha256:5e1f417ebeac86f781b11bf3278b6524103ec20c5bbb0a9547de198c22121aa4",
+      "base": "ghcr.io/bearflower/trading-execution-facts@sha256:5e1f417ebeac86f781b11bf3278b6524103ec20c5bbb0a9547de198c22121aa4",
+      "repository": "ghcr.io/bearflower/trading-execution-facts",
       "files": [
         "shared/utils.py"
       ],
