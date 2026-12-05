@@ -1,0 +1,7 @@
+# 文件型业务服务不能以控制台非空作为唯一验收依据
+
+68c67bb5发布中，HRS验收服务healthy，镜像与源码校验通过，但stdout/stderr均为空。统一启动日志规则误拒绝该正常文件型服务，触发全批回退；回退无失败，HRS以原镜像新身份恢复、旧boot保留，停用身份登记完成。连续8个封闭资金费槽位均有success，没有新增缺槽。
+
+仅对DIAG hrs-acceptance改用该服务原有真实产物/app/logs/hrs-acceptance.json验收：生成时刻不早于本次启动且带时区、database_snapshot_coherent=True、financial.status=READY且reasons=[]、source_error_type/code/phase均为空、performance_accepted=False。仍扫描控制台真实致命异常；其他服务仍要求非空业务日志。正向切换及verify_current/finalize都保存并复核文件业务证据，不能以旧文件或Docker healthy替代。
+
+资金费回退同时保护健康采集：每次等待及成功槽位查询后复查状态；明确unhealthy或退出可立即恢复，健康才执行安全窗/成功槽位门禁。查询异常或超时不等同服务故障，必须以实际健康证据决定，不捕获用户中断。原68不可变发布包未被在线修改。

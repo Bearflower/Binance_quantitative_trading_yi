@@ -259,3 +259,73 @@ def test_rollback_inventory_hash_is_checked_before_loading_code(tmp_path,monkeyp
     monkeypatch.setattr(r.importlib.util,'spec_from_file_location',loader)
     with pytest.raises(r.ReleaseError,match='inventory drift'):release.reconcile_rollback({'targets':[]},[])
     loader.assert_not_called()
+
+
+@pytest.mark.parametrize('change,valid', [({},True),({'database_snapshot_coherent':False},False),
+ ({'financial':{'status':'BLOCKED','reasons':['missing']}},False),({'source_error_code':'STALE'},False),
+ ({'performance_accepted':True},False),({'generated_at':'2026-12-05T11:59:00+00:00'},False),
+ ({'generated_at':'2026-12-05T12:01:00'},False)])
+def test_file_based_acceptance_proof_cannot_bypass_freshness_financial_or_performance(change,valid):
+    r=load();assert hasattr(r,'acceptance_report_verified')
+    report={'generated_at':'2026-12-05T12:01:00+00:00','database_snapshot_coherent':True,
+            'financial':{'status':'READY','reasons':[]},'performance_accepted':False}
+    report.update(change)
+    assert r.acceptance_report_verified(report,'2026-12-05T12:00:00Z') is valid
+
+
+@pytest.mark.parametrize('health,gate', [('healthy',True),('unhealthy',False),('starting',None)])
+def test_funding_rollback_protects_healthy_capture_without_blocking_known_failure(monkeypatch,health,gate):
+    r=load();r.use_collector_diagnostics_plan();release=object.__new__(r.Release);release.source='f'*40
+    row={'name':'ai-tuner-funding-schedule','container':'ai-tuner-funding-schedule'}
+    old={'Id':'a'*64,'Image':'sha256:'+'b'*64,'Name':'/old','State':{'Running':False},
+         'HostConfig':{'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0}}}
+    new={'Id':'c'*64,'Name':'/'+row['container'],'State':{'Running':True,'Health':{'Status':health}}}
+    row.update(old_id=old['Id'],old_image=old['Image'])
+    objects={old['Id']:old,new['Id']:new};calls=[]
+    def run(*args,**kwargs):
+        calls.append(args)
+        if args[1]=='stop':objects[args[-1]]['State']['Running']=False
+        if args[1]=='start':objects[args[-1]]['State']['Running']=True
+        if args[1]=='rename':objects[args[2]]['Name']='/'+args[3]
+        return ''
+    monkeypatch.setattr(r,'inspect',lambda ident:objects[ident]);monkeypatch.setattr(r,'run',run)
+    monkeypatch.setattr(r,'funding_cutover_window',lambda now:True)
+    monkeypatch.setattr(r,'verify_funding_cutover',lambda:calls.append(('funding_gate',)))
+    release.healthy=lambda ident:objects[ident]
+    if gate is None:
+        with pytest.raises(r.ReleaseError,match='health evidence'):release.rollback(row,old,new['Id'])
+        assert not calls
+    else:
+        release.rollback(row,old,new['Id'])
+        assert (('funding_gate',) in calls) is gate
+        if gate:assert calls[0]==('funding_gate',)
+        assert old['State']['Running'] is True
+
+
+@pytest.mark.parametrize('exited',[False,True])
+def test_funding_rollback_rechecks_health_while_waiting(monkeypatch,exited):
+    from unittest.mock import Mock
+    r=load();assert hasattr(r,'protect_funding_rollback')
+    states=iter([{'State':{'Running':True,'Health':{'Status':'healthy'}}},
+                 {'State':{'Running':not exited,'Health':{'Status':'unhealthy'}}}])
+    monkeypatch.setattr(r,'inspect',lambda ident:next(states))
+    monkeypatch.setattr(r,'funding_cutover_window',lambda now:False)
+    monkeypatch.setattr(r.time,'sleep',lambda delay:None)
+    gate=Mock();monkeypatch.setattr(r,'verify_funding_cutover',gate)
+    r.protect_funding_rollback('a'*64)
+    gate.assert_not_called()
+
+
+@pytest.mark.parametrize('unhealthy',[True,False])
+def test_funding_query_timeout_rechecks_real_health_instead_of_assuming_failure(monkeypatch,unhealthy):
+    import subprocess
+    r=load()
+    states=iter([{'State':{'Running':True,'Health':{'Status':'healthy'}}},
+                 {'State':{'Running':True,'Health':{'Status':'unhealthy' if unhealthy else 'healthy'}}}])
+    monkeypatch.setattr(r,'inspect',lambda ident:next(states))
+    monkeypatch.setattr(r,'funding_cutover_window',lambda now:True)
+    def timeout():raise subprocess.TimeoutExpired(['psql'],10)
+    monkeypatch.setattr(r,'verify_funding_cutover',timeout)
+    if unhealthy:r.protect_funding_rollback('a'*64)
+    else:
+        with pytest.raises(subprocess.TimeoutExpired):r.protect_funding_rollback('a'*64)

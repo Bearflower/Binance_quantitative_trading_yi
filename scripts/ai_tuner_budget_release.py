@@ -123,6 +123,22 @@ def use_uid_prewarm_plan():
 
 
 
+
+def acceptance_report_verified(report, started_at):
+    from datetime import datetime
+    try:
+        generated = datetime.fromisoformat(report['generated_at'].replace('Z','+00:00'))
+        started = datetime.fromisoformat(started_at.replace('Z','+00:00'))
+        financial = report['financial']
+        return (generated.utcoffset() is not None and started.utcoffset() is not None
+                and generated >= started and report.get('database_snapshot_coherent') is True
+                and financial.get('status') == 'READY' and financial.get('reasons') == []
+                and not any(report.get(k) for k in ('source_error_type','source_error_code','source_error_phase'))
+                and report.get('performance_accepted') is False)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def funding_cutover_window(now):
     # A late start at second 120 may run for 90 seconds. Leave time to restart
     # before the next five-minute slot, even with the 60-second stop grace.
@@ -143,6 +159,28 @@ def verify_funding_cutover():
     require(funding_cutover_window(after) and int(after // 300) * 300 == slot,
             'funding cutover window expired during verification')
     return slot
+
+
+
+def protect_funding_rollback(identifier):
+    while True:
+        current = inspect(identifier)
+        if not current['State']['Running']:
+            return
+        health = current['State'].get('Health', {}).get('Status')
+        if health == 'unhealthy':
+            return
+        require(health == 'healthy', 'funding rollback health evidence unavailable')
+        if funding_cutover_window(time.time()):
+            try:
+                verify_funding_cutover()
+            except (ReleaseError, subprocess.TimeoutExpired):
+                latest = inspect(identifier)
+                if not latest['State']['Running'] or latest['State'].get('Health', {}).get('Status') == 'unhealthy':
+                    return
+                raise
+            return
+        time.sleep(1)
 
 
 def uid_warm_fragment():
@@ -650,6 +688,17 @@ class Release:
         module, driver = self.hrs_support()
         module.generation(driver, identifier, self.state)
 
+    def verify_acceptance(self, identifier):
+        started = inspect(identifier)['State']['StartedAt']
+        deadline = time.monotonic()+600
+        while True:
+            report = json.loads(run('docker','exec',identifier,'cat','/app/logs/hrs-acceptance.json'))
+            if acceptance_report_verified(report, started):
+                self.save('acceptance-business.json', report)
+                return
+            require(time.monotonic() < deadline, 'fresh coherent acceptance business evidence unavailable')
+            time.sleep(3)
+
     def rollback(self, row, old, new_id):
         if DIAGNOSTIC_PROFILE and row['name'] == 'hrs':
             module, driver = self.hrs_support()
@@ -661,6 +710,9 @@ class Release:
                                           'candidate_id': new_id, 'failures': failures})
             require(not failures, 'HRS fresh-identity rollback failed')
             return
+        new = inspect(new_id)
+        if DIAGNOSTIC_PROFILE and row['container'] == 'ai-tuner-funding-schedule':
+            protect_funding_rollback(new_id)
         run('docker', 'update', '--restart=no', new_id)
         new = inspect(new_id)
         if new['State']['Running']:
@@ -739,6 +791,8 @@ class Release:
             run('docker', 'exec', current['Id'], 'python', '-B', '-c', code_check(row))
             if DIAGNOSTIC_PROFILE and row['name'] == 'hrs':
                 self.verify_hrs(current['Id'])
+            if DIAGNOSTIC_PROFILE and row['name'] == 'hrs-acceptance':
+                self.verify_acceptance(current['Id'])
 
     def finalize(self):
         state = json.loads((self.state / 'activation.json').read_text())
@@ -803,7 +857,11 @@ class Release:
                 logs = subprocess.run(['docker','logs','--since',current['State']['StartedAt'],new_id], text=True,capture_output=True,timeout=30)
                 self.save(row['name']+'-logs.json',dict(stdout=logs.stdout,stderr=logs.stderr,returncode=logs.returncode))
                 output=logs.stdout+'\n'+logs.stderr
-                require(logs.returncode==0 and output.strip() and not re.search(r'ModuleNotFoundError|permission denied|deadlock detected|Traceback',output,re.I),'business startup logs blocked')
+                require(logs.returncode==0 and not re.search(r'ModuleNotFoundError|permission denied|deadlock detected|Traceback',output,re.I),'business startup logs blocked')
+                if DIAGNOSTIC_PROFILE and row['name'] == 'hrs-acceptance':
+                    self.verify_acceptance(new_id)
+                else:
+                    require(output.strip(), 'business startup logs empty')
                 policy = old['HostConfig']['RestartPolicy']
                 restart = policy['Name'] or 'no'
                 if restart == 'on-failure' and policy['MaximumRetryCount']:

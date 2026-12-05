@@ -23,3 +23,5 @@
 补充：MTPCS方向影子实例存在只读/app/shared父挂载，stage已正确阻断镜像覆盖失效。在计划中登记唯一允许的挂载和旧树摘要；复制新版本目录，只替换utils.py，另外109文件保持不变。激活前和最终验收检查整个新旧树；回退继续引用原目录。不得修改原挂载目录或泛化放行其他代码挂载。
 
 并行244b69b2发布完成后，execution-facts/HRS/hrs-acceptance三个基线重新锁定；专用事实采集镜像仓库随实盘调整，所有20base重新pull并做真实配置clone预检。复用该发布既有generation/collector_idle/HRS fresh rollback保护：只更新已有HRS发布身份字段，不变更业务环境；HRS正向和验收需boot=1、observed>=2、negative=0；原进程已停时以原镜像创建新身份回退，原boot历史保留。失败时严格清理本任务零启动候选并登记被恢复实例接替的旧身份。所有被复用的控制模块纳入bundle摘要并有脱离项目checkout的导入测试。
+
+68尝试因HRS验收服务控制台为空被误拒，已完整回退且无回退失败；连续8个封闭资金费槽位success齐备。后继仅对该文件型服务复核新鲜、完整且financial READY/performance_accepted=False的JSON业务产物，不放过致命错误或使用旧报告；其余服务继续非空日志要求。健康funding的回退也逐轮复查安全窗口，明确故障不受success门禁阻碍，查询错误不伪判故障。fresh HRS身份重新锁定后发布。
