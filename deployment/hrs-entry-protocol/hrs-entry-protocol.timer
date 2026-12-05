@@ -1,9 +1,9 @@
 [Unit]
-Description=Persist HRS protocol coverage once per minute
+Description=Persist HRS protocol coverage every 30 seconds
 
 [Timer]
-OnBootSec=60
-OnUnitActiveSec=60
+OnBootSec=30
+OnUnitActiveSec=30
 AccuracySec=1
 Persistent=true
 Unit=hrs-entry-protocol.service

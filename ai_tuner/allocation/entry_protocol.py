@@ -65,6 +65,83 @@ def _validated_profile(boundary, account_id, start_ms):
     return profile
 
 
+
+def validated_terminal_stop(admission, events, *, account_id, cutoff_ms):
+    """Prove that a deleted producer cannot extend uncertainty past its stop.
+
+    A bare stopped declaration remains insufficient for this stronger use. The
+    immutable reviewer fact must retain the actual Docker identity and stopped
+    metadata matched to its admission, committed by the requested cutoff.
+    """
+    try:
+        a = normalize(dict(admission))
+        initial = a.get('runtime_metadata') or {}
+        if (a.get('account_id') != account_id or a.get('created_by') != REVIEWER
+                or not _hex(a.get('container_id')) or type(a.get('generation')) is not int
+                or a['generation'] <= 0 or not _hex(a.get('credential_fingerprint'))):
+            return None
+        _uuid(a['slot_id'])
+        if (any(initial.get(k) != a.get(k) for k in
+                ('container_id', 'account_id', 'slot_id', 'credential_fingerprint'))
+                or _ms(initial['started_at']) != _ms(a['producer_started_at'])):
+            return None
+        _uuid(initial['host_boot_id'])
+        if not _hex(initial.get('daemon_epoch')):
+            return None
+        stops = []
+        for original in events:
+            # Avoid decoding unrelated, potentially large negative payloads.
+            if (original.get('account_id') != account_id or str(original.get('slot_id')) != a['slot_id']
+                    or original.get('generation') != a['generation']
+                    or original.get('kind') != 'stopped'):
+                continue
+            e = normalize(dict(original))
+            observed, at = _ms(e['observed_at']), _ms(e['event_time'])
+            if observed > cutoff_ms:
+                continue
+            if (e.get('created_by') != REVIEWER or type(e.get('generation')) is not int
+                    or not _hex(e.get('event_key')) or observed < at):
+                return None
+            payload = e.get('payload') or {}
+            actual = payload.get('runtime_metadata') or {}
+            if (payload.get('container_id') != a['container_id'] or payload.get('restart_disabled') is not True
+                    or actual.get('running') is not False or actual.get('restart_disabled') is not True
+                    or actual.get('container_id') != a['container_id'] or actual.get('account_id') != account_id
+                    or actual.get('slot_id') != a['slot_id']
+                    or actual.get('credential_fingerprint') != a['credential_fingerprint']
+                    or actual.get('host_boot_id') != initial.get('host_boot_id')
+                    or actual.get('daemon_epoch') != initial.get('daemon_epoch')
+                    or _ms(actual['started_at']) != _ms(a['producer_started_at'])
+                    or _ms(actual['finished_at']) != at
+                    or not _ms(a['producer_started_at']) <= _ms(a['admitted_at']) <= at <= observed):
+                return None
+            stops.append(at)
+        if not stops:
+            return None
+        stop = min(stops)
+        # Terminal means no contrary live evidence, even learned after the
+        # certificate cutoff. Negative records can themselves retain a live
+        # Docker descriptor; ignoring them would excuse an actual revival.
+        for original in events:
+            if (original.get('account_id') != account_id or str(original.get('slot_id')) != a['slot_id']
+                    or original.get('generation') != a['generation']):
+                continue
+            at = _ms(normalize(original['event_time'], 'event_time'))
+            if at <= stop:
+                continue
+            payload = original.get('payload') or {}
+            if not isinstance(payload, dict):
+                payload = normalize(payload, 'payload')
+            actual = payload.get('runtime_metadata') or {}
+            if not isinstance(actual, dict):
+                actual = normalize(actual, 'runtime_metadata')
+            if original.get('kind') == 'observed' or actual.get('running') is True:
+                return None
+        return stop
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+        return None
+
+
 def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start_ms,
                       end_ms, cutoff_ms, reviewed_by='host-entry-protocol-reviewer-v2'):
     _require(all(type(v) is int for v in (start_ms, end_ms, cutoff_ms))
@@ -130,6 +207,12 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
                  and _ms(row['producer_started_at']) <= _ms(row['admitted_at']), 'unreviewed runtime')
         by_runtime[key] = row
         runtime_profiles[key] = own_profile
+    terminal_stops = {}
+    for key, admitted in by_runtime.items():
+        stop = validated_terminal_stop(admitted, evidence.get('events', []), account_id=account_id, cutoff_ms=cutoff_ms)
+        if stop is not None:
+            terminal_stops[key] = stop
+            retired_stops[key] = min(retired_stops.get(key, stop), stop)
     _require(any(str(r.get('profile_boundary_id')) == str(boundary_id) for r in admissions),
              'current reviewed runtime missing')
     by_boot = {}
@@ -160,6 +243,11 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
             left = payload.get('start_ms', at)
             right = payload.get('end_ms', max(cutoff_ms, at))
             _require(type(left) is int and type(right) is int and 0 <= left <= right, 'invalid gap')
+            # Preserve the original immutable interval; only its effective
+            # uncertainty horizon ends at a separately proven terminal stop.
+            key = (row.get('slot_id'), row.get('generation'))
+            if key in terminal_stops:
+                right = min(right, terminal_stops[key])
             _require(right < start_ms or left >= end_ms, 'runtime continuity lost')
             # A later generation is not part of this committed runtime prefix.
             # Only a well-formed reviewer interval proven wholly outside this
