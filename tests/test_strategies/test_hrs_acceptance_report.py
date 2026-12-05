@@ -1010,3 +1010,48 @@ async def test_technical_inventory_limit_rejects_before_loading_payloads(monkeyp
     with pytest.raises(ValueError, match='report_source_row_budget_exceeded'):
         await reporter._read_technical_slots(connection, START, NOW, ACCOUNT)
     assert not connection.queries
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('problem', ['stale', 'future', 'archive_hash'])
+async def test_known_acceptance_source_failures_retain_safe_reason_without_passing_gates(monkeypatch,problem):
+    from contextlib import asynccontextmanager
+    from strategies.hrs import acceptance_report as reporter
+    expected = ('equity_archive_parent_hash_mismatch' if problem=='archive_hash'
+                else 'reconciled_source_stale_or_noncausal')
+    through = NOW-timedelta(seconds=121) if problem=='stale' else NOW+timedelta(seconds=1) if problem=='future' else NOW
+    class Connection:
+        @asynccontextmanager
+        async def transaction(self,**kwargs):
+            assert kwargs==dict(isolation='repeatable_read',readonly=True)
+            yield
+        async def fetchrow(self,sql,*args):
+            if 'hrs_equity_segment' in sql:return dict(inception=START,opening_evidence={'account_flat_anchor_certified':True})
+            if 'hrs_loss_gate_state' in sql:return dict(version=1,ledger_state={'as_of':through.isoformat()})
+            raise AssertionError(sql)
+        async def fetch(self,sql,*args):return []
+    @asynccontextmanager
+    async def acquire():yield Connection()
+    async def integrity(*args):pass
+    async def economic(*args,**kwargs):return {}
+    async def evidence(*args,**kwargs):return []
+    async def archives(*args,**kwargs):
+        yield dict(payload={'result':{'ledger_version':1}},evidence_sha256='0'*64)
+    monkeypatch.setattr(reporter,'require_income_integrity',integrity)
+    monkeypatch.setattr(reporter,'read_monthly_economic_report',economic)
+    monkeypatch.setattr(reporter,'_bounded_source_rows',archives)
+    monkeypatch.setattr(reporter,'_read_evidence',evidence)
+    report=await reporter.build_report(SimpleNamespace(pool=SimpleNamespace(acquire=acquire)),as_of=NOW,account_id=ACCOUNT)
+    assert report['source_error_type']=='ValueError'
+    assert report.get('source_error_code')==expected
+    assert report.get('source_error_phase')==('equity_archive' if problem=='archive_hash' else 'financial_source')
+    assert report['database_snapshot_coherent'] is False
+    assert report['status']=='PENDING' and report['technical']['status']=='NOT_READY'
+    assert report['financial']['status']=='PENDING' and report['performance_accepted'] is False
+    assert all(sample['net_income_usdt'] is None for sample in report['financial']['samples'])
+
+
+def test_acceptance_source_diagnostic_codes_never_echo_unknown_exception_messages():
+    from strategies.hrs.acceptance_report import _source_error_code
+    assert _source_error_code(ValueError('account_or_database_pool_unavailable'))=='account_or_database_pool_unavailable'
+    for message in ('postgresql://user:private-password@host/database','private_api_key','reconciled_source_stale_or_noncausal: private account'):
+        assert _source_error_code(ValueError(message)) is None

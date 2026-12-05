@@ -170,11 +170,21 @@ def rollback_targets(rows, activated, state, source):
     return failures
 
 
-def main():
+def release_images(plan, ai_image, hrs_image, images=None):
+    expected = {spec['name'] for spec in plan['services']}
+    defaults = {'hrs': hrs_image, 'ai-tuner': ai_image}
+    selected = ({name: defaults[name] for name in expected if name in defaults}
+                if images is None else dict(images))
+    require(set(selected) == expected and all(isinstance(v, str) and v for v in selected.values()),
+            'reviewed release image mapping incomplete or expanded')
+    return selected
+
+
+def main(*, images=None):
     source,ai_image,hrs_image,run_number,run_id,attempt=sys.argv[1:]
     require(bool(re.fullmatch('[a-f0-9]{40}',source)),'发布 SHA 无效')
     plan=json.loads((BUNDLE/PLAN_RELATIVE).read_text())
-    images={"hrs":hrs_image,"ai-tuner":ai_image}
+    images=release_images(plan,ai_image,hrs_image,images)
     deploy_id=f'{(int(run_number)<<8)|int(attempt):08X}'
     state=ROOT/'.releases'/(STATE_PREFIX+source)
     state.mkdir(mode=0o700,parents=True,exist_ok=False)

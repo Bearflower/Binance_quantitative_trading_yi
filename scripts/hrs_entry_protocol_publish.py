@@ -24,6 +24,7 @@ _spec = importlib.util.spec_from_file_location('_host_entry_protocol_certificate
 _certificate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_certificate)
 build_certificate = _certificate.build_certificate
+validated_terminal_stop = _certificate.validated_terminal_stop
 
 CAPTURE_AUDIT_SQL = """
 WITH expected(rel,name,bits,fn) AS (VALUES
@@ -130,6 +131,8 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
         prior_negative = any(e['slot_id'] == a['slot_id'] and e['generation'] == a['generation']
             and e['kind'] in ('missing','source_denied','continuity_gap') for e in runtime['events'])
         if d is None:
+            if validated_terminal_stop(a, runtime['events'], account_id=account, cutoff_ms=_ms(now)) is not None:
+                continue
             _event(session, account, a, 'missing', now, start_ms=last_seen(a)); denied=True;continue
         if not d['running']:
             if d['restart_disabled']:
@@ -159,8 +162,12 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
         previous = max(predecessors, key=lambda a: a['generation']) if predecessors else None
         if previous:
             stopped = by_id.get(previous['container_id'])
-            if (not stopped or stopped['running'] or not stopped['restart_disabled']
-                or _ms(stopped['finished_at']) > _ms(d['started_at'])):
+            if stopped is None:
+                finish = validated_terminal_stop(previous, runtime['events'], account_id=account, cutoff_ms=_ms(now))
+                if finish is None or finish > _ms(d['started_at']):
+                    denied=True;continue
+            elif (stopped['running'] or not stopped['restart_disabled']
+                    or _ms(stopped['finished_at']) > _ms(d['started_at'])):
                 denied=True;continue
         generation = previous['generation'] + 1 if previous else 1
         session.execute('INSERT INTO trading.entry_protocol_runtime_admission '

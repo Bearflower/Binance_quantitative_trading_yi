@@ -12,8 +12,10 @@ AI_CONSUMER = ('strategies/hrs/entry_protocol_contract.py',)
 HRS = tuple('strategies/hrs/'+name+'.py' for name in
             ('api_client','executor','strategy','main','entry_capture','entry_protocol_runtime'))
 HRS_BACKGROUND = ('strategies/hrs/historical_read_budget.py','strategies/hrs/equity_service.py')
-FILES = {'hrs': set(COMMON+HRS+HRS_BACKGROUND), 'ai-tuner': set(COMMON+AI_CONSUMER)}
-SERVICES = {'hrs':'trading_system-hrs','ai-tuner':'ai-tuner'}
+ACCEPTANCE = ('strategies/hrs/acceptance_report.py',)
+FILES = {'hrs': set(COMMON+HRS+HRS_BACKGROUND+ACCEPTANCE), 'ai-tuner': set(COMMON+AI_CONSUMER),
+         'hrs-acceptance': set(ACCEPTANCE)}
+SERVICES = {'hrs':'trading_system-hrs','ai-tuner':'ai-tuner','hrs-acceptance':'trading_system-hrs-acceptance'}
 SLOT_KEY = 'HRS_ENTRY_PROTOCOL_SLOT'
 UNTOUCHED = {'shared/binance_api.py','shared/order_submission_authorization.py',
              'shared/entry_risk_policy.py','strategies/hrs/decision_capture.py',
@@ -30,11 +32,12 @@ def validate(plan):
             and all(isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for h in guards.values()),
             'invalid untouched guard manifest')
     require(re.fullmatch('[a-f0-9]{64}',plan.get('permission_manifest_sha256','')), 'invalid permission manifest pin')
-    require(len(plan['services'])==2 and {s['name'] for s in plan['services']}==set(SERVICES),'exact two-service scope required')
+    require(len(plan['services'])==3 and {s['name'] for s in plan['services']}==set(SERVICES),'exact three-service scope required')
     for spec in plan['services']:
         name=spec['name']
         require(spec['container']==SERVICES[name] and re.fullmatch('[a-f0-9]{64}',spec['container_id']),'invalid predecessor identity')
-        require(re.fullmatch('ghcr.io/bearflower/trading-'+name+'@sha256:[a-f0-9]{64}',spec['base_image']),'immutable base required')
+        base_name = '(?:hrs|hrs-acceptance)' if name == 'hrs-acceptance' else name
+        require(re.fullmatch('ghcr.io/bearflower/trading-'+base_name+'@sha256:[a-f0-9]{64}',spec['base_image']),'immutable base required')
         require(set(spec['files'])==FILES[name],'unreviewed source scope')
         require(all(h is None or isinstance(h,str) and re.fullmatch('[a-f0-9]{64}',h) for h in spec['files'].values()),'invalid predecessor source pin')
         require(not spec.get('source_removals'),'mount removal prohibited')

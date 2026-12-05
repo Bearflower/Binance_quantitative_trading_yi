@@ -4,8 +4,8 @@
     {
       "name": "hrs",
       "container": "trading_system-hrs",
-      "container_id": "20eea2acdc88f548c8fd5e01bd711d3e51dc2ec6e67a145ef32a9c1a906677fc",
-      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:9418d7fae0cc0d6f1643ae4fbce1cfbe8f87385f561b62f5fb8f304f5ca2a843",
+      "container_id": "d6cb9a543aa6e4452b85e9a904cb75d1d7af507d49e5c3beb1fa8d6d02d8bb26",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:e490fc0be4a3a6354ba38ac2ed8953f9506f83a40233ed8c92022c2be92cf7cf",
       "files": {
         "strategies/hrs/api_client.py": "9719489295ff9e6ece12cdf0e35dbdd012a161f9831ebadc6acf6f354c272382",
         "strategies/hrs/executor.py": "985337a28b7d36aafc382ab34f9b9e5c8e6d2e11b380957f817d2ed8cae685fc",
@@ -13,10 +13,11 @@
         "strategies/hrs/main.py": "db0b979610297d2e6fadbb0aafd70990f4621b83de4d21862c72f237132c4078",
         "strategies/hrs/entry_capture.py": "37f62b2159d57d7f96d9b7f9d3965f1273ec547e59b67088a4a9e686337fcb58",
         "strategies/hrs/entry_protocol_runtime.py": "105f3e32cb13a81127a927952410aae75e3234dc04a74d70c48e5c229f6330bd",
-        "ai_tuner/allocation/activity_evidence.py": "21193f9b3e27a782fdefb4db0768f6f583d408e7f39eb561ae6e3f9754cf9ea7",
-        "ai_tuner/allocation/entry_protocol.py": "c225d4b84f3e06b1a76fe4e6f7c64be7f2b198cd42c46343bae323a17ebeedaa",
+        "ai_tuner/allocation/activity_evidence.py": "8ea89d6a570d6ddd97a88510e5f03aba2c430e2cf5b42c2bd768e60701f985a4",
+        "ai_tuner/allocation/entry_protocol.py": "49a05cb1e85f5f906e053daa6b8970305231dabb9c020242e4c470dad61a9955",
         "strategies/hrs/historical_read_budget.py": "a62ade5b8f2af89fbefc9cbeb9888137b45579660997ba8164334af2871dbd54",
-        "strategies/hrs/equity_service.py": "1329a867a9a7636e9b1fb22dcbdd0c971d58a64f2965bc9c99208182d8b89c1d"
+        "strategies/hrs/equity_service.py": "1329a867a9a7636e9b1fb22dcbdd0c971d58a64f2965bc9c99208182d8b89c1d",
+        "strategies/hrs/acceptance_report.py": "3120f5945f178f230972533e4c9725311fc30422599917e9130da768d9c0746e"
       },
       "runtime_env": {
         "HRS_ENTRY_PROTOCOL_SLOT": "a5af8994-9a12-5d87-bbd8-4b1963a8a5df"
@@ -25,12 +26,22 @@
     {
       "name": "ai-tuner",
       "container": "ai-tuner",
-      "container_id": "f3a2191d01840d279ac8410fc68252214730590eb6d0caa45df0a10cafe516d0",
-      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:0073fdbac7f48595d717808ec25b16c660bb8f9ab178398bf24cd3ae2408d9c8",
+      "container_id": "41696ab32fdfca2093b68c392e43458184a7c931de58dc3519b44939542abbfd",
+      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:dbd89bec2b84faf139dbeeb82c47095082944257d3b9a6384e6ded7dca23adb4",
       "files": {
-        "ai_tuner/allocation/activity_evidence.py": "21193f9b3e27a782fdefb4db0768f6f583d408e7f39eb561ae6e3f9754cf9ea7",
-        "ai_tuner/allocation/entry_protocol.py": "c225d4b84f3e06b1a76fe4e6f7c64be7f2b198cd42c46343bae323a17ebeedaa",
+        "ai_tuner/allocation/activity_evidence.py": "8ea89d6a570d6ddd97a88510e5f03aba2c430e2cf5b42c2bd768e60701f985a4",
+        "ai_tuner/allocation/entry_protocol.py": "49a05cb1e85f5f906e053daa6b8970305231dabb9c020242e4c470dad61a9955",
         "strategies/hrs/entry_protocol_contract.py": "288bdd496af666e8f7c179b9f6cc483f8e413f821f247c303235cf019e021cba"
+      },
+      "runtime_env": {}
+    },
+    {
+      "name": "hrs-acceptance",
+      "container": "trading_system-hrs-acceptance",
+      "container_id": "def55cf0e76d8cb1969b830fb82bef64234bb973206685e70e91b44b50fa6917",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:a83b3dc3e95ebcbbfdc11ba0c60342da13df80c0c9da96c4b94297058162a45b",
+      "files": {
+        "strategies/hrs/acceptance_report.py": "3120f5945f178f230972533e4c9725311fc30422599917e9130da768d9c0746e"
       },
       "runtime_env": {}
     }

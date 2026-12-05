@@ -1065,14 +1065,25 @@ def _source_digest(payload):
     return digest.hexdigest()
 
 
+SOURCE_ERROR_CODES = frozenset({
+    'account_or_database_pool_unavailable', 'reconciled_source_stale_or_noncausal',
+    'equity_archive_parent_hash_mismatch', 'report_source_budget_configuration_invalid',
+    'report_source_payload_budget_exceeded', 'report_source_row_budget_exceeded',
+    'report_retained_evidence_budget_exceeded', 'report_parent_payload_budget_exceeded',
+    'report_source_structure_budget_exceeded',
+})
+SOURCE_ERROR_PHASES = frozenset({
+    'configuration', 'income_integrity', 'technical_evidence', 'financial_source',
+    'lifecycle_evidence', 'economic_report', 'equity_archive', 'funding_reference',
+    'financial_reconciliation', 'budget_sources',
+})
+
+
 def _source_error_code(exc):
-    # 只输出内部固定诊断码；数据库异常文本可能携带连接或业务信息。
-    known = {'report_source_budget_configuration_invalid',
-             'report_source_payload_budget_exceeded', 'report_source_row_budget_exceeded',
-             'report_retained_evidence_budget_exceeded', 'report_parent_payload_budget_exceeded',
-             'report_source_structure_budget_exceeded'}
+    # Only exact internal constants are reportable; arbitrary exception arguments
+    # can contain database credentials or business data and must stay private.
     code = exc.args[0] if exc.args else None
-    return code if isinstance(code, str) and code in known else None
+    return code if isinstance(code, str) and code in SOURCE_ERROR_CODES else None
 
 
 def _source_payload_bytes(row):
@@ -1286,6 +1297,7 @@ async def build_report(db, *, as_of=None, account_id=None):
     result = dict(report_version='hrs-continuous-acceptance-v1', generated_at=now.isoformat(),
                   account_id=account, database_snapshot_coherent=False, performance_accepted=False)
     technical = None
+    source_phase = 'configuration'
     financial = reconcile_lifecycles([], [], [], {}, account_id=account,
                                     inception=now, through=now)
     try:
@@ -1297,9 +1309,12 @@ async def build_report(db, *, as_of=None, account_id=None):
                 # Ingestion commits pending before touching facts and commits
                 # the facts and completion together. A concurrent write is
                 # therefore either invisible, blocked, or fully visible here.
+                source_phase = 'income_integrity'
                 await require_income_integrity(connection, account)
                 start = now.replace(minute=0, second=0, microsecond=0)-timedelta(hours=24)
+                source_phase = 'technical_evidence'
                 slots, order_modes, bad_hours = await _read_technical_slots(connection, start, now, account)
+                source_phase = 'financial_source'
                 anchor = await connection.fetchrow('SELECT inception,opening_evidence FROM trading.hrs_equity_segment WHERE account_id=$1', account)
                 stored = await connection.fetchrow('SELECT ledger_state,version FROM trading.hrs_loss_gate_state WHERE account_id=$1', account)
                 inception = _time(anchor['inception']) if anchor else start
@@ -1307,20 +1322,25 @@ async def build_report(db, *, as_of=None, account_id=None):
                 fills = [dict(r) for r in await connection.fetch('''SELECT account_id,symbol,trade_id,order_id,side,qty,price,commission,commission_asset,realized_pnl,trade_time_utc
                     FROM trading.execution_fact_fill WHERE account_id=$1 AND trade_time_utc >= $2 AND trade_time_utc <= $3''', account, query_start, now)]
                 owners = [dict(r) for r in await connection.fetch('SELECT account_id,symbol,order_id,strategy,executed_at FROM trading.trade_records WHERE account_id=$1 AND order_id=ANY($2::text[])', account, sorted({str(f['order_id']) for f in fills}))]
+                source_phase = 'technical_evidence'
                 technical = _finish_technical(slots, start, start + timedelta(hours=24), account,
                                               fills, owners, order_modes, bad_hours)
+                source_phase = 'financial_source'
                 if anchor and stored:
                     through = _time(_object(stored['ledger_state'])['as_of'])
                     if not inception <= through <= now or (now-through).total_seconds() > 120:
                         raise ValueError('reconciled_source_stale_or_noncausal')
                     proof = _object(anchor['opening_evidence'])
+                    source_phase = 'lifecycle_evidence'
                     lifecycle_evidence = await _read_evidence(connection, LIFECYCLE_EVIDENCE_SQL, inception, through)
                     incomes = [dict(r) for r in await connection.fetch('''SELECT account_id,symbol,trade_id,tran_id,income_type,income,asset,event_time_utc
                         FROM trading.execution_fact_income WHERE account_id=$1 AND event_time_utc > $2 AND event_time_utc <= $3
                         AND income_type=ANY($4::text[])''', account, inception, through, list(INCOME_TYPES))]
+                    source_phase = 'economic_report'
                     economic = await read_monthly_economic_report(_Reader(connection), account,
                         int(inception.timestamp()*1000)+1, int(through.timestamp()*1000)+1,
                         include_reviewed_overrides=True, include_derived_attribution=True)
+                    source_phase = 'equity_archive'
                     archive = None
                     async for candidate in _bounded_source_rows(connection,
                         '''SELECT payload,evidence_sha256,available_at FROM trading.hrs_equity_evidence
@@ -1338,11 +1358,13 @@ async def build_report(db, *, as_of=None, account_id=None):
                             raise ValueError('equity_archive_parent_hash_mismatch')
                         publication=raw.get('capture',{}).get('funding_publication',{})
                         if 'forecasts_ref' in publication:
+                            source_phase = 'funding_reference'
                             cutoff=validate_forecasts_ref(publication['forecasts_ref'],account_id=account)
                             funding_count=await connection.fetchval(COUNT_SQL,account,cutoff)
                             funding_rows=await connection.fetch(ROWS_SQL,account,cutoff)
                             resolve_evidence_forecasts(archive,funding_rows,account_id=account,
                                 expected_count=funding_count,collect=False)
+                    source_phase = 'financial_reconciliation'
                     economic = _apply_verified_funding(economic, archive, account_id=account,
                         inception=inception, through=through, fills=fills, orders=owners,
                         opening_inventory=proof.get('opening_inventory', ()),
@@ -1356,6 +1378,7 @@ async def build_report(db, *, as_of=None, account_id=None):
                     financial['income_coverage_gaps'] = economic.get('coverage_gaps', [])
                     financial['reviewed_flatten_fills'] = [dict(symbol=symbol, trade_id=str(trade_id), strategy=owner)
                         for (symbol, trade_id), owner in sorted(reviews.items())]
+                    source_phase = 'budget_sources'
                     budget_archives = await _read_budget_sources(connection,financial,lifecycle_evidence,account,through)
                     if budget_archives:
                         _refresh_sample_engineering(financial,lifecycle_evidence,through,account,budget_archives)
@@ -1363,6 +1386,7 @@ async def build_report(db, *, as_of=None, account_id=None):
                 result['database_snapshot_coherent'] = True
     except Exception as exc:
         result['source_error_type'] = type(exc).__name__
+        result['source_error_phase'] = source_phase
         code = _source_error_code(exc)
         if code:
             result['source_error_code'] = code

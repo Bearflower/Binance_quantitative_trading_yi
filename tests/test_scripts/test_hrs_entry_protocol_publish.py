@@ -227,3 +227,71 @@ def test_hourly_cadence_does_not_apply_to_explicit_manual_intervals():
     proof=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225600500,cutoff_ms=1767225780000)
     f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=proof))
     assert run(m,db,d)['status']=='PUBLISHED'
+
+
+def stopped_predecessor_fixture():
+    from tests.test_allocation_remediation.test_entry_protocol import terminal_stop_fixture
+    facts,runtime=terminal_stop_fixture()
+    _,_,d=fixture()
+    current=runtime['admissions'][1]
+    d.update(container_id=current['container_id'],started_at=current['producer_started_at'])
+    runtime['admissions'][1]['runtime_metadata']=copy.deepcopy(d)
+    runtime['events'][1].update(event_time='2026-01-01T00:03:00Z',observed_at='2026-01-01T00:03:00Z')
+    return facts,runtime,d
+
+
+def test_cleaned_stopped_predecessor_reuses_durable_proof_without_new_missing():
+    m=module();f,r,d=stopped_predecessor_fixture();db=DB(f,r)
+    result=m._observe(db,Host([d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000)
+    assert result is None
+    assert not any("E'missing'" in sql for kind,sql in db.calls if kind=='execute')
+
+
+def test_deleted_runtime_without_terminal_stop_is_still_denied():
+    m=module();f,r,d=stopped_predecessor_fixture();r['events']=r['events'][1:];db=DB(f,r)
+    assert m._observe(db,Host([d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000)=='runtime_continuity_unproven'
+    assert any("E'missing'" in sql for kind,sql in db.calls if kind=='execute')
+
+
+def test_absent_stopped_predecessor_can_rearm_only_after_its_proven_finish():
+    m=module();f,r,d=stopped_predecessor_fixture();r['admissions']=r['admissions'][:1];r['boots']=r['boots'][:1];r['events']=r['events'][:1];db=DB(f,r)
+    m._observe(db,Host([d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000)
+    assert any('INSERT INTO trading.entry_protocol_runtime_admission' in sql for kind,sql in db.calls if kind=='execute')
+
+
+def test_observer_timer_uses_30_second_cadence_without_relaxing_proof_horizon():
+    text=(ROOT/'deployment/hrs-entry-protocol/hrs-entry-protocol.timer').read_text()
+    assert 'OnUnitActiveSec=30' in text and 'OnBootSec=30' in text
+
+
+def test_healthy_120112ms_observation_gap_remains_a_real_continuity_denial():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    r['events'][0].update(event_time='2026-01-01T00:00:59.888Z',observed_at='2026-01-01T00:00:59.888Z')
+    assert m._observe(db,Host([d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000)=='runtime_continuity_unproven'
+    assert any("E'continuity_gap'" in sql for kind,sql in db.calls if kind=='execute')
+
+
+@pytest.mark.parametrize('bad',['creator','container','restart','finish','start','host'])
+def test_deleted_predecessor_cannot_rearm_using_forged_terminal_proof(bad):
+    m=module();f,r,d=stopped_predecessor_fixture()
+    r['admissions']=r['admissions'][:1];r['boots']=r['boots'][:1];r['events']=r['events'][:1]
+    stop=r['events'][0];actual=stop['payload']['runtime_metadata']
+    if bad=='creator':stop['created_by']='trading_user'
+    elif bad=='container':actual['container_id']='b'*64
+    elif bad=='restart':actual['restart_disabled']=False
+    elif bad=='finish':actual['finished_at']='2026-01-01T00:00:02Z'
+    elif bad=='start':actual['started_at']='2026-01-01T00:00:01Z'
+    elif bad=='host':actual['host_boot_id']=str(UUID(int=99))
+    db=DB(f,r)
+    assert m._observe(db,Host([d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000)=='runtime_continuity_unproven'
+    assert not any('INSERT INTO trading.entry_protocol_runtime_admission' in sql for kind,sql in db.calls if kind=='execute')
+
+
+def test_missing_retired_container_with_later_live_negative_cannot_reuse_stop():
+    m=module();f,r,d=stopped_predecessor_fixture();stop=r['events'][0];admission=r['admissions'][0]
+    r['events'].append(dict(stop,id=3,kind='continuity_gap',event_time='2026-01-01T00:00:02Z',
+        observed_at='2026-01-01T00:00:02Z',event_key='e'*64,payload=dict(container_id=admission['container_id'],
+        runtime_metadata=dict(admission['runtime_metadata'],running=True,restart_disabled=False))))
+    db=DB(f,r)
+    assert m._observe(db,Host([d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000)=='runtime_continuity_unproven'
+    assert any("E'missing'" in sql for kind,sql in db.calls if kind=='execute')

@@ -332,3 +332,110 @@ def test_old_creation_certificate_is_retained_for_released_carryin_never_submitt
     monkeypatch.setattr(reader,'_approved_protocols',lambda facts,account,runtime,**kwargs:scoped(facts,account,runtime))
     oracle=reader.project_activity_evidence([reservation],[observation],[],[],facts,'default',base+2000,base+3000,['hrs'],runtime_evidence=runtime)['hrs']
     assert row==oracle
+
+
+def terminal_stop_fixture():
+    facts,runtime=fixture()
+    a=runtime['admissions'][0];profile=facts[0]['payload']
+    metadata=dict(container_id=a['container_id'],account_id=a['account_id'],slot_id=a['slot_id'],
+        started_at=a['producer_started_at'],host_boot_id=profile['host_boot_id'],
+        daemon_epoch=profile['daemon_epoch'],credential_fingerprint=a['credential_fingerprint'])
+    a['runtime_metadata']=copy.deepcopy(metadata)
+    stopped=dict(metadata,running=False,restart_disabled=True,finished_at='2026-01-01T00:00:01Z')
+    event=dict(id=1,account_id='default',slot_id=a['slot_id'],generation=1,kind='stopped',
+        event_time=stopped['finished_at'],observed_at='2026-01-01T00:00:01Z',event_key='b'*64,
+        payload=dict(container_id=a['container_id'],restart_disabled=True,runtime_metadata=stopped),created_by='entry_protocol_reviewer')
+    runtime['events']=[event]
+    current=dict(a,id=2,generation=2,container_id='e'*64,producer_started_at='2026-01-01T00:00:02Z',admitted_at='2026-01-01T00:00:02Z')
+    runtime['admissions'].append(current)
+    runtime['boots'].append(dict(runtime['boots'][0],generation=2,boot_id=str(UUID(int=4)),claimed_at=current['admitted_at']))
+    runtime['events'].append(dict(event,id=2,generation=2,kind='observed',event_time='2026-01-01T00:00:05Z',observed_at='2026-01-01T00:00:05Z',event_key='c'*64,payload={}))
+    return facts,runtime
+
+
+def build_after_stop(facts,runtime):
+    from ai_tuner.allocation.entry_protocol import build_certificate
+    return build_certificate(facts,runtime,account_id='default',boundary_id=1,
+        start_ms=1767225603000,end_ms=1767225604000,cutoff_ms=1767225725000)
+
+
+def test_future_generation_certificate_bounds_late_missing_to_proven_terminal_stop():
+    facts,runtime=terminal_stop_fixture()
+    event=runtime['events'][0]
+    runtime['events'].append(dict(event,id=3,kind='missing',event_time='2026-01-02T00:00:00Z',
+        observed_at='2026-01-02T00:00:00Z',event_key='d'*64,payload=dict(start_ms=1767225600000,end_ms=1767312000000)))
+    assert build_after_stop(facts,runtime)['intent_count']==0
+
+
+@pytest.mark.parametrize('bad',['creator','container','restart','running','finish','start','host','epoch','credential','late_proof','partial'])
+def test_forged_or_uncommitted_terminal_stop_cannot_clip_negative_history(bad):
+    facts,runtime=terminal_stop_fixture();stop=runtime['events'][0];meta=stop['payload']['runtime_metadata']
+    if bad=='creator':stop['created_by']='trading_user'
+    elif bad=='container':meta['container_id']='a'*64
+    elif bad=='restart':meta['restart_disabled']=False
+    elif bad=='running':meta['running']=True
+    elif bad=='finish':meta['finished_at']='2026-01-01T00:00:02Z'
+    elif bad=='start':meta['started_at']='2026-01-01T00:00:01Z'
+    elif bad=='host':meta['host_boot_id']=str(UUID(int=88))
+    elif bad=='epoch':meta['daemon_epoch']='a'*64
+    elif bad=='credential':meta['credential_fingerprint']='f'*64
+    elif bad=='late_proof':stop['observed_at']='2026-01-02T00:00:00Z'
+    elif bad=='partial':stop['payload'].pop('runtime_metadata')
+    runtime['events'].append(dict(stop,id=3,kind='missing',created_by='entry_protocol_reviewer',event_time='2026-01-02T00:00:00Z',
+        observed_at='2026-01-02T00:00:00Z',event_key='d'*64,payload=dict(start_ms=1767225600000,end_ms=1767312000000)))
+    with pytest.raises(ValueError):build_after_stop(facts,runtime)
+
+
+def test_late_negative_before_stop_remains_authoritative_for_overlapping_old_window():
+    from ai_tuner.allocation.entry_protocol import build_certificate
+    facts,runtime=terminal_stop_fixture()
+    runtime['admissions']=runtime['admissions'][:1];runtime['boots']=runtime['boots'][:1]
+    runtime['events']=runtime['events'][:1]
+    stop=runtime['events'][0]
+    runtime['events'].append(dict(stop,id=3,kind='continuity_gap',event_time='2026-01-02T00:00:00Z',
+        observed_at='2026-01-02T00:00:00Z',event_key='d'*64,payload=dict(start_ms=1767225600000,end_ms=1767312000000)))
+    with pytest.raises(ValueError,match='continuity lost'):
+        build_certificate(facts,runtime,account_id='default',boundary_id=1,
+            start_ms=1767225600100,end_ms=1767225600900,cutoff_ms=1767225725000)
+
+
+@pytest.mark.parametrize('kind',['observed','continuity_gap','missing','source_denied'])
+@pytest.mark.parametrize('learned_later',[False,True])
+def test_contrary_live_evidence_after_stop_prevents_clipping_even_when_learned_after_cutoff(kind,learned_later):
+    facts,runtime=terminal_stop_fixture();stop=runtime['events'][0]
+    admission=runtime['admissions'][0]
+    observed='2026-01-02T00:00:00Z' if learned_later else '2026-01-01T00:00:06Z'
+    actual=dict(admission['runtime_metadata'],running=True,restart_disabled=False)
+    runtime['events'].append(dict(stop,id=3,kind=kind,event_time='2026-01-01T00:00:02Z',observed_at=observed,
+        event_key='e'*64,payload=dict(container_id=admission['container_id'],runtime_metadata=actual,
+                                     start_ms=1767225601500,end_ms=1767225602000)))
+    runtime['events'].append(dict(stop,id=4,kind='missing',event_time='2026-01-02T00:00:00Z',
+        observed_at='2026-01-02T00:00:00Z',event_key='d'*64,payload=dict(start_ms=1767225600000,end_ms=1767312000000)))
+    with pytest.raises(ValueError,match='continuity lost'):
+        build_after_stop(facts,runtime)
+
+
+def test_terminal_stop_supports_raw_postgres_uuid_events_before_prefix_normalization():
+    facts,runtime=terminal_stop_fixture();stop=runtime['events'][0]
+    runtime['events'].append(dict(stop,id=3,kind='missing',event_time='2026-01-02T00:00:00Z',
+        observed_at='2026-01-02T00:00:00Z',event_key='d'*64,payload=dict(start_ms=1767225600000,end_ms=1767312000000)))
+    for event in runtime['events']:event['slot_id']=UUID(event['slot_id'])
+    assert build_after_stop(facts,runtime)['intent_count']==0
+
+
+@pytest.mark.parametrize('kind',['observed','continuity_gap','missing','source_denied'])
+@pytest.mark.parametrize('learned_later',[False,True])
+@pytest.mark.parametrize('strong_metadata',[False,True])
+def test_only_live_after_stop_is_rejected_without_an_additional_overlapping_gap(kind,learned_later,strong_metadata):
+    facts,runtime=terminal_stop_fixture();stop=runtime['events'][0];admission=runtime['admissions'][0]
+    if not strong_metadata:stop['payload'].pop('runtime_metadata')
+    observed='2026-01-02T00:00:00Z' if learned_later else '2026-01-01T00:00:06Z'
+    # The negative interval itself is entirely before this certificate. Its
+    # live descriptor still disproves the prior terminal-stop declaration.
+    at='2026-01-01T00:00:03.5Z' if kind=='observed' else '2026-01-01T00:00:02Z'
+    runtime['events'].append(dict(stop,id=3,kind=kind,event_time=at,observed_at=observed,event_key='e'*64,
+        payload=dict(container_id=admission['container_id'],
+            runtime_metadata=dict(admission['runtime_metadata'],running=True,restart_disabled=False),
+            start_ms=1767225601500,end_ms=1767225602000)))
+    assert len(runtime['events'])==3
+    with pytest.raises(ValueError):build_after_stop(facts,runtime)
