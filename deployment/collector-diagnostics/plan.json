@@ -1,0 +1,376 @@
+{
+  "version": 1,
+  "inventory_sha256": "e504e349b87fd81ffec4d76fe05accf3cdaf2369c00129f44265d81a2455a0e2",
+  "targets": [
+    {
+      "name": "grid-executor",
+      "container": "trading_system-grid-executor",
+      "old_id": "382be16d2d16ba73725b850e0c7b613a1fbf22b760482595d37deec5801f19a4",
+      "old_image": "sha256:e73a3a9a94e5a3c5ce6c7b82c7c306b1e655059d187e2876b1c3bcae60fe3086",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:e73a3a9a94e5a3c5ce6c7b82c7c306b1e655059d187e2876b1c3bcae60fe3086",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "hrs-acceptance",
+      "container": "trading_system-hrs-acceptance",
+      "old_id": "0cbe128a5c6a2521da85312bfbe2410ffc799ad17578150ca8350ee3e8fec66a",
+      "old_image": "sha256:9c9d342110c374d95799cdb406aafae797853efd3b980ba3f622c1692429041c",
+      "base": "ghcr.io/bearflower/trading-hrs-acceptance@sha256:9c9d342110c374d95799cdb406aafae797853efd3b980ba3f622c1692429041c",
+      "repository": "ghcr.io/bearflower/trading-hrs-acceptance",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "ai-tuner",
+      "container": "ai-tuner",
+      "old_id": "52f962825b513d66db921aa17eca8e0e675566302b1b689f231b78d9302ffc7a",
+      "old_image": "sha256:8c848d7dd96cab2f3d7fcfe491591dab470277451bb45f563726e8036b1d2632",
+      "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:8c848d7dd96cab2f3d7fcfe491591dab470277451bb45f563726e8036b1d2632",
+      "repository": "ghcr.io/bearflower/trading-ai-tuner",
+      "files": [
+        "shared/utils.py",
+        "ai_tuner/ops/inspection_log_severity.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8",
+        "ai_tuner/ops/inspection_log_severity.py": "a9e2715bf6db32e22f63cd4cf988a0593e4a90e530e351a62903e6ee4b7d92fc"
+      },
+      "modules": [
+        "shared.utils",
+        "ai_tuner.ops.inspection_log_severity"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "hrs",
+      "container": "trading_system-hrs",
+      "old_id": "5fe98ebfa5a099e24903f8227ef65325c1d2fac8632763c5c77b65e9f0c6a61c",
+      "old_image": "sha256:670b44547f4aad0cffbdb00d2e2df80284389cbd391d19f3b10064c80d4c96ea",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:670b44547f4aad0cffbdb00d2e2df80284389cbd391d19f3b10064c80d4c96ea",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "files": [
+        "shared/utils.py",
+        "ai_tuner/ops/inspection_log_severity.py",
+        "services/market_cap/assets.json"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8",
+        "ai_tuner/ops/inspection_log_severity.py": "a9e2715bf6db32e22f63cd4cf988a0593e4a90e530e351a62903e6ee4b7d92fc",
+        "services/market_cap/assets.json": "1c9c0d7a5dde611812e8f1599ac6b6601e253b77b8f5e56215062e0f4fd88ddb"
+      },
+      "modules": [
+        "shared.utils",
+        "ai_tuner.ops.inspection_log_severity"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "btc_eth_aggressive",
+      "container": "trading_system-btc_eth_aggressive",
+      "old_id": "72bec18c68a4ae73c622db07d359d8fd38ab694c8e1d8472861b591ad3a08062",
+      "old_image": "sha256:67e846207f5edb20726e9eba988ff16b49ea6d25108071334de612cad6f71505",
+      "base": "ghcr.io/bearflower/trading-btc-eth-aggr@sha256:67e846207f5edb20726e9eba988ff16b49ea6d25108071334de612cad6f71505",
+      "repository": "ghcr.io/bearflower/trading-btc-eth-aggr",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "btc_eth",
+      "container": "trading_system-btc_eth",
+      "old_id": "79b8f181b89f5bd6d0a5e0c1852612cbeae66de62d23463a8d5f5602143f7d4a",
+      "old_image": "sha256:7d657e93b84f870915a61677be14bf81c5c91d7140b47ea0ed8a3e1f21bbd861",
+      "base": "ghcr.io/bearflower/trading-btc-eth@sha256:7d657e93b84f870915a61677be14bf81c5c91d7140b47ea0ed8a3e1f21bbd861",
+      "repository": "ghcr.io/bearflower/trading-btc-eth",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "execution-facts",
+      "container": "trading_system-execution-facts",
+      "old_id": "583d97b1bcb96ab0b14b9acf36c3990cce23b8686645cc90d4c7c5b3683fe81a",
+      "old_image": "sha256:51454d5bd16426340f08a62b6c750236a1348b287637f78375ac4cc70c3a57c2",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:51454d5bd16426340f08a62b6c750236a1348b287637f78375ac4cc70c3a57c2",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "new_coin",
+      "container": "trading_system-new_coin",
+      "old_id": "68a8f92a020eab6f16b7019c89efd0f25e58fab67dc4ced92450c7d98aec185c",
+      "old_image": "sha256:194fa01749e73fb5bfe07e1473e93fb3966e56e7d66607b5fbc0f8c9d1cd5d3d",
+      "base": "ghcr.io/bearflower/trading-new-coin@sha256:194fa01749e73fb5bfe07e1473e93fb3966e56e7d66607b5fbc0f8c9d1cd5d3d",
+      "repository": "ghcr.io/bearflower/trading-new-coin",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "mtcps-xau-shadow",
+      "container": "trading_system-mtcps-xau-shadow",
+      "old_id": "560f37180bc3a8c6697e2424c205635f19a8d45568976212c1144fe265ad5676",
+      "old_image": "sha256:d75664710ff20dc4aae30018729a758bfc921ef21bab76f27e3b8599a7b972bd",
+      "base": "ghcr.io/bearflower/trading-btc-eth@sha256:d75664710ff20dc4aae30018729a758bfc921ef21bab76f27e3b8599a7b972bd",
+      "repository": "ghcr.io/bearflower/trading-btc-eth",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "grid",
+      "container": "trading_system-grid",
+      "old_id": "61b2e878212615c77cb7211126de50656e6e7bede8b68ca8fcf390495f9ab839",
+      "old_image": "sha256:c811f6948619b0a86e80df285197a61033d6b832b55e57397aac8de39e62e5b9",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:c811f6948619b0a86e80df285197a61033d6b832b55e57397aac8de39e62e5b9",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "mtcps-xau-calibrated-shadow",
+      "container": "trading_system-mtcps-xau-calibrated-shadow",
+      "old_id": "8ce709a03b028e4edf80f61739b0e8a1241c392686ba1d4d45a0d5dcdaf59873",
+      "old_image": "sha256:c1f2b8ecfe9ac882a105ac04e98e50bcd06c45bae3a2b1f644ddcc0bf506d68c",
+      "base": "ghcr.io/bearflower/trading-btc-eth@sha256:c1f2b8ecfe9ac882a105ac04e98e50bcd06c45bae3a2b1f644ddcc0bf506d68c",
+      "repository": "ghcr.io/bearflower/trading-btc-eth",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "grid-dashboard-exporter",
+      "container": "trading_system-grid-dashboard-exporter",
+      "old_id": "018fd66e50cbbc70500f56fa973a5ddcd2ab9a6d89a87dffb86c97e72b7f5203",
+      "old_image": "sha256:1bec15721c6c8290f09608ce274d0048936792ee27eca9032b3e377e8181bfcb",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:1bec15721c6c8290f09608ce274d0048936792ee27eca9032b3e377e8181bfcb",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "grid-realtime",
+      "container": "trading_system-grid-realtime",
+      "old_id": "aeed93aa9c9e959cd540f8eae3d40e1765dbdbf9a3f09bd97a16139eb839531d",
+      "old_image": "sha256:bfccf47c4ef16c35286182cd0ceecaab12bb7a932049be6b37685bb854bc5fbb",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:bfccf47c4ef16c35286182cd0ceecaab12bb7a932049be6b37685bb854bc5fbb",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "dashboard-api",
+      "container": "dashboard-api",
+      "old_id": "0ff0eaf34e6c26ae379ed5e8bd3a1748cd091d258a8a5011af243a33b406a824",
+      "old_image": "sha256:89d5a2fbad00d5b9fdf1981536a6eb416631108d634fa83b72cbdb966ed5f589",
+      "base": "ghcr.io/bearflower/trading-dashboard-api@sha256:89d5a2fbad00d5b9fdf1981536a6eb416631108d634fa83b72cbdb966ed5f589",
+      "repository": "ghcr.io/bearflower/trading-dashboard-api",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "ai-tuner-funding-schedule",
+      "container": "ai-tuner-funding-schedule",
+      "old_id": "a7070f69ab32391061c1fa235f1aa46046ab86af593ccd900a5ac29295e53c0d",
+      "old_image": "sha256:499524f1571e518f70acf949e240cfd2156fbe4c41a05adae9fe8fbbaab3847e",
+      "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:499524f1571e518f70acf949e240cfd2156fbe4c41a05adae9fe8fbbaab3847e",
+      "repository": "ghcr.io/bearflower/trading-ai-tuner",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "ai-tuner-snapshot",
+      "container": "ai-tuner-snapshot",
+      "old_id": "0e46f31fe06a0bba037287c345d3f180efb155dc55d44f108b74e5aac065c35d",
+      "old_image": "sha256:a592be204c5e3cacaed985d9485c885910f97e262e57cba1e9c11bd55d3ca1cd",
+      "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:a592be204c5e3cacaed985d9485c885910f97e262e57cba1e9c11bd55d3ca1cd",
+      "repository": "ghcr.io/bearflower/trading-ai-tuner",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "market-cap",
+      "container": "trading_system-market-cap",
+      "old_id": "64aa0419a91a3e31445c768b0fc9ad09eddfbac5d956f1728452016961961c8e",
+      "old_image": "sha256:5e5600654c24da7e1129513f001c08d5f98b4d1a5cba6f049399723dcac5c6ae",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:5e5600654c24da7e1129513f001c08d5f98b4d1a5cba6f049399723dcac5c6ae",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "files": [
+        "shared/utils.py",
+        "services/market_cap/assets.json"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8",
+        "services/market_cap/assets.json": "1c9c0d7a5dde611812e8f1599ac6b6601e253b77b8f5e56215062e0f4fd88ddb"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "grid-pg-projector",
+      "container": "trading_system-grid-pg-projector",
+      "old_id": "0e54f944533d8e9ba5f64f3b8c4255cb9386b05f26a54c2c6cfd5e89de981c46",
+      "old_image": "sha256:65713e9a0c7c50f13664483d8c615cf271033c43aef7fc9e878c8e54c4ec187c",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:65713e9a0c7c50f13664483d8c615cf271033c43aef7fc9e878c8e54c4ec187c",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "grid-notifier",
+      "container": "trading_system-grid-notifier",
+      "old_id": "6ed669457cc260a7acfcf1f1c6983f5f10e627f251c5bfa353fba29aea9d755a",
+      "old_image": "sha256:9c5e16de96042846b12ef82128a2d3cf44737115e2da8a78fa2d9a8402ba20d5",
+      "base": "ghcr.io/bearflower/trading-grid@sha256:9c5e16de96042846b12ef82128a2d3cf44737115e2da8a78fa2d9a8402ba20d5",
+      "repository": "ghcr.io/bearflower/trading-grid",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "mtpcs-direction-shadow",
+      "container": "trading_system-mtpcs-direction-shadow",
+      "old_id": "6cadb63107416f9e9abf6dc72581f5138e8d48a6424b76c19cbdcc10d930bb68",
+      "old_image": "sha256:65ce532cdddff0d1ea01c69c7e2a8731ec538efeff3a533ff771976ce5d435bb",
+      "base": "ghcr.io/bearflower/trading-btc-eth@sha256:65ce532cdddff0d1ea01c69c7e2a8731ec538efeff3a533ff771976ce5d435bb",
+      "repository": "ghcr.io/bearflower/trading-btc-eth",
+      "files": [
+        "shared/utils.py"
+      ],
+      "previous_hashes": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      },
+      "modules": [
+        "shared.utils"
+      ],
+      "environment": {}
+    }
+  ]
+}

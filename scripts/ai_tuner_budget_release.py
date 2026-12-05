@@ -30,6 +30,70 @@ TARGETS = {
 }
 
 
+DIAGNOSTIC_PROFILE = False
+DIAGNOSTIC_SCOPE = {'ai-tuner': ('ai-tuner',
+              ('shared/utils.py', 'ai_tuner/ops/inspection_log_severity.py'),
+              'ghcr.io/bearflower/trading-ai-tuner'),
+ 'ai-tuner-funding-schedule': ('ai-tuner-funding-schedule',
+                               ('shared/utils.py',),
+                               'ghcr.io/bearflower/trading-ai-tuner'),
+ 'ai-tuner-snapshot': ('ai-tuner-snapshot', ('shared/utils.py',), 'ghcr.io/bearflower/trading-ai-tuner'),
+ 'btc_eth': ('trading_system-btc_eth', ('shared/utils.py',), 'ghcr.io/bearflower/trading-btc-eth'),
+ 'btc_eth_aggressive': ('trading_system-btc_eth_aggressive',
+                        ('shared/utils.py',),
+                        'ghcr.io/bearflower/trading-btc-eth-aggr'),
+ 'dashboard-api': ('dashboard-api', ('shared/utils.py',), 'ghcr.io/bearflower/trading-dashboard-api'),
+ 'execution-facts': ('trading_system-execution-facts',
+                     ('shared/utils.py',),
+                     'ghcr.io/bearflower/trading-hrs'),
+ 'grid': ('trading_system-grid', ('shared/utils.py',), 'ghcr.io/bearflower/trading-grid'),
+ 'grid-dashboard-exporter': ('trading_system-grid-dashboard-exporter',
+                             ('shared/utils.py',),
+                             'ghcr.io/bearflower/trading-grid'),
+ 'grid-executor': ('trading_system-grid-executor',
+                   ('shared/utils.py',),
+                   'ghcr.io/bearflower/trading-grid'),
+ 'grid-notifier': ('trading_system-grid-notifier',
+                   ('shared/utils.py',),
+                   'ghcr.io/bearflower/trading-grid'),
+ 'grid-pg-projector': ('trading_system-grid-pg-projector',
+                       ('shared/utils.py',),
+                       'ghcr.io/bearflower/trading-grid'),
+ 'grid-realtime': ('trading_system-grid-realtime',
+                   ('shared/utils.py',),
+                   'ghcr.io/bearflower/trading-grid'),
+ 'hrs': ('trading_system-hrs',
+         ('shared/utils.py',
+          'ai_tuner/ops/inspection_log_severity.py',
+          'services/market_cap/assets.json'),
+         'ghcr.io/bearflower/trading-hrs'),
+ 'hrs-acceptance': ('trading_system-hrs-acceptance',
+                    ('shared/utils.py',),
+                    'ghcr.io/bearflower/trading-hrs-acceptance'),
+ 'market-cap': ('trading_system-market-cap',
+                ('shared/utils.py', 'services/market_cap/assets.json'),
+                'ghcr.io/bearflower/trading-hrs'),
+ 'mtcps-xau-calibrated-shadow': ('trading_system-mtcps-xau-calibrated-shadow',
+                                 ('shared/utils.py',),
+                                 'ghcr.io/bearflower/trading-btc-eth'),
+ 'mtcps-xau-shadow': ('trading_system-mtcps-xau-shadow',
+                      ('shared/utils.py',),
+                      'ghcr.io/bearflower/trading-btc-eth'),
+ 'mtpcs-direction-shadow': ('trading_system-mtpcs-direction-shadow',
+                            ('shared/utils.py',),
+                            'ghcr.io/bearflower/trading-btc-eth'),
+ 'new_coin': ('trading_system-new_coin', ('shared/utils.py',), 'ghcr.io/bearflower/trading-new-coin')}
+
+
+def use_collector_diagnostics_plan():
+    global DIAGNOSTIC_PROFILE, TARGETS, PLAN_PATH, BUNDLE_FILES
+    DIAGNOSTIC_PROFILE = True
+    TARGETS = DIAGNOSTIC_SCOPE
+    PLAN_PATH = Path('deployment/collector-diagnostics/plan.json')
+    paths = sorted({p for _, files, _ in TARGETS.values() for p in files})
+    BUNDLE_FILES = (str(PLAN_PATH), 'scripts/ai_tuner_budget_release.py', *paths, *AUDIT_FILES)
+
+
 UID_PROFILE = False
 UID_CONTAINERS = {
     'ai-tuner': 'ai-tuner',
@@ -54,6 +118,29 @@ def use_uid_prewarm_plan():
     TARGETS = {name: (name, (UID_FILE,), 'ghcr.io/bearflower/trading-'+repo)
                for name, repo in UID_CONTAINERS.items()}
     BUNDLE_FILES = (str(PLAN_PATH), 'scripts/ai_tuner_budget_release.py', UID_FILE, *AUDIT_FILES)
+
+
+
+def funding_cutover_window(now):
+    # A late start at second 120 may run for 90 seconds. Leave time to restart
+    # before the next five-minute slot, even with the 60-second stop grace.
+    return 210 <= now % 300 <= 225
+
+
+def verify_funding_cutover():
+    now = time.time()
+    require(funding_cutover_window(now), 'funding cutover window closed')
+    slot = int(now // 300) * 300
+    query = ("SELECT EXISTS (SELECT 1 FROM public.ai_tuner_funding_schedule_runs "
+             f"WHERE scheduled_at=to_timestamp({slot}) AND status='success')")
+    result = run('docker', 'exec', 'trading_system-postgres', 'psql', '-X', '-At',
+                 '-U', 'trading_migration_admin', '-d', 'trading_platform',
+                 '-v', 'ON_ERROR_STOP=1', '-c', query, timeout=10)
+    require(result == 't', 'current funding capture not persisted successfully')
+    after = time.time()
+    require(funding_cutover_window(after) and int(after // 300) * 300 == slot,
+            'funding cutover window expired during verification')
+    return slot
 
 
 def uid_warm_fragment():
@@ -100,10 +187,13 @@ def validate_plan(doc):
         require(row.get('base') == repository + '@' + row['old_image'], 'base must match pinned predecessor')
         expected = {}
         require(row.get('environment') == expected, 'environment scope mismatch')
-        modules = [path[:-3].replace('/', '.') for path in paths]
-        if row['name'] == 'hrs' and not UID_PROFILE:
+        modules = [path[:-3].replace('/', '.') for path in paths if path.endswith('.py')]
+        if row['name'] == 'hrs' and not UID_PROFILE and not DIAGNOSTIC_PROFILE:
             modules = []
         require(row.get('modules') == modules, 'import scope mismatch')
+        if DIAGNOSTIC_PROFILE:
+            require(set(row.get('previous_hashes', {})) == set(paths)
+                    and all(valid_sha(v) for v in row['previous_hashes'].values()), 'diagnostic predecessor hashes missing')
         if UID_PROFILE:
             require(valid_sha(row.get('previous_sha256')) and valid_sha(row.get('expected_sha256')), 'UID source pins missing')
     return doc
@@ -248,7 +338,11 @@ def prepare(name, output, source, deploy_id):
             shutil.copyfile(ROOT / relative, destination)
         hashes[relative] = sha256(destination)
     (output / 'app/VERSION').write_text(f'GIT_SHA={source}\nDEPLOY_ID={deploy_id}\nBUILD_RUN_ID={os.environ["GITHUB_RUN_ID"]}\n')
-    (output / 'Dockerfile').write_text(f'FROM {target["base"]}\nCOPY app/ /app/\nLABEL org.opencontainers.image.revision={source}\n')
+    checks = ''
+    if DIAGNOSTIC_PROFILE:
+        checks = ''.join('RUN test "$(sha256sum /app/'+path+' | cut -d\' \' -f1)" = '+sha+'\n'
+                         for path, sha in target['previous_hashes'].items())
+    (output / 'Dockerfile').write_text(f'FROM {target["base"]}\n'+checks+f'COPY app/ /app/\nLABEL org.opencontainers.image.revision={source}\n')
     private_write(output / 'receipt.json', dict(target, source=source, deploy_id=deploy_id, hashes=hashes))
 
 
@@ -390,6 +484,11 @@ class Release:
         for row in self.rows:
             old = inspect(row['container'])
             require(old['Id'] == row['old_id'] and old['Image'] == row['old_image'] and old['State']['Running'], 'predecessor changed')
+            if DIAGNOSTIC_PROFILE:
+                require(old['State'].get('Health', {}).get('Status') == 'healthy', 'predecessor unhealthy')
+                for path, expected in row['previous_hashes'].items():
+                    actual = run('docker', 'exec', row['container'], 'sha256sum', '/app/'+path).split()[0]
+                    require(actual == expected, 'diagnostic source drift')
             if UID_PROFILE:
                 actual = run('docker', 'exec', row['container'], 'sha256sum', '/app/'+UID_FILE).split()[0]
                 require(actual == row['previous_sha256'], 'live UID source drift')
@@ -485,6 +584,12 @@ class Release:
                 record = next(r for r in staged['targets'] if r['name'] == row['name'])
                 old = originals[row['name']]
                 new_id = record['new_id']
+                if DIAGNOSTIC_PROFILE and row['container'] == 'ai-tuner-funding-schedule':
+                    # Retire only after the current five-minute capture window.
+                    while not funding_cutover_window(time.time()):
+                        time.sleep(1)
+                    slot = verify_funding_cutover()
+                    self.save('funding-cutover.json', {'slot_epoch': slot, 'persisted_success': True})
                 attempted.append((row, old, new_id))
                 state['targets'].append({'name': row['name'], 'old_id': old['Id'], 'new_id': new_id, 'phase': 'stopping'})
                 self.save('activation.json', state)
@@ -533,10 +638,14 @@ def main():
     parser.add_argument('--name'); parser.add_argument('--output', type=Path); parser.add_argument('--source')
     parser.add_argument('--deploy-id'); parser.add_argument('--receipt', type=Path); parser.add_argument('--image')
     parser.add_argument('--receipts', type=Path); parser.add_argument('--bundle', type=Path)
-    parser.add_argument('--uid-prewarm', action='store_true')
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument('--uid-prewarm', action='store_true')
+    profiles.add_argument('--collector-diagnostics', action='store_true')
     args = parser.parse_args()
     if args.uid_prewarm:
         use_uid_prewarm_plan()
+    elif args.collector_diagnostics:
+        use_collector_diagnostics_plan()
     if args.action == 'matrix': print(json.dumps({'include': read_plan(ROOT/PLAN_PATH)['targets']}))
     elif args.action == 'prepare': prepare(args.name,args.output,args.source,args.deploy_id)
     elif args.action == 'finish-build': finish_build(args.receipt,args.image)
