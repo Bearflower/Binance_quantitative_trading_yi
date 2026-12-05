@@ -123,7 +123,8 @@ def test_staged_readonly_shared_mount_preserves_every_other_file(tmp_path):
     with pytest.raises(r.ReleaseError,match='drift'):release.prepare_mount(row)
 
 
-def test_clone_retargets_only_approved_readonly_mount_and_preserves_modes():
+@pytest.mark.parametrize('structured', [False, True])
+def test_clone_retargets_only_approved_readonly_mount_and_preserves_modes(structured):
     r=load();r.use_collector_diagnostics_plan()
     row=next(x for x in r.read_plan(ROOT/r.PLAN_PATH)['targets'] if x['name']=='mtpcs-direction-shadow')
     spec=row['mount_override'];old=dict(Id=row['old_id'],Image=row['old_image'],Name='/'+row['container'],
@@ -132,10 +133,18 @@ def test_clone_retargets_only_approved_readonly_mount_and_preserves_modes():
         Mounts=[{'Type':'bind','Source':spec['source'],'Destination':'/app/shared','RW':False},
                 {'Type':'bind','Source':'/data','Destination':'/app/data','RW':True}],
         NetworkSettings={'Networks':{'net':{'Aliases':['shadow'],'IPAMConfig':None,'DriverOpts':None}}})
+    if structured:
+        old['HostConfig']['Binds']=None
+        old['HostConfig']['Mounts']=[{'Type':'bind','Source':spec['source'],'Target':'/app/shared','ReadOnly':True},
+                                    {'Type':'bind','Source':'/data','Target':'/app/data','ReadOnly':False}]
     before=copy.deepcopy(old);new='/root/staged/shared'
     body=r.clone_body(old,row,'sha256:'+'c'*64,'a'*40,{spec['source']:new})
     assert old==before and body['Env']==old['Config']['Env'] and body['Cmd']==old['Config']['Cmd']
-    assert body['HostConfig']['Binds']==[new+':/app/shared:ro','/data:/app/data:rw']
+    if structured:
+        assert body['HostConfig']['Mounts'][0]=={'Type':'bind','Source':new,'Target':'/app/shared','ReadOnly':True}
+        assert body['HostConfig']['Mounts'][1]==old['HostConfig']['Mounts'][1]
+    else:
+        assert body['HostConfig']['Binds']==[new+':/app/shared:ro','/data:/app/data:rw']
     assert ('bind',new,'/app/shared',False) in r.expected_mount_signature(old,body)
     old['Mounts'][0]['RW']=True
     with pytest.raises(r.ReleaseError,match='provenance'):r.clone_body(old,row,'sha256:'+'c'*64,'a'*40,{spec['source']:new})
@@ -147,7 +156,8 @@ def test_code_mount_tree_rejects_symlinks(tmp_path):
     with pytest.raises(r.ReleaseError,match='symlink'):r.tree_digest(root)
 
 
-def test_staged_mount_drift_cannot_pass_activation_or_final_verification(tmp_path):
+@pytest.mark.parametrize('structured', [False, True])
+def test_staged_mount_drift_cannot_pass_activation_or_final_verification(tmp_path,structured):
     r=load();assert hasattr(r.Release,'verify_mount')
     original=tmp_path/'original';original.mkdir()
     (original/'utils.py').write_text('old');(original/'business.py').write_text('preserved')
@@ -158,6 +168,8 @@ def test_staged_mount_drift_cannot_pass_activation_or_final_verification(tmp_pat
     (release.bundle/'shared/utils.py').write_text('new')
     mapping=release.prepare_mount(row);destination=Path(mapping[str(original)])
     body={'HostConfig':{'Binds':[str(destination)+':/app/shared:ro']}}
+    if structured:
+        body={'HostConfig':{'Mounts':[{'Type':'bind','Source':str(destination),'Target':'/app/shared','ReadOnly':True}]}}
     release.verify_mount(row,body)
     (destination/'business.py').write_text('DRIFT')
     with pytest.raises(r.ReleaseError,match='staged code mount drift'):release.verify_mount(row,body)

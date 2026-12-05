@@ -260,6 +260,14 @@ def expected_mount_signature(old, body):
         require(left[1:] == right[1:], 'mount target or mode drift')
         if left[0] != right[0]:
             changed[left[1]] = right[0]
+    before_mounts = old['HostConfig'].get('Mounts') or []
+    after_mounts = body['HostConfig'].get('Mounts') or []
+    require(len(before_mounts) == len(after_mounts), 'structured mount count drift')
+    for prior, current in zip(before_mounts, after_mounts):
+        require({k:v for k,v in prior.items() if k != 'Source'} ==
+                {k:v for k,v in current.items() if k != 'Source'}, 'structured mount options drift')
+        if prior.get('Source') != current.get('Source'):
+            changed[prior['Target']] = current['Source']
     return sorted((m['Type'], changed.get(m['Destination'], m['Source']), m['Destination'], m['RW'])
                   for m in old['Mounts'])
 
@@ -317,6 +325,11 @@ def clone_body(old, target, image, source, mount_sources=None):
             if fields[:2] == [spec['source'], spec['target']]:
                 fields[0] = mount_sources[spec['source']]
                 host['Binds'][index] = ':'.join(fields)
+                count += 1
+        for mount in host.get('Mounts') or []:
+            if mount.get('Source') == spec['source'] and mount.get('Target') == spec['target']:
+                require(mount.get('Type') == 'bind' and mount.get('ReadOnly') is True, 'structured code mount is not readonly')
+                mount['Source'] = mount_sources[spec['source']]
                 count += 1
         require(count == 1, 'unrecognized code mount representation')
     if host.get('OomKillDisable') is None and 'OomKillDisable' in host:
@@ -554,8 +567,12 @@ class Release:
             return
         require(tree_digest(spec['source']) == spec['tree_sha256'], 'code mount changed after stage')
         destination = self.state / 'mounts' / row['name'] / 'shared'
-        require(any(b.split(':')[:2] == [str(destination), spec['target']]
-                    for b in body['HostConfig'].get('Binds') or []), 'staged code mount path drift')
+        binds = sum(b.split(':')[:2] == [str(destination), spec['target']]
+                    for b in body['HostConfig'].get('Binds') or [])
+        mounts = sum(m.get('Source') == str(destination) and m.get('Target') == spec['target']
+                     and m.get('Type') == 'bind' and m.get('ReadOnly') is True
+                     for m in body['HostConfig'].get('Mounts') or [])
+        require(binds + mounts == 1, 'staged code mount path drift')
         expected = tree_entries(spec['source'])
         for relative in row['files']:
             path = PurePosixPath('/app') / relative
