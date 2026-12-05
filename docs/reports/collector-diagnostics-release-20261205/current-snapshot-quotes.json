@@ -1,0 +1,16 @@
+[
+  {
+    "strategy_id": "hrs",
+    "symbol": "XLMUSDT",
+    "observed_at": "2026-12-05T10:20:00+00:00",
+    "market_cap_usd": null,
+    "market_cap_source": "missing"
+  },
+  {
+    "strategy_id": "hrs",
+    "symbol": "ZROUSDT",
+    "observed_at": "2026-12-05T17:13:11.271559+00:00",
+    "market_cap_usd": 264638049,
+    "market_cap_source": "cache_hit"
+  }
+]

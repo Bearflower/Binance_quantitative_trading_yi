@@ -1,0 +1,343 @@
+{
+  "source": "c7d71547ae643820b392f776215c1b35d7c15428",
+  "deploy_id": "00000701",
+  "five_layers_passed": true,
+  "targets": [
+    {
+      "container": "trading_system-btc_eth",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:571e83156ce47a4b10ba6a3fd61339c6f388c74d2b250952a22c47b7d0b6de9f",
+      "image_created": "2026-12-05T16:11:00.585757542Z",
+      "started_at": "2026-12-05T16:26:51.655713616Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 87
+    },
+    {
+      "container": "trading_system-hrs",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:428dd30e9eaac924cddec76ce2375f1cd7db438cd481dfcc55e5c433f66ac98c",
+      "image_created": "2026-12-05T16:10:20.831263218Z",
+      "started_at": "2026-12-05T16:20:24.939642147Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "ai_tuner/ops/inspection_log_severity.py": {
+          "sha256": "0cd5c0597ee6f01a99f07fb39136b66286b9d69188d1d036436a8cfee9ba7c3b",
+          "md5": "eb6ab831ed4be494edb9ecac368567fc"
+        },
+        "services/market_cap/assets.json": {
+          "sha256": "d450260486d35a251a5fdd31027de5cc312415d3da85fe460e2fbdce29fbd7d2",
+          "md5": "10ebda5d2d9017fe5a7a91c763aaa982"
+        },
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 121
+    },
+    {
+      "container": "trading_system-grid-realtime",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:804cf4191edaef1a739108bd30c4ab84fd4c73ecb48e67d2286a2d593634b651",
+      "image_created": "2026-12-05T16:12:26.932467439Z",
+      "started_at": "2026-12-05T16:36:02.286260413Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 42
+    },
+    {
+      "container": "trading_system-mtcps-xau-calibrated-shadow",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:a6b2b00e77cb40b00bc11db18d726ce3bb76506976bdf887d19acae644c8f784",
+      "image_created": "2026-12-05T16:11:52.636933562Z",
+      "started_at": "2026-12-05T16:42:52.914877935Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 15
+    },
+    {
+      "container": "trading_system-mtpcs-direction-shadow",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:686bd0d3d24677b2636dad6bbe4cb41dc23f52d05458aa7fdc386e20d4342ce5",
+      "image_created": "2026-12-05T16:13:44.652874154Z",
+      "started_at": "2026-12-05T17:09:01.952797732Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 2
+    },
+    {
+      "container": "trading_system-new_coin",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:a3857f0355e558f4fa83adc8bb450eae095a799f4ee3a8db6fbf3b265bebb69a",
+      "image_created": "2026-12-05T16:11:10.605695727Z",
+      "started_at": "2026-12-05T16:45:12.460478528Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 64
+    },
+    {
+      "container": "trading_system-btc_eth_aggressive",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:343de8457af3678f0d1fdc9637c328851bcb13db88392bf812955a64693a8b06",
+      "image_created": "2026-12-05T16:10:58.925359007Z",
+      "started_at": "2026-12-05T16:28:00.601822045Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 87
+    },
+    {
+      "container": "dashboard-api",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:1615bb4e2ca60e1519ff4ba868f177e6a0006aa54d98ba35051fdee6a68b94fc",
+      "image_created": "2026-12-05T16:12:38.674204439Z",
+      "started_at": "2026-12-05T16:28:14.13534642Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 13
+    },
+    {
+      "container": "ai-tuner-funding-schedule",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:e98d1adb369ae15e03658b88183c55c35bdb19ea48def39770011cc579ed4757",
+      "image_created": "2026-12-05T16:12:36.54146228Z",
+      "started_at": "2026-12-05T16:24:30.638682361Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 15
+    },
+    {
+      "container": "trading_system-hrs-acceptance",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:725caa6a7cbc98a5095f01b96c37a047af4108b89a2e779d640eab3f03cbce5c",
+      "image_created": "2026-12-05T16:10:14.528577417Z",
+      "started_at": "2026-12-05T16:37:11.6778587Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 4
+    },
+    {
+      "container": "ai-tuner",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:b2a320330b1e71696c1f7d4c7b3c9d1038ab9969a7a9f0696e0d57f07cc40d71",
+      "image_created": "2026-12-05T16:10:12.326550031Z",
+      "started_at": "2026-12-05T16:21:50.996210846Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "ai_tuner/ops/inspection_log_severity.py": {
+          "sha256": "0cd5c0597ee6f01a99f07fb39136b66286b9d69188d1d036436a8cfee9ba7c3b",
+          "md5": "eb6ab831ed4be494edb9ecac368567fc"
+        },
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 121
+    },
+    {
+      "container": "trading_system-grid-dashboard-exporter",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:c1ee1d51da106a8c1fdd16f6964a25eb54523dda392fdaa8ea75dbd0dc7d06ac",
+      "image_created": "2026-12-05T16:11:58.013411826Z",
+      "started_at": "2026-12-05T16:30:57.186858063Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 2
+    },
+    {
+      "container": "trading_system-grid",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:b44dce1f1b4f33674d2eab4c22aa5be7afaee4273521fa03ccfc2423512c1abf",
+      "image_created": "2026-12-05T16:11:54.370205809Z",
+      "started_at": "2026-12-05T16:29:23.136903998Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 84
+    },
+    {
+      "container": "trading_system-grid-pg-projector",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:b987068b30f6fcd723fa6495d73b0286fab6e2e464fe409b96c0140e0320cf8e",
+      "image_created": "2026-12-05T16:13:20.611531832Z",
+      "started_at": "2026-12-05T16:34:51.521429338Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 2
+    },
+    {
+      "container": "trading_system-mtcps-xau-shadow",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:8498462ade2c80b56f635d687e82a3f1cf3b98731c31f4298f0bd3ace31fb39c",
+      "image_created": "2026-12-05T16:11:44.44745271Z",
+      "started_at": "2026-12-05T16:44:03.34988397Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 19
+    },
+    {
+      "container": "trading_system-execution-facts",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:dd67fe62e6d4da476884c4be5a64af5cf3a3e8497e4989887fa9d0c8a70d51c5",
+      "image_created": "2026-12-05T16:11:07.718054749Z",
+      "started_at": "2026-12-05T16:19:13.02251021Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 20
+    },
+    {
+      "container": "trading_system-market-cap",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:ffc6d01a39fbd969788bac34602df2804dd0e4651bc6695094a1571103bdd560",
+      "image_created": "2026-12-05T16:13:11.401341649Z",
+      "started_at": "2026-12-05T16:41:42.77687277Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "services/market_cap/assets.json": {
+          "sha256": "d450260486d35a251a5fdd31027de5cc312415d3da85fe460e2fbdce29fbd7d2",
+          "md5": "10ebda5d2d9017fe5a7a91c763aaa982"
+        },
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 6
+    },
+    {
+      "container": "ai-tuner-snapshot",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:579d64b905250dda3ff21ae48bc0adfcf446ac44499a5e11ae5f207906d6f729",
+      "image_created": "2026-12-05T16:12:53.726847005Z",
+      "started_at": "2026-12-05T16:25:40.47642861Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 5
+    },
+    {
+      "container": "trading_system-grid-executor",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:17c562356cf4ce8617f1cdc24ae796b5666c23c96369b736b6b8ac08208c4251",
+      "image_created": "2026-12-05T16:10:12.729414962Z",
+      "started_at": "2026-12-05T16:32:08.848895952Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 4
+    },
+    {
+      "container": "trading_system-grid-notifier",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:d028aef5243ccb2ce70bc10c076345a86a246cef3c064e56b73736db7ecacb7c",
+      "image_created": "2026-12-05T16:13:26.534218572Z",
+      "started_at": "2026-12-05T16:33:43.426881969Z",
+      "version": "GIT_SHA=c7d71547ae643820b392f776215c1b35d7c15428\nDEPLOY_ID=00000701\nBUILD_RUN_ID=47540333092\n",
+      "files": {
+        "shared/utils.py": {
+          "sha256": "d0fba769409be1f368e786c4f030d5c1c83407d71dbc6955be21732e7b46cfb8",
+          "md5": "8744d80de42986d9c36b927bc2fcd9f0"
+        }
+      },
+      "business_log_lines": 2
+    }
+  ]
+}

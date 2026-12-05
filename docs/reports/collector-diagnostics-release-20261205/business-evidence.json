@@ -1,0 +1,57 @@
+{
+  "source": "c7d71547ae643820b392f776215c1b35d7c15428",
+  "status": "complete",
+  "market_cap": {
+    "container_id": "cdac4111e84293ed872aaae3c9fc07edcda4a892a822ce863a43ca64f46e8808",
+    "health": {
+      "assets": 102,
+      "cache_hits": 4,
+      "coingecko_429": 0,
+      "coingecko_calls": 1,
+      "coinmarketcap_429": 0,
+      "coinmarketcap_calls": 0,
+      "requests": 2,
+      "status": "ok"
+    },
+    "quotes": {
+      "XLMUSDT": {
+        "as_of": 1796488854.0,
+        "asset_id": "stellar",
+        "available_at": 1796490684.4586596,
+        "collected_at": 1796488912.099526,
+        "is_proxy": false,
+        "missing_reason": null,
+        "observed_at": 1796488854.0,
+        "provider": "coingecko",
+        "source": "cache_hit",
+        "value": 3736062685
+      },
+      "ZROUSDT": {
+        "as_of": 1796488854.0,
+        "asset_id": "layerzero",
+        "available_at": 1796490684.458701,
+        "collected_at": 1796488912.0995297,
+        "is_proxy": false,
+        "missing_reason": null,
+        "observed_at": 1796488854.0,
+        "provider": "coingecko",
+        "source": "cache_hit",
+        "value": 264638049
+      }
+    },
+    "started_at": "2026-12-05T16:41:42.77687277Z",
+    "verified_at_epoch": 1796490684.481983
+  },
+  "direction": {
+    "at": "2026-12-05T17:00:00",
+    "record_count": 10,
+    "container_id": "a8eb2ea607d89bc1aaf7a3e5d89a05335736ad4a36b83c799557c06dd07a1573",
+    "started_at": "2026-12-05T17:09:01.952797732Z"
+  },
+  "acceptance": {
+    "generated_at": "2026-12-05T16:52:14.789253+00:00",
+    "database_snapshot_coherent": true,
+    "financial_status": "READY",
+    "performance_accepted": false
+  }
+}
