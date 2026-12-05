@@ -89,3 +89,16 @@ def test_workflow_authenticates_before_private_base_pull():
     prepare=next(i for i,s in enumerate(steps) if s.get('name')=='Prepare exact overlay')
     assert login<prepare
     assert '--collector-diagnostics prepare' in steps[prepare]['run']
+
+
+def test_image_code_check_imports_from_app_even_when_image_workdir_is_nested(tmp_path):
+    import hashlib,os,subprocess,sys
+    r=load();app=tmp_path/'app';app.mkdir();cwd=tmp_path/'nested';cwd.mkdir()
+    module=app/'release_fixture_utils.py';module.write_text('VALUE=1\n')
+    (app/'VERSION').write_text('GIT_SHA='+'a'*40+'\nDEPLOY_ID=00000101\n')
+    receipt={'hashes':{'release_fixture_utils.py':hashlib.sha256(module.read_bytes()).hexdigest()},
+             'source':'a'*40,'deploy_id':'00000101','modules':['release_fixture_utils']}
+    code=r.code_check(receipt).replace('/app',str(app))
+    env=dict(os.environ);env.pop('PYTHONPATH',None)
+    result=subprocess.run([sys.executable,'-B','-c',code],cwd=cwd,env=env,capture_output=True,text=True)
+    assert result.returncode==0,result.stderr

@@ -347,7 +347,7 @@ def prepare(name, output, source, deploy_id):
 
 
 def code_check(receipt):
-    return ("import hashlib,importlib,pathlib; expected=" + repr(receipt['hashes']) + "; "
+    return ("import hashlib,importlib,pathlib,sys; sys.path.insert(0,'/app'); expected=" + repr(receipt['hashes']) + "; "
             "assert all(hashlib.sha256((pathlib.Path('/app')/p).read_bytes()).hexdigest()==h for p,h in expected.items()); "
             "v=pathlib.Path('/app/VERSION').read_text(); assert " + repr('GIT_SHA=' + receipt['source']) + " in v; assert "
             + repr('DEPLOY_ID=' + receipt['deploy_id']) + " in v; "
