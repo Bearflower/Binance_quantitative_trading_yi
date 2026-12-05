@@ -66,6 +66,28 @@ def _validated_profile(boundary, account_id, start_ms):
 
 
 
+
+def _contrary_live_after_stop(admission, events, *, account_id, stop_ms):
+    """Raw contrary evidence defeats both strong and legacy stop eligibility."""
+    for original in events:
+        if (original.get('account_id') != account_id or str(original.get('slot_id')) != admission['slot_id']
+                or original.get('generation') != admission['generation']):
+            continue
+        if _ms(normalize(original['event_time'], 'event_time')) <= stop_ms:
+            continue
+        payload = original.get('payload') or {}
+        if not isinstance(payload, dict):
+            payload = normalize(payload, 'payload')
+        _require(isinstance(payload, dict), 'invalid lifecycle payload')
+        actual = payload.get('runtime_metadata') or {}
+        if not isinstance(actual, dict):
+            actual = normalize(actual, 'runtime_metadata')
+        _require(isinstance(actual, dict), 'invalid runtime metadata')
+        if original.get('kind') == 'observed' or actual.get('running') is True:
+            return True
+    return False
+
+
 def validated_terminal_stop(admission, events, *, account_id, cutoff_ms):
     """Prove that a deleted producer cannot extend uncertainty past its stop.
 
@@ -119,24 +141,8 @@ def validated_terminal_stop(admission, events, *, account_id, cutoff_ms):
         if not stops:
             return None
         stop = min(stops)
-        # Terminal means no contrary live evidence, even learned after the
-        # certificate cutoff. Negative records can themselves retain a live
-        # Docker descriptor; ignoring them would excuse an actual revival.
-        for original in events:
-            if (original.get('account_id') != account_id or str(original.get('slot_id')) != a['slot_id']
-                    or original.get('generation') != a['generation']):
-                continue
-            at = _ms(normalize(original['event_time'], 'event_time'))
-            if at <= stop:
-                continue
-            payload = original.get('payload') or {}
-            if not isinstance(payload, dict):
-                payload = normalize(payload, 'payload')
-            actual = payload.get('runtime_metadata') or {}
-            if not isinstance(actual, dict):
-                actual = normalize(actual, 'runtime_metadata')
-            if original.get('kind') == 'observed' or actual.get('running') is True:
-                return None
+        if _contrary_live_after_stop(a, events, account_id=account_id, stop_ms=stop):
+            return None
         return stop
     except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
         return None
@@ -263,10 +269,16 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
         _require(row['kind'] != 'observed' or key not in retired_stops or at <= retired_stops[key],
                  'retired runtime observed alive')
     for key, row in by_runtime.items():
-        stopped_before = any(e['kind'] == 'stopped' and e['slot_id'] == key[0]
-                             and e['generation'] == key[1] and _ms(e['event_time']) < start_ms
-                             and (e.get('payload') or {}).get('restart_disabled') is True
-                             for e in events)
+        stop_times = [_ms(e['event_time']) for e in events
+                      if e['kind'] == 'stopped' and e['slot_id'] == key[0]
+                      and e['generation'] == key[1] and _ms(e['event_time']) < start_ms
+                      and (e.get('payload') or {}).get('restart_disabled') is True]
+        stopped_before = bool(stop_times)
+        if stopped_before:
+            # Do not let legacy stopped_before eligibility restore permission
+            # after stronger terminal proof was defeated by later live evidence.
+            _require(not _contrary_live_after_stop(row, evidence.get('events', []),
+                         account_id=account_id, stop_ms=min(stop_times)), 'retired runtime observed alive')
         _require(stopped_before or any(e['kind'] == 'observed' and e['slot_id'] == key[0]
                      and e['generation'] == key[1] and _ms(e['event_time']) >= end_ms
                      for e in events), 'terminal runtime observation missing')

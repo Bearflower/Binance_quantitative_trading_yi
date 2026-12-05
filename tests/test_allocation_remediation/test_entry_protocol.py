@@ -421,3 +421,21 @@ def test_terminal_stop_supports_raw_postgres_uuid_events_before_prefix_normaliza
         observed_at='2026-01-02T00:00:00Z',event_key='d'*64,payload=dict(start_ms=1767225600000,end_ms=1767312000000)))
     for event in runtime['events']:event['slot_id']=UUID(event['slot_id'])
     assert build_after_stop(facts,runtime)['intent_count']==0
+
+
+@pytest.mark.parametrize('kind',['observed','continuity_gap','missing','source_denied'])
+@pytest.mark.parametrize('learned_later',[False,True])
+@pytest.mark.parametrize('strong_metadata',[False,True])
+def test_only_live_after_stop_is_rejected_without_an_additional_overlapping_gap(kind,learned_later,strong_metadata):
+    facts,runtime=terminal_stop_fixture();stop=runtime['events'][0];admission=runtime['admissions'][0]
+    if not strong_metadata:stop['payload'].pop('runtime_metadata')
+    observed='2026-01-02T00:00:00Z' if learned_later else '2026-01-01T00:00:06Z'
+    # The negative interval itself is entirely before this certificate. Its
+    # live descriptor still disproves the prior terminal-stop declaration.
+    at='2026-01-01T00:00:03.5Z' if kind=='observed' else '2026-01-01T00:00:02Z'
+    runtime['events'].append(dict(stop,id=3,kind=kind,event_time=at,observed_at=observed,event_key='e'*64,
+        payload=dict(container_id=admission['container_id'],
+            runtime_metadata=dict(admission['runtime_metadata'],running=True,restart_disabled=False),
+            start_ms=1767225601500,end_ms=1767225602000)))
+    assert len(runtime['events'])==3
+    with pytest.raises(ValueError):build_after_stop(facts,runtime)
