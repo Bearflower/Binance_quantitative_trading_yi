@@ -413,3 +413,26 @@ async def test_deadline_in_native_capture_preserves_known_breach(tmp_path,monkey
     assert result['status']=='SAFETY_REVIEW' and result['known_breach']=={'id':'breach'}
     assert result['max_drawdown_ratio']=='0.06' and cancelled==[True]
     obj.messenger.send_alert.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_history_gap_and_stale_watermark_do_not_alternate_notifications(tmp_path,monkeypatch):
+    from copy import deepcopy
+    clock=[time.time()];monkeypatch.setattr(m.time,'time',lambda:clock[0])
+    base=dict(status='BLOCKED_DATA',reasons=['classic_sampling_gap'],unresolved_sampling_gap_through_ms=1796362630769)
+    mixed=dict(base,reasons=['classic_sampling_gap','current_income_attribution_pending'],
+               income_attribution=dict(reason='classic_native_watermark_stale',pending=['classic_native_watermark_stale']))
+    collect=AsyncMock();monkeypatch.setattr(m,'collect_account_risk',collect)
+    obj=job(tmp_path)
+    for row in [mixed,base,mixed,base]:
+        collect.return_value=deepcopy(row)
+        assert (await obj.sample_risk())['reasons']==row['reasons']
+        clock[0]+=60
+    assert obj.messenger.send_alert.await_count==1
+    assert len(list((tmp_path/'risk-health').rglob('*.json')))==4
+    obj=job(tmp_path)  # no duplicate after restart
+    collect.return_value=mixed
+    await obj.sample_risk();obj.messenger.send_alert.assert_not_awaited()
+    collect.return_value=dict(base,unresolved_sampling_gap_through_ms=1796462630769)
+    clock[0]+=60
+    await obj.sample_risk();obj.messenger.send_alert.assert_awaited_once()

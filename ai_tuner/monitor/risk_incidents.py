@@ -1,5 +1,6 @@
 """Durable notification incidents; financial state is never softened here."""
 from copy import deepcopy
+import json
 
 HEALTHY = frozenset(('VERIFIED', 'VERIFIED_WITH_ACCEPTED_HISTORY'))
 TRANSIENT_ATTRIBUTION = frozenset(('classic_native_watermark_stale', 'post_cutoff_fill'))
@@ -26,6 +27,37 @@ def transient_failure(summary):
         return True
     return (reasons == ['classic_risk_collection_failed:BinanceAPIError']
             and summary.get('collection_error_code') in (-1001, -1003, -1006, -1007, -1021))
+
+
+def notification_signature(summary, *, details=None, symbols=None):
+    """Stable notice identity only; retain the original financial evidence."""
+    attribution = summary.get('income_attribution') or {}
+    if details is None:
+        pending = attribution.get('pending', [])
+        details = sorted({str(r).split(':')[0] for r in pending if isinstance(r,str)}
+                         | {str(r['reason']) for r in pending if isinstance(r,dict) and r.get('reason')}
+                         | ({str(attribution['reason'])} if attribution.get('reason') else set()))
+        symbols = sorted({str(r['symbol']) for r in pending if isinstance(r,dict) and r.get('symbol')}
+                         | ({str(attribution['symbol'])} if attribution.get('symbol') else set()))
+    reasons = sorted({str(r) if str(r).startswith('classic_risk_collection_failed:') else str(r).split(':')[0]
+                      for r in summary.get('reasons', [])})
+    boundary = summary.get('unresolved_sampling_gap_through_ms')
+    same_gap = (summary.get('status') == 'BLOCKED_DATA' and not summary.get('known_breach')
+                and type(boundary) is int and boundary > 0)
+    transient_overlay = (reasons == ['classic_sampling_gap','current_income_attribution_pending']
+                         and bool(details) and set(details) <= TRANSIENT_ATTRIBUTION
+                         and not attribution.get('rejected')
+                         and all(isinstance(r,str) for r in attribution.get('pending', [])))
+    if same_gap and transient_overlay:
+        reasons, details, symbols = ['classic_sampling_gap'], [], []
+    parts = [summary['status'], reasons]
+    if details:
+        parts.append([details, symbols])
+    if type(summary.get('collection_error_code')) is int:
+        parts.append(summary['collection_error_code'])
+    if same_gap and 'classic_sampling_gap' in reasons:
+        parts.append({'sampling_gap_through_ms':boundary})
+    return json.dumps(parts,sort_keys=True)
 
 
 def advance(previous, summary, signature, now_ms):

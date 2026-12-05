@@ -374,3 +374,15 @@ def test_direction_ledger_snapshot_reads_existing_rows_without_writing(tmp_path)
     assert not (tmp_path/'missing.sqlite3').exists()
     alias=tmp_path/'alias.sqlite3';alias.symlink_to(path)
     with pytest.raises(r.ReleaseError):r.direction_ledger_snapshot(alias)
+
+
+def test_risk_evidence_profile_updates_only_two_notice_modules_with_hrs_guards():
+    r=load();assert hasattr(r,'use_risk_evidence_plan')
+    r.use_risk_evidence_plan();doc=r.read_plan(ROOT/r.PLAN_PATH)
+    assert r.DIAGNOSTIC_PROFILE and len(doc['targets'])==2
+    assert set(r.TARGETS)=={'ai-tuner','hrs'}
+    paths={'ai_tuner/monitor/evidence_jobs.py','ai_tuner/monitor/risk_incidents.py'}
+    for row in doc['targets']:
+        assert set(row['files'])==paths and row['environment']=={}
+    assert 'deployment/daily-dec5/activate.py' in r.BUNDLE_FILES
+    assert 'deployment/collector-diagnostics/plan.json' not in r.BUNDLE_FILES

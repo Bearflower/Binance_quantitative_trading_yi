@@ -21,7 +21,7 @@ from ai_tuner.monitor.account_risk import classic_budget_block, collect_account_
 from ai_tuner.monitor.classic_account_risk import collect_classic_risk, READY, risk_allows_allocation
 from shared.accounting.history_tolerance import read_history_acceptance
 from ai_tuner.monitor.reduced_trial import BEIJING, NotificationState
-from ai_tuner.monitor.risk_incidents import advance, delivered as incident_delivered, HEALTHY
+from ai_tuner.monitor.risk_incidents import advance, delivered as incident_delivered, HEALTHY, notification_signature
 from shared.accounting.pm_equity_bridge import observe_pm_equity
 from shared.accounting.account_cutover import account_cutover_ms
 from shared.accounting.published_report import read_published_report
@@ -149,14 +149,7 @@ class EvidenceJobs:
                          | ({str(attribution['symbol'])} if attribution.get('symbol') else set()))
         if attribution.get('reason'):
             details = sorted(set(details) | {str(attribution['reason'])})
-        signature_parts = [summary['status'], sorted({str(r) if str(r).startswith('classic_risk_collection_failed:') else str(r).split(':')[0]
-                           for r in summary.get('reasons', [])})]
-        # Keep volatile timestamps/proofs out of the durable delivery identity.
-        if details:
-            signature_parts.append([details, symbols])
-        if type(summary.get('collection_error_code')) is int:
-            signature_parts.append(summary['collection_error_code'])
-        signature = json.dumps(signature_parts, sort_keys=True)
+        signature = notification_signature(summary, details=details, symbols=symbols)
         state = NotificationState(self.state_dir / 'account-risk-notified.json')
         checkpoint_path = self.state_dir / 'account-risk-incident.json'
         if checkpoint_path.is_symlink() or checkpoint_path.parent.is_symlink():

@@ -96,6 +96,18 @@ def use_collector_diagnostics_plan():
                     'scripts/deploy_full_regression.py', 'scripts/full_regression_build.py')
 
 
+def use_risk_evidence_plan():
+    global TARGETS, PLAN_PATH, BUNDLE_FILES
+    use_collector_diagnostics_plan()  # preserve durable HRS boot/rollback guards
+    paths = ('ai_tuner/monitor/evidence_jobs.py','ai_tuner/monitor/risk_incidents.py')
+    TARGETS = {name:(container,paths,repo) for name,(container,_,repo) in DIAGNOSTIC_SCOPE.items()
+               if name in {'ai-tuner','hrs'}}
+    PLAN_PATH = Path('deployment/risk-evidence-notices/plan.json')
+    BUNDLE_FILES = (str(PLAN_PATH),'scripts/ai_tuner_budget_release.py',*paths,*AUDIT_FILES,
+                   'deployment/daily-dec5/activate.py','deployment/ai-tuner-risk-alerts/activate.py',
+                   'scripts/deploy_full_regression.py','scripts/full_regression_build.py')
+
+
 UID_PROFILE = False
 UID_CONTAINERS = {
     'ai-tuner': 'ai-tuner',
@@ -288,6 +300,10 @@ def validate_plan(doc):
         expected = {}
         require(row.get('environment') == expected, 'environment scope mismatch')
         modules = [path[:-3].replace('/', '.') for path in paths if path.endswith('.py')]
+        if row['name'] == 'hrs' and PLAN_PATH == Path('deployment/risk-evidence-notices/plan.json'):
+            # This service carries monitor sources, but does not run the AI scheduler.
+            # Compile both; import the dependency-free notification module.
+            modules = ['ai_tuner.monitor.risk_incidents']
         if row['name'] == 'hrs' and not UID_PROFILE and not DIAGNOSTIC_PROFILE:
             modules = []
         require(row.get('modules') == modules, 'import scope mismatch')
@@ -1021,9 +1037,12 @@ def main():
     profiles = parser.add_mutually_exclusive_group()
     profiles.add_argument('--uid-prewarm', action='store_true')
     profiles.add_argument('--collector-diagnostics', action='store_true')
+    profiles.add_argument('--risk-evidence-notices', action='store_true')
     args = parser.parse_args()
     if args.uid_prewarm:
         use_uid_prewarm_plan()
+    elif args.risk_evidence_notices:
+        use_risk_evidence_plan()
     elif args.collector_diagnostics:
         use_collector_diagnostics_plan()
     if args.action == 'matrix': print(json.dumps({'include': read_plan(ROOT/PLAN_PATH)['targets']}))

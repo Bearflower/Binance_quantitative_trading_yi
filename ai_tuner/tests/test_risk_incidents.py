@@ -108,3 +108,29 @@ def test_reported_production_flapping_trace_is_silent_without_reclassifying_samp
     assert events==[]
     assert rows==original
     assert sum(row['summary']['status']=='BLOCKED_DATA' for row in rows)==16
+
+
+def test_persistent_sampling_gap_with_transient_watermark_is_one_notification_incident():
+    from ai_tuner.monitor.risk_incidents import notification_signature
+    state={};events=[]
+    base=dict(status='BLOCKED_DATA',reasons=['classic_sampling_gap'],unresolved_sampling_gap_through_ms=1234000)
+    mixed=dict(base,reasons=['classic_sampling_gap','current_income_attribution_pending'],
+               income_attribution=dict(reason='classic_native_watermark_stale',pending=['classic_native_watermark_stale']))
+    original=deepcopy(mixed)
+    for i,row in enumerate([mixed,base,mixed,base]):
+        state,event=step(state,row,i*60000,notification_signature(row))
+        if event:events.append(event)
+    assert events==['fault'] and mixed==original
+    assert notification_signature(base)!=notification_signature(dict(base,unresolved_sampling_gap_through_ms=2234000))
+
+
+def test_sampling_gap_normalization_preserves_real_attribution_conflict_and_breach():
+    from ai_tuner.monitor.risk_incidents import notification_signature
+    base=dict(status='BLOCKED_DATA',reasons=['classic_sampling_gap'],unresolved_sampling_gap_through_ms=1234000)
+    conflict=dict(base,reasons=['classic_sampling_gap','current_income_attribution_pending'],
+                  income_attribution=dict(reason='unknown_order_owner',pending=['unknown_order_owner']))
+    mixed=dict(base,reasons=['classic_sampling_gap','current_income_attribution_pending'],
+               income_attribution=dict(reason='classic_native_watermark_stale',pending=['classic_native_watermark_stale'],rejected=[{'reason':'owner_conflict'}]))
+    assert notification_signature(conflict)!=notification_signature(base)
+    assert notification_signature(mixed)!=notification_signature(base)
+    assert notification_signature(dict(base,status='SAFETY_REVIEW',known_breach={'ratio':'.05'}))!=notification_signature(base)
