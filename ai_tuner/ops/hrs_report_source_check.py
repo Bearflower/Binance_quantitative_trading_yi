@@ -11,6 +11,7 @@ import re
 # This host script deliberately imports no trading application dependencies.
 SOURCE_ERROR_CODES = frozenset({
     'account_or_database_pool_unavailable', 'reconciled_source_stale_or_noncausal',
+    'reconciled_source_stale', 'reconciled_source_noncausal',
     'equity_archive_parent_hash_mismatch', 'report_source_budget_configuration_invalid',
     'report_source_payload_budget_exceeded', 'report_source_row_budget_exceeded',
     'report_retained_evidence_budget_exceeded', 'report_parent_payload_budget_exceeded',

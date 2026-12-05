@@ -94,3 +94,14 @@ def test_incoherent_snapshot_has_unknown_progress_and_source_error(monkeypatch):
     text, warnings = hrs.acceptance(now)
     assert "进度未知" in text and "ReportEvidenceLimitExceeded" in text
     assert "0/5" not in text and "0/24" not in text and warnings
+
+
+def test_source_failure_shows_safe_phase_and_stale_code(monkeypatch):
+    now=dt.datetime.now(digest_outbox.TZ)
+    report=dict(generated_at=now.isoformat(),database_snapshot_coherent=False,source_error_type='ValueError',
+                source_error_code='reconciled_source_stale',source_error_phase='financial_source')
+    monkeypatch.setattr(hrs,'output',lambda args:json.dumps(report))
+    text,_=hrs.acceptance(now)
+    assert 'reconciled_source_stale' in text and 'financial_source' in text
+    report.update(source_error_code='private_api_key',source_error_phase='postgresql://private')
+    assert 'private'not in hrs.acceptance(now)[0]

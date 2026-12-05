@@ -80,3 +80,118 @@ async def test_single_cutover_millisecond_includes_symbol_discovery():
     assert summary["complete"] and exporter.fill_calls
     assert all(begin == end == 1000 for _, begin, end in exporter.fill_calls)
     assert (db.queries[0][1][1] - db.queries[0][1][0]).total_seconds() == .001
+
+
+class ClassicDb(FakeDb):
+    def __init__(self,cursors=()):
+        super().__init__();self.cursors=list(cursors)
+    async def fetch_all(self,query,*args):
+        if 'execution_fact_cursor' in query:return self.cursors
+        if 'execution_fact_income' in query:return []
+        return [{'symbol':'FOXCONNUSDT'}]
+
+class ClassicExporter(FakeExporter):
+    api_client=SimpleNamespace(use_unified_account=False)
+    async def export_income(self,start,end,*,income_type):
+        return SimpleNamespace(records=[],page_complete=True,errors=[])
+
+@pytest.mark.asyncio
+async def test_new_classic_symbol_proves_empty_history_since_cutover(monkeypatch):
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS','1000');monkeypatch.setenv('TRADE_ACCOUNT_ID','default')
+    exporter=ClassicExporter();start=1000+MAX_CHUNK_MS+1234
+    result=await collect_window(exporter,ClassicDb(),start,start+2000,pause_seconds=0)
+    assert exporter.fill_calls==[('FOXCONNUSDT',start,start+2000),('FOXCONNUSDT',1000,1000+MAX_CHUNK_MS),('FOXCONNUSDT',1000+MAX_CHUNK_MS,start)]
+    assert result['complete'] and result['backfill_windows']==2
+
+@pytest.mark.asyncio
+async def test_old_completed_prefix_is_not_requested_again(monkeypatch):
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS','1000');monkeypatch.setenv('TRADE_ACCOUNT_ID','default')
+    exporter=ClassicExporter();start=1000+MAX_CHUNK_MS
+    cursor=dict(account_id='default',source='fapi/userTrades',income_type=None,symbol='FOXCONNUSDT',window_start_ms=1000,
+                covered_until_ms=start,page_complete=True,request_status='ok')
+    result=await collect_window(exporter,ClassicDb([cursor]),start,start+2000,pause_seconds=0)
+    assert exporter.fill_calls==[('FOXCONNUSDT',start,start+2000)] and result['backfill_windows']==0
+
+@pytest.mark.asyncio
+async def test_backfill_is_bounded_and_failure_stays_explicit(monkeypatch):
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS','1000');monkeypatch.setenv('TRADE_ACCOUNT_ID','default')
+    exporter=ClassicExporter();start=1000+10*MAX_CHUNK_MS
+    result=await collect_window(exporter,ClassicDb(),start,start+2000,pause_seconds=0)
+    assert len(exporter.fill_calls)==3 and not result['complete']
+    assert any('backfill_remaining:FOXCONNUSDT' in gap for gap in result['gaps'])
+
+@pytest.mark.asyncio
+async def test_failed_old_page_is_visible_but_does_not_stop_live_collection(monkeypatch):
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS','1000');monkeypatch.setenv('TRADE_ACCOUNT_ID','default')
+    start=1000+MAX_CHUNK_MS
+    class FailsHistory(ClassicExporter):
+        async def export_fills(self,symbol,left,right):
+            self.fill_calls.append((symbol,left,right))
+            return SimpleNamespace(records=[],page_complete=left>=start,errors=[])
+    result=await collect_window(FailsHistory(),ClassicDb(),start,start+2000,pause_seconds=0)
+    assert result['live_window_complete'] and not result['complete']
+    assert any(g.startswith('backfill_error:')for g in result['gaps'])
+
+@pytest.mark.asyncio
+async def test_pending_old_symbol_survives_rolling_symbol_discovery(monkeypatch):
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS','1000');monkeypatch.setenv('TRADE_ACCOUNT_ID','default')
+    start=1000+MAX_CHUNK_MS
+    class OldOnly(ClassicDb):
+        async def fetch_all(self,sql,*args):
+            if 'execution_fact_cursor' in sql:return []
+            if 'execution_fact_income' in sql and int(args[1].timestamp()*1000)==1000:return [{'symbol':'OLDUSDT'}]
+            return []
+    exporter=ClassicExporter()
+    result=await collect_window(exporter,OldOnly(),start,start+2000,pause_seconds=0)
+    assert exporter.fill_calls==[('OLDUSDT',1000,start)]
+    assert result['complete']and result['backfill_windows']==1
+
+@pytest.mark.asyncio
+async def test_actual_exporter_persists_prefix_and_resumes_across_runs(monkeypatch):
+    from dataclasses import asdict
+    from unittest.mock import AsyncMock
+    from scripts.export_execution_facts import ExecutionFactExporter
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS','1000');monkeypatch.setenv('TRADE_ACCOUNT_ID','default')
+    class Sink:
+        def __init__(self):self.saved={}
+        async def save_cursor(self,c):self.saved[(c.source,c.account_id,c.income_type,c.symbol,c.window_start_ms)]=c
+        async def load_cursor(self,*key):return self.saved.get(key)
+        async def upsert_fills(self,rows):return len(rows)
+    sink=Sink()
+    class DB(ClassicDb):
+        async def fetch_all(self,sql,*args):
+            if 'execution_fact_cursor' in sql:return [asdict(c)for c in sink.saved.values()if c.symbol==args[1]]
+            return await super().fetch_all(sql,*args)
+    class Exporter(ExecutionFactExporter):
+        async def export_income(self,*args,**kwargs):return SimpleNamespace(records=[],page_complete=True,errors=[])
+    api=SimpleNamespace(use_unified_account=False,get_user_trades=AsyncMock(return_value=[]))
+    start=1000+3*MAX_CHUNK_MS+1234
+    def exporter():return Exporter(account_id='default',api_client=api,sink=sink,refresh_completed=True)
+    first=await collect_window(exporter(),DB(),start,start+2000,pause_seconds=0)
+    assert first['backfill_windows']==2 and not first['complete']
+    api.get_user_trades.reset_mock()
+    second=await collect_window(exporter(),DB(),start,start+2000,pause_seconds=0)
+    assert second['backfill_windows']==2 and second['complete']
+    assert [c.kwargs['start_time']for c in api.get_user_trades.await_args_list]==[start,1000+2*MAX_CHUNK_MS,1000+3*MAX_CHUNK_MS]
+    api.get_user_trades.reset_mock()
+    third=await collect_window(exporter(),DB(),start,start+2000,pause_seconds=0)
+    assert third['backfill_windows']==0 and third['complete']
+    assert api.get_user_trades.await_count==1
+
+@pytest.mark.asyncio
+async def test_pending_rotation_gives_other_symbols_budget_after_permanent_failure(monkeypatch):
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS','1000');monkeypatch.setenv('TRADE_ACCOUNT_ID','default')
+    class DB(ClassicDb):
+        async def fetch_all(self,sql,*args):
+            if 'execution_fact_cursor' in sql:return []
+            return [{'symbol':s}for s in('AUSDT','BUSDT','CUSDT')]
+    class Exporter(ClassicExporter):
+        async def export_fills(self,symbol,left,right):
+            self.fill_calls.append((symbol,left,right));failed=symbol=='AUSDT'and left<start
+            return SimpleNamespace(records=[],page_complete=not failed,errors=[])
+    start=1000+MAX_CHUNK_MS
+    seen=set()
+    for hour in range(3):
+        exporter=Exporter();await collect_window(exporter,DB(),start,start+hour*3600000,pause_seconds=0)
+        seen.update(s for s,left,right in exporter.fill_calls if left<start)
+    assert seen=={'AUSDT','BUSDT','CUSDT'}

@@ -33,6 +33,11 @@ def verify_business(row, state):
     return None
 
 
+def before_stop(row):
+    """Optional final read-only settlement gate immediately before mutation."""
+    return None
+
+
 def source_path(spec, path):
     return BUNDLE / path
 
@@ -233,6 +238,7 @@ def main(*, images=None):
             for row in rows:
                 old=row['old'];name=row['spec']['container'];new=row['new_id']
                 require(inspect(name)['Id']==old['Id'],'目标实例身份发生变化')
+                before_stop(row)
                 activated.append(row)
                 run('docker','update','--restart=no',old['Id'])
                 run('docker','stop','-t','30',old['Id'],timeout=60)

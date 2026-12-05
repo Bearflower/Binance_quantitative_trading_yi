@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+from time import monotonic
 from types import SimpleNamespace
 
 from shared.accounting.account_cutover import account_cutover_ms, order_epoch
@@ -1067,6 +1068,7 @@ def _source_digest(payload):
 
 SOURCE_ERROR_CODES = frozenset({
     'account_or_database_pool_unavailable', 'reconciled_source_stale_or_noncausal',
+    'reconciled_source_stale', 'reconciled_source_noncausal',
     'equity_archive_parent_hash_mismatch', 'report_source_budget_configuration_invalid',
     'report_source_payload_budget_exceeded', 'report_source_row_budget_exceeded',
     'report_retained_evidence_budget_exceeded', 'report_parent_payload_budget_exceeded',
@@ -1328,8 +1330,10 @@ async def build_report(db, *, as_of=None, account_id=None):
                 source_phase = 'financial_source'
                 if anchor and stored:
                     through = _time(_object(stored['ledger_state'])['as_of'])
-                    if not inception <= through <= now or (now-through).total_seconds() > 120:
-                        raise ValueError('reconciled_source_stale_or_noncausal')
+                    if not inception <= through <= now:
+                        raise ValueError('reconciled_source_noncausal')
+                    if (now-through).total_seconds() > 120:
+                        raise ValueError('reconciled_source_stale')
                     proof = _object(anchor['opening_evidence'])
                     source_phase = 'lifecycle_evidence'
                     lifecycle_evidence = await _read_evidence(connection, LIFECYCLE_EVIDENCE_SQL, inception, through)
@@ -1421,16 +1425,22 @@ def write_report_atomic(report, path=DEFAULT_OUTPUT):
 
 
 async def build_report_after_ingestion(db):
-    """Retry only an active two-phase income writer, always in a new snapshot.
+    """Retry transient ingestion or a briefly late source in a NEW snapshot.
 
     Durable unresolved attempts remain blocked; no cached passing report is used.
     """
-    for delay in (.25, .75, None):
+    for attempt in range(3):
         report = await build_report(db)
-        if (report.get('database_snapshot_coherent') is not False
-                or report.get('source_error_type') != 'IncomeIntegrityBlocked' or delay is None):
+        if report.get('source_error_type') == 'IncomeIntegrityBlocked':
+            delays = (.25, .75)
+        elif (report.get('source_error_type') == 'ValueError'
+                and report.get('source_error_code') == 'reconciled_source_stale'):
+            delays = (5.0, 20.0)
+        else:
             return report
-        await asyncio.sleep(delay)
+        if report.get('database_snapshot_coherent') is not False or attempt == 2:
+            return report
+        await asyncio.sleep(delays[attempt])
 
 
 async def _main(args):
@@ -1438,12 +1448,13 @@ async def _main(args):
     pool = await asyncpg.create_pool(os.environ['DATABASE_URL'], min_size=1, max_size=1)
     try:
         while True:
+            started = monotonic()
             report = await build_report_after_ingestion(SimpleNamespace(pool=pool))
             write_report_atomic(report, args.output)
             print(f"event=hrs_acceptance_report_written status={report['status']}", flush=True)
             if not args.interval:
                 return
-            await asyncio.sleep(args.interval)
+            await asyncio.sleep(max(1.0, args.interval-(monotonic()-started)))
     finally:
         await pool.close()
 

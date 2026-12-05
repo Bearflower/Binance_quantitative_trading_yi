@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 
-from shared.accounting.account_cutover import account_cutover_ms, collection_window
+from shared.accounting.account_cutover import account_cutover_ms, collection_window, coverage_watermark, FILL_SOURCES
 from shared.accounting.collector_recovery import verify_collector_ledger
 from scripts.export_execution_facts import (
     ExecutionFactExporter, _build_client_from_env, _maybe_open_sink,
@@ -21,6 +21,7 @@ from scripts.export_execution_facts import (
 
 
 MAX_CHUNK_MS = 7 * 24 * 60 * 60 * 1000
+MAX_BACKFILL_WINDOWS = 2  # Total per run, in addition to the current rolling window.
 from shared.accounting.economic_ledger import INCOME_TYPES, income_windows
 BEIJING = timezone(timedelta(hours=8))
 _SYMBOL_SQL = (
@@ -33,6 +34,12 @@ _INCOME_SYMBOL_SQL = (
     "WHERE account_id = $1 AND event_time_utc >= $2 AND event_time_utc < $3 "
     "AND symbol IS NOT NULL AND symbol <> ''"
 )
+_HISTORICAL_FILL_SYMBOL_SQL = """SELECT DISTINCT symbol FROM trading.execution_fact_fill
+    WHERE account_id=$1 AND trade_time_utc >= $2 AND trade_time_utc <= $3
+    AND symbol IS NOT NULL AND symbol <> ''"""
+_FILL_COVERAGE_SQL = """SELECT source,account_id,income_type,symbol,window_start_ms,
+    covered_until_ms,page_complete,request_status FROM trading.execution_fact_cursor
+    WHERE account_id=$1 AND symbol=$2 AND income_type IS NULL"""
 
 
 def _windows(start_ms: int, end_ms: int):
@@ -62,6 +69,7 @@ async def collect_window(
     gaps: list[str] = []
     income_count = 0
     fill_count = 0
+    backfill_windows = 0
 
     for left, right in windows:
         for kind, income_left in income_windows(left,right+1):
@@ -91,15 +99,57 @@ async def collect_window(
             if pause_seconds:
                 await asyncio.sleep(pause_seconds)
 
+
+    # Keep historical catch-up separate from the live window. A slow or
+    # unavailable historical page must not stop ongoing fact collection.
+    backfill_gaps = []
+    cutover = account_cutover_ms(exporter.account_id)
+    if (getattr(getattr(exporter, 'api_client', None), 'use_unified_account', True) is False
+            and cutover is not None and cutover < start_ms):
+        candidates = set(symbols)
+        t0 = datetime.fromtimestamp(cutover/1000, timezone.utc)
+        t1 = datetime.fromtimestamp((end_ms+1)/1000, timezone.utc)
+        for sql in (_INCOME_SYMBOL_SQL, _HISTORICAL_FILL_SYMBOL_SQL):
+            historical = await db.fetch_all(sql, exporter.account_id, t0, t1)
+            candidates.update(str(row['symbol']) for row in historical if row.get('symbol'))
+        pending = []
+        for symbol in sorted(candidates):
+            cursors = await db.fetch_all(_FILL_COVERAGE_SQL, exporter.account_id, symbol)
+            left = coverage_watermark(cursors, exporter.account_id, cutover,
+                                      start_ms, FILL_SOURCES, None, symbol)
+            if left < start_ms:
+                pending.append((symbol,left))
+        # Rotate only the pending set: a permanently unavailable old symbol
+        # cannot consume every hourly run's finite historical read budget.
+        if pending:
+            offset = (end_ms//3_600_000) % len(pending)
+            pending = pending[offset:]+pending[:offset]
+        for symbol, left in pending:
+            while left < start_ms and backfill_windows < MAX_BACKFILL_WINDOWS:
+                right = min(left+MAX_CHUNK_MS, start_ms)
+                result = await exporter.export_fills(symbol, left, right)
+                backfill_windows += 1
+                fill_count += len(result.records)
+                if result.errors or not result.page_complete:
+                    backfill_gaps.append(f"backfill_error:{symbol}:{left}-{right}")
+                    break
+                left = right
+                if pause_seconds:
+                    await asyncio.sleep(pause_seconds)
+            if left < start_ms:
+                backfill_gaps.append(f"backfill_remaining:{symbol}:{left}-{start_ms}")
+
     return {
         "account_id": exporter.account_id,
         "start_ms": start_ms,
         "end_ms": end_ms,
         "income_events_observed": income_count,
         "fill_events_observed": fill_count,
+        "backfill_windows": backfill_windows,
         "symbol_count": len(symbols),
-        "complete": not gaps,
-        "gaps": gaps,
+        "live_window_complete": not gaps,
+        "complete": not gaps and not backfill_gaps,
+        "gaps": gaps+backfill_gaps,
     }
 
 
@@ -144,7 +194,7 @@ async def _run(args) -> int:
         if recovery_pin:
             report["collector_recovery_sha256"] = recovery_pin
         print(json.dumps(report, ensure_ascii=False))
-        return 0 if report["complete"] else 2
+        return 0 if report.get("live_window_complete", report["complete"]) else 2
     finally:
         if client is not None:
             await client.close()

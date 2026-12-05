@@ -921,6 +921,7 @@ async def test_main_logs_each_successful_report(monkeypatch, tmp_path, capsys, i
     from strategies.hrs import acceptance_report as reporter
 
     output = tmp_path / "report.json"
+    monkeypatch.setattr(reporter, "monotonic", lambda: 0.0)
     pool = SimpleNamespace(close=AsyncMock())
     monkeypatch.setenv("DATABASE_URL", "unused")
     monkeypatch.setattr(asyncpg, "create_pool", AsyncMock(return_value=pool))
@@ -1017,7 +1018,7 @@ async def test_known_acceptance_source_failures_retain_safe_reason_without_passi
     from contextlib import asynccontextmanager
     from strategies.hrs import acceptance_report as reporter
     expected = ('equity_archive_parent_hash_mismatch' if problem=='archive_hash'
-                else 'reconciled_source_stale_or_noncausal')
+                else 'reconciled_source_stale' if problem=='stale' else 'reconciled_source_noncausal')
     through = NOW-timedelta(seconds=121) if problem=='stale' else NOW+timedelta(seconds=1) if problem=='future' else NOW
     class Connection:
         @asynccontextmanager

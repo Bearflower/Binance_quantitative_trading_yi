@@ -39,7 +39,14 @@ def acceptance(now):
     if report["database_snapshot_coherent"] is not True:
         issues.append("验收快照不一致")
     if issues:
-        reason = report.get("source_error_type") or "、".join(issues)
+        from ai_tuner.ops.hrs_report_source_check import SOURCE_ERROR_CODES, SOURCE_ERROR_PHASES
+        kind = report.get('source_error_type')
+        details = [kind] if isinstance(kind, str) and re.fullmatch('[A-Za-z_]{1,100}',kind) else []
+        for key, allowed in (('source_error_code', SOURCE_ERROR_CODES), ('source_error_phase', SOURCE_ERROR_PHASES)):
+            value = report.get(key)
+            if isinstance(value,str) and value in allowed:
+                details.append(value)
+        reason = '；'.join(details) if details else "、".join(issues)
         return f"P0 验收 · 本期进度未知（{reason}）。", issues
     t, f = report["technical"], report["financial"]
     if t['consecutive_complete_hours'] < t['required_complete_hours']:
