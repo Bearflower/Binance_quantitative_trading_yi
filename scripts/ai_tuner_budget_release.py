@@ -191,6 +191,13 @@ def validate_plan(doc):
         if row['name'] == 'hrs' and not UID_PROFILE and not DIAGNOSTIC_PROFILE:
             modules = []
         require(row.get('modules') == modules, 'import scope mismatch')
+        if row.get('mount_override'):
+            spec = row['mount_override']
+            require(DIAGNOSTIC_PROFILE and row['name'] == 'mtpcs-direction-shadow'
+                    and set(spec) == {'source','target','tree_sha256'}
+                    and spec['target'] == '/app/shared' and valid_sha(spec['tree_sha256'])
+                    and re.fullmatch(r'/root/trading_system/\.releases/mtpcs-shadow/[a-f0-9]{40}/shared', spec['source']),
+                    'unapproved code mount override')
         if DIAGNOSTIC_PROFILE:
             require(set(row.get('previous_hashes', {})) == set(paths)
                     and all(valid_sha(v) for v in row['previous_hashes'].values()), 'diagnostic predecessor hashes missing')
@@ -225,6 +232,38 @@ def private_write(path, value):
     os.replace(temporary, path)
 
 
+
+def tree_entries(root):
+    root = Path(root)
+    require(root.is_dir() and not root.is_symlink(), 'invalid code mount directory')
+    entries = {}
+    for path in sorted(root.rglob('*')):
+        require(not path.is_symlink(), 'code mount symlink rejected')
+        if path.is_file():
+            entries[str(path.relative_to(root))] = sha256(path)
+        else:
+            require(path.is_dir(), 'special code mount entry rejected')
+    return entries
+
+
+def tree_digest(root):
+    return digest(tree_entries(root))
+
+
+def expected_mount_signature(old, body):
+    before = old['HostConfig'].get('Binds') or []
+    after = body['HostConfig'].get('Binds') or []
+    require(len(before) == len(after), 'mount count drift')
+    changed = {}
+    for prior, current in zip(before, after):
+        left, right = prior.split(':'), current.split(':')
+        require(left[1:] == right[1:], 'mount target or mode drift')
+        if left[0] != right[0]:
+            changed[left[1]] = right[0]
+    return sorted((m['Type'], changed.get(m['Destination'], m['Source']), m['Destination'], m['RW'])
+                  for m in old['Mounts'])
+
+
 def network_config(row):
     result = {}
     for name, value in row['NetworkSettings']['Networks'].items():
@@ -244,18 +283,25 @@ def mount_signature(row):
     return sorted((m['Type'], m['Source'], m['Destination'], m['RW']) for m in row['Mounts'])
 
 
-def clone_body(old, target, image, source):
+def clone_body(old, target, image, source, mount_sources=None):
     require(old['Id'] == target['old_id'] and old['Image'] == target['old_image']
             and old['Name'] == '/' + target['container'] and old['State']['Running'], 'predecessor identity drift')
     require(valid_sha(source, 40) and re.fullmatch(r'sha256:[a-f0-9]{64}', image), 'invalid release identity')
     entries = old['Config'].get('Env') or []
     require(all('=' in value for value in entries) and len({v.split('=', 1)[0] for v in entries}) == len(entries), 'ambiguous environment')
+    spec = target.get('mount_override')
+    approved = set()
+    if spec:
+        require(DIAGNOSTIC_PROFILE and mount_sources and set(mount_sources) == {spec['source']}, 'code mount not staged')
+        matches = [m for m in old['Mounts'] if m['Source'] == spec['source'] and m['Destination'] == spec['target']]
+        require(len(matches) == 1 and matches[0]['Type'] == 'bind' and not matches[0]['RW'], 'code mount provenance drift')
+        approved.add(spec['target'])
     for changed in target['files'] + ['VERSION']:
         path = PurePosixPath('/app') / changed
         require(not any(path == PurePosixPath(m['Destination']) or PurePosixPath(m['Destination']) in path.parents
-                        for m in old['Mounts']), 'runtime mount hides release source')
+                        for m in old['Mounts'] if m['Destination'] not in approved), 'runtime mount hides release source')
         require(not any(path == PurePosixPath(b.split(':')[1]) or PurePosixPath(b.split(':')[1]) in path.parents
-                        for b in old['HostConfig'].get('Binds') or []), 'code mount hides release source')
+                        for b in old['HostConfig'].get('Binds') or [] if b.split(':')[1] not in approved), 'code mount hides release source')
     body = copy.deepcopy(old['Config'])
     body.pop('Hostname', None)
     body.pop('MacAddress', None)
@@ -264,6 +310,15 @@ def clone_body(old, target, image, source):
     body['Env'] = [k + '=' + v for k, v in env.items()]
     body['Labels'] = dict(body.get('Labels') or {}, **{'codex.server-inspection.source': source, 'org.opencontainers.image.revision': source})
     host = copy.deepcopy(old['HostConfig'])
+    if spec:
+        count = 0
+        for index, bind in enumerate(host.get('Binds') or []):
+            fields = bind.split(':')
+            if fields[:2] == [spec['source'], spec['target']]:
+                fields[0] = mount_sources[spec['source']]
+                host['Binds'][index] = ':'.join(fields)
+                count += 1
+        require(count == 1, 'unrecognized code mount representation')
     if host.get('OomKillDisable') is None and 'OomKillDisable' in host:
         host['OomKillDisable'] = False
     host['RestartPolicy'] = {'Name': 'no', 'MaximumRetryCount': 0}
@@ -449,7 +504,7 @@ class Release:
         for host in (expected_host, actual_host):
             if 'OomKillDisable' in host and host['OomKillDisable'] is None:
                 host['OomKillDisable'] = False
-        require(actual_host == expected_host and mount_signature(current) == mount_signature(old), 'candidate host or mount drift')
+        require(actual_host == expected_host and mount_signature(current) == expected_mount_signature(old, body), 'candidate host or mount drift')
         require(set(current['NetworkSettings']['Networks']) == set(old['NetworkSettings']['Networks']), 'candidate network drift')
         for name, value in network_config(old).items():
             require(set(value['Aliases']) <= set(network_config(current)[name]['Aliases']), 'candidate network alias drift')
@@ -469,6 +524,44 @@ class Release:
             self.save('retirement-registry-proposed.json', candidate)
             private_write(registry_path, candidate)
             self.save('retirement-registry-applied.json', {'sha256': sha256(registry_path), 'added': [r['old_id'] for r in self.rows]})
+
+    def prepare_mount(self, row):
+        spec = row.get('mount_override')
+        if not spec:
+            return None
+        original = Path(spec['source'])
+        require(tree_digest(original) == spec['tree_sha256'], 'code mount source drift')
+        entries = tree_entries(original)
+        destination = self.state / 'mounts' / row['name'] / 'shared'
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(original, destination)
+        require(tree_digest(original) == tree_digest(destination) == spec['tree_sha256'], 'code mount copy drift')
+        expected = dict(entries)
+        for relative in row['files']:
+            path = PurePosixPath('/app') / relative
+            if PurePosixPath(spec['target']) in path.parents:
+                suffix = str(path.relative_to(spec['target']))
+                require(suffix in entries, 'unregistered code mount addition')
+                shutil.copyfile(self.bundle / relative, destination / suffix)
+                expected[suffix] = sha256(self.bundle / relative)
+        require(tree_entries(destination) == expected, 'unrelated code mount file changed')
+        self.save(row['name']+'-mount.json', {'destination': str(destination), 'tree_sha256': digest(expected), 'entries': expected})
+        return {spec['source']: str(destination)}
+
+    def verify_mount(self, row, body):
+        spec = row.get('mount_override')
+        if not spec:
+            return
+        require(tree_digest(spec['source']) == spec['tree_sha256'], 'code mount changed after stage')
+        destination = self.state / 'mounts' / row['name'] / 'shared'
+        require(any(b.split(':')[:2] == [str(destination), spec['target']]
+                    for b in body['HostConfig'].get('Binds') or []), 'staged code mount path drift')
+        expected = tree_entries(spec['source'])
+        for relative in row['files']:
+            path = PurePosixPath('/app') / relative
+            if PurePosixPath(spec['target']) in path.parents:
+                expected[str(path.relative_to(spec['target']))] = sha256(self.bundle / relative)
+        require(tree_entries(destination) == expected, 'staged code mount drift')
 
     def stage(self):
         require(not (self.state / 'staged.json').exists(), 'stage already exists; review before retry')
@@ -494,7 +587,8 @@ class Release:
                 require(actual == row['previous_sha256'], 'live UID source drift')
             self.save(row['name'] + '-before.json', old)
             image = self.verify_image(row)
-            body = clone_body(old, row, image, self.source)
+            mounts = self.prepare_mount(row) if DIAGNOSTIC_PROFILE else None
+            body = clone_body(old, row, image, self.source, mounts)
             new_id = create(row['container'] + '-inspection-ready-' + self.source[:8], body)
             self.save(row['name'] + '-candidate.json', {'id': new_id, 'old_id': old['Id'], 'image': image, 'status': 'created_unverified'})
             current = inspect(new_id)
@@ -550,6 +644,7 @@ class Release:
             old = json.loads((self.state / (row['name'] + '-before.json')).read_text())
             body = json.loads((self.state / (row['name'] + '-body.json')).read_text())
             self.verify_clone(old, current, body, active=True)
+            self.verify_mount(row, body)
             run('docker', 'exec', current['Id'], 'python', '-B', '-c', code_check(row))
 
     def finalize(self):
@@ -575,6 +670,10 @@ class Release:
             require(old['Id'] == record['old_id'] == row['old_id'] and old['State']['Running']
                     and fingerprint(old) == record['old_fingerprint'], 'predecessor changed after stage')
             require(new['State']['Status'] == 'created' and fingerprint(new) == record['new_fingerprint'], 'candidate changed after stage')
+            if row.get('mount_override'):
+                spec = row['mount_override']
+                require(tree_digest(spec['source']) == spec['tree_sha256'], 'code mount changed after stage')
+                self.verify_mount(row, json.loads((self.state / (row['name']+'-body.json')).read_text()))
             originals[row['name']] = old
         attempted = []
         state = {'source': self.source, 'status': 'activating', 'targets': []}

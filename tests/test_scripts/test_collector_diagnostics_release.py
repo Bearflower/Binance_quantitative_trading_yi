@@ -102,3 +102,62 @@ def test_image_code_check_imports_from_app_even_when_image_workdir_is_nested(tmp
     env=dict(os.environ);env.pop('PYTHONPATH',None)
     result=subprocess.run([sys.executable,'-B','-c',code],cwd=cwd,env=env,capture_output=True,text=True)
     assert result.returncode==0,result.stderr
+
+
+def test_staged_readonly_shared_mount_preserves_every_other_file(tmp_path):
+    r=load();assert hasattr(r.Release,'prepare_mount')
+    original=tmp_path/'original';original.mkdir()
+    (original/'utils.py').write_text('old diagnostics')
+    (original/'preserved_fix.py').write_text('LIVE_ACCOUNTING_FIX=True\n')
+    row={'name':'mtpcs-direction-shadow','files':['shared/utils.py'],
+         'mount_override':{'source':str(original),'target':'/app/shared','tree_sha256':r.tree_digest(original)}}
+    release=object.__new__(r.Release);release.state=tmp_path/'state';release.state.mkdir()
+    release.bundle=tmp_path/'bundle';(release.bundle/'shared').mkdir(parents=True)
+    (release.bundle/'shared/utils.py').write_text('new diagnostics')
+    mapping=release.prepare_mount(row)
+    destination=Path(mapping[str(original)])
+    assert (destination/'utils.py').read_text()=='new diagnostics'
+    assert (destination/'preserved_fix.py').read_bytes()==(original/'preserved_fix.py').read_bytes()
+    assert (original/'utils.py').read_text()=='old diagnostics'
+    (original/'preserved_fix.py').write_text('DRIFT')
+    with pytest.raises(r.ReleaseError,match='drift'):release.prepare_mount(row)
+
+
+def test_clone_retargets_only_approved_readonly_mount_and_preserves_modes():
+    r=load();r.use_collector_diagnostics_plan()
+    row=next(x for x in r.read_plan(ROOT/r.PLAN_PATH)['targets'] if x['name']=='mtpcs-direction-shadow')
+    spec=row['mount_override'];old=dict(Id=row['old_id'],Image=row['old_image'],Name='/'+row['container'],
+        State={'Running':True},Config={'Env':['MODE=shadow'],'Cmd':['python','observer.py'],'Labels':{}},
+        HostConfig={'Binds':[spec['source']+':/app/shared:ro','/data:/app/data:rw'],'RestartPolicy':{'Name':'unless-stopped'}},
+        Mounts=[{'Type':'bind','Source':spec['source'],'Destination':'/app/shared','RW':False},
+                {'Type':'bind','Source':'/data','Destination':'/app/data','RW':True}],
+        NetworkSettings={'Networks':{'net':{'Aliases':['shadow'],'IPAMConfig':None,'DriverOpts':None}}})
+    before=copy.deepcopy(old);new='/root/staged/shared'
+    body=r.clone_body(old,row,'sha256:'+'c'*64,'a'*40,{spec['source']:new})
+    assert old==before and body['Env']==old['Config']['Env'] and body['Cmd']==old['Config']['Cmd']
+    assert body['HostConfig']['Binds']==[new+':/app/shared:ro','/data:/app/data:rw']
+    assert ('bind',new,'/app/shared',False) in r.expected_mount_signature(old,body)
+    old['Mounts'][0]['RW']=True
+    with pytest.raises(r.ReleaseError,match='provenance'):r.clone_body(old,row,'sha256:'+'c'*64,'a'*40,{spec['source']:new})
+
+
+def test_code_mount_tree_rejects_symlinks(tmp_path):
+    r=load();assert hasattr(r,'tree_digest')
+    root=tmp_path/'tree';root.mkdir();(root/'link').symlink_to('/etc/passwd')
+    with pytest.raises(r.ReleaseError,match='symlink'):r.tree_digest(root)
+
+
+def test_staged_mount_drift_cannot_pass_activation_or_final_verification(tmp_path):
+    r=load();assert hasattr(r.Release,'verify_mount')
+    original=tmp_path/'original';original.mkdir()
+    (original/'utils.py').write_text('old');(original/'business.py').write_text('preserved')
+    row={'name':'mtpcs-direction-shadow','files':['shared/utils.py'],
+         'mount_override':{'source':str(original),'target':'/app/shared','tree_sha256':r.tree_digest(original)}}
+    release=object.__new__(r.Release);release.state=tmp_path/'state';release.state.mkdir()
+    release.bundle=tmp_path/'bundle';(release.bundle/'shared').mkdir(parents=True)
+    (release.bundle/'shared/utils.py').write_text('new')
+    mapping=release.prepare_mount(row);destination=Path(mapping[str(original)])
+    body={'HostConfig':{'Binds':[str(destination)+':/app/shared:ro']}}
+    release.verify_mount(row,body)
+    (destination/'business.py').write_text('DRIFT')
+    with pytest.raises(r.ReleaseError,match='staged code mount drift'):release.verify_mount(row,body)

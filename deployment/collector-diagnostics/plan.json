@@ -370,7 +370,12 @@
       "modules": [
         "shared.utils"
       ],
-      "environment": {}
+      "environment": {},
+      "mount_override": {
+        "source": "/root/trading_system/.releases/mtpcs-shadow/285f62ba5f3d3b150b8813c3d7758f9c2c553866/shared",
+        "target": "/app/shared",
+        "tree_sha256": "98af942791f2a8b2e39ba137605f228b38f4c3113c46b32a67f17e1cd37aa72d"
+      }
     }
   ]
 }
