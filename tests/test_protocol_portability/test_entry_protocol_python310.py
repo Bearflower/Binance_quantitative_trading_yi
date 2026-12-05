@@ -101,3 +101,20 @@ def test_private_actual_published_certificate_recomputes_without_changing_its_pa
         cutoff_ms=payload['cutoff_ms'],reviewed_by=payload['reviewed_by'])
     matches=validated==payload and rebuilt==payload
     assert matches, 'private published certificate must retain its original digest and payload'
+
+
+def test_terminal_stop_proof_normalizes_raw_uuid_and_docker_nanoseconds():
+    facts,runtime=protocol_fixture();a=runtime['admissions'][0]
+    a['runtime_metadata'].update(account_id=a['account_id'],slot_id=a['slot_id'],
+        container_id=a['container_id'],credential_fingerprint=a['credential_fingerprint'],
+        host_boot_id=str(UUID(int=4)),daemon_epoch='e'*64)
+    actual=dict(a['runtime_metadata'],running=False,restart_disabled=True,
+                finished_at='2026-12-04T00:00:01.123456789Z')
+    stop=dict(runtime['events'][0],kind='stopped',slot_id=UUID(a['slot_id']),
+        event_time=actual['finished_at'],observed_at='2026-12-04T00:00:02Z',
+        payload={'container_id':a['container_id'],'restart_disabled':True,'runtime_metadata':actual})
+    cutoff=1796342403000
+    assert certificate.validated_terminal_stop(a,[stop],account_id='default',cutoff_ms=cutoff)==1796342401123
+    alive=dict(stop,kind='observed',event_time='2026-12-04T00:00:03Z',
+        observed_at='2026-12-05T00:00:00Z',payload={})
+    assert certificate.validated_terminal_stop(a,[stop,alive],account_id='default',cutoff_ms=cutoff) is None
