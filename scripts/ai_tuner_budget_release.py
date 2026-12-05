@@ -124,6 +124,66 @@ def use_uid_prewarm_plan():
 
 
 
+
+
+def direction_record_verified(proof, baseline, now):
+    from datetime import datetime, timedelta, timezone
+    try:
+        at = datetime.fromisoformat(proof['at'])
+        before = datetime.fromisoformat(baseline['at'])
+        cutoff = (now.astimezone(timezone.utc)-timedelta(minutes=10)).replace(minute=0,second=0,microsecond=0,tzinfo=None)
+        if (at.tzinfo is not None or at.minute or at.second or at.microsecond
+                or not before < at <= cutoff or proof['profiles'] != baseline['profiles']):
+            return False
+        state, records = proof['state'], proof['records']
+        expected = {(v,k) for v in ('btc_eth','btc_eth_aggressive') for k in ('BNBUSDT','BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT')}
+        return (isinstance(state['positions'],dict) and isinstance(state['filters'],list)
+                and len(state['filters']) == 2 and state['overheat_study_start'] == '2026-11-24T01:00:00'
+                and isinstance(records,list) and len(records) == 10
+                and {(r['variant'],r['symbol']) for r in records} == expected
+                and all(isinstance(r['candidate'],dict) and isinstance(r['exits'],dict)
+                        and isinstance(r['arms'],list) and type(r['alignment_passed']) is bool
+                        and r['candidate']['market_state'] in {'STRONG_TREND','RANGING'}
+                        and isinstance(r['candidate']['state_reason'],str) and bool(r['candidate']['state_reason'])
+                        and r['candidate']['route'] in {'trend','ranging'} for r in records))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def direction_ledger_snapshot(path):
+    import sqlite3
+    path = Path(path)
+    require(path.is_file() and not path.is_symlink(), 'direction ledger path unavailable')
+    conn = sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
+    try:
+        row = conn.execute('SELECT at,state,records FROM hours ORDER BY at DESC LIMIT 1').fetchone()
+        profiles = [r[0] for r in conn.execute('SELECT settings FROM profile ORDER BY settings')]
+        require(row is not None and len(profiles) == 1, 'direction ledger baseline incomplete')
+        return {'at':row[0],'state':json.loads(row[1]),'records':json.loads(row[2]),'profiles':profiles}
+    finally:
+        conn.close()
+
+
+def market_cap_quotes_verified(rows, now):
+    import math
+    wanted = {'XLMUSDT':'stellar','ZROUSDT':'layerzero'}
+    try:
+        if set(rows) != set(wanted):
+            return False
+        for symbol, identity in wanted.items():
+            row = rows[symbol]
+            value, observed = row['value'], row['as_of']
+            if (type(value) not in (int,float) or not math.isfinite(value) or value <= 0
+                    or type(observed) not in (int,float) or not 0 <= now-observed <= 3600
+                    or row['provider'] != 'coingecko' or row['asset_id'] != identity
+                    or row['source'] not in {'coingecko','coingecko_cache','cache_hit'}
+                    or row.get('is_proxy') is not False or row.get('missing_reason')):
+                return False
+        return True
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def acceptance_report_verified(report, started_at):
     from datetime import datetime
     try:
@@ -510,7 +570,7 @@ class Release:
         plan = read_plan(self.bundle / PLAN_PATH)
         self.rows = self.doc['targets']
         if DIAGNOSTIC_PROFILE:
-            self.rows = sorted(self.rows, key=lambda r: ({'execution-facts': 0, 'hrs': 1}.get(r['name'], 2), r['name']))
+            self.rows = sorted(self.rows, key=lambda r: ({'execution-facts':0,'hrs':1,'mtpcs-direction-shadow':3}.get(r['name'],2), r['name']))
         require(len(self.rows) == len(TARGETS) and {r['name'] for r in self.rows} == set(TARGETS), 'release target mismatch')
         for r in self.rows:
             t = next(t for t in plan['targets'] if t['name'] == r['name'])
@@ -688,6 +748,47 @@ class Release:
         module, driver = self.hrs_support()
         module.generation(driver, identifier, self.state)
 
+    def direction_path(self, old):
+        matches = [m for m in old['Mounts'] if m['Destination'] == '/ledger' and m['Type'] == 'bind']
+        require(len(matches) == 1 and matches[0]['Source'] == '/root/trading_system/data/mtpcs-direction-shadow',
+                'direction ledger mount drift')
+        return Path(matches[0]['Source'])/'entries.sqlite3'
+
+    def verify_direction(self, identifier):
+        from datetime import datetime, timezone
+        baseline = json.loads((self.state/'direction-baseline.json').read_text())
+        deadline = time.monotonic()+900
+        while True:
+            current = inspect(identifier)
+            require(current['State']['Running'] and current['RestartCount'] == 0, 'direction runtime stopped or restarted')
+            proof = direction_ledger_snapshot(self.direction_path(current))
+            if direction_record_verified(proof,baseline,datetime.now(timezone.utc)):
+                self.save('direction-business.json', dict(proof, container_id=identifier,
+                          started_at=current['State']['StartedAt'],verified_at=datetime.now(timezone.utc).isoformat()))
+                return
+            require(time.monotonic() < deadline, 'new direction hour not observed')
+            time.sleep(5)
+
+    def verify_market_cap(self, identifier):
+        current = inspect(identifier)
+        program = """import json,urllib.request
+with urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=10) as r:
+ assert r.status==200
+ health=json.load(r)
+request=urllib.request.Request('http://127.0.0.1:8080/collect',data=json.dumps({'symbols':['XLMUSDT','ZROUSDT']}).encode(),headers={'Content-Type':'application/json'})
+with urllib.request.urlopen(request,timeout=40) as r:
+ assert r.status==200
+ quotes=json.load(r)
+print(json.dumps({'health':health,'quotes':quotes}))
+"""
+        result = json.loads(run('docker','exec',identifier,'python','-B','-c',program,timeout=60))
+        expected_assets = len(json.loads((self.bundle/'services/market_cap/assets.json').read_text()))
+        require(result['health'].get('status') == 'ok' and result['health'].get('assets') == expected_assets,
+                'market cap registry not active')
+        require(market_cap_quotes_verified(result['quotes'],time.time()), 'verified market cap quotes unavailable')
+        self.save('market-cap-business.json', dict(result, container_id=identifier,
+                  started_at=current['State']['StartedAt'], verified_at_epoch=time.time()))
+
     def verify_acceptance(self, identifier):
         started = inspect(identifier)['State']['StartedAt']
         deadline = time.monotonic()+600
@@ -793,6 +894,10 @@ class Release:
                 self.verify_hrs(current['Id'])
             if DIAGNOSTIC_PROFILE and row['name'] == 'hrs-acceptance':
                 self.verify_acceptance(current['Id'])
+            if DIAGNOSTIC_PROFILE and row['name'] == 'market-cap':
+                self.verify_market_cap(current['Id'])
+            if DIAGNOSTIC_PROFILE and row['name'] == 'mtpcs-direction-shadow':
+                self.verify_direction(current['Id'])
 
     def finalize(self):
         state = json.loads((self.state / 'activation.json').read_text())
@@ -842,11 +947,18 @@ class Release:
                 if DIAGNOSTIC_PROFILE and row['name'] == 'execution-facts':
                     module, driver = self.hrs_support()
                     module.collector_idle(driver, old['Id'])
+                if DIAGNOSTIC_PROFILE and row['name'] == 'mtpcs-direction-shadow':
+                    while not 480 <= time.time() % 3600 <= 510:
+                        time.sleep(1)
                 attempted.append((row, old, new_id))
                 state['targets'].append({'name': row['name'], 'old_id': old['Id'], 'new_id': new_id, 'phase': 'stopping'})
                 self.save('activation.json', state)
                 run('docker', 'update', '--restart=no', old['Id'])
                 run('docker', 'stop', '-t', '60', old['Id'])
+                if DIAGNOSTIC_PROFILE and row['name'] == 'mtpcs-direction-shadow':
+                    require(not inspect(old['Id'])['State']['Running'], 'direction predecessor still running')
+                    baseline = direction_ledger_snapshot(self.direction_path(old))
+                    self.save('direction-baseline.json', baseline)
                 run('docker', 'rename', old['Id'], row['container'] + '-inspection-before-' + self.source[:8])
                 run('docker', 'rename', new_id, row['container'])
                 run('docker', 'start', new_id)
@@ -854,13 +966,17 @@ class Release:
                 if DIAGNOSTIC_PROFILE and row['name'] == 'hrs':
                     self.verify_hrs(new_id)
                 run('docker', 'exec', new_id, 'python', '-B', '-c', code_check(row))
+                if DIAGNOSTIC_PROFILE and row['name'] == 'market-cap':
+                    self.verify_market_cap(new_id)
+                if DIAGNOSTIC_PROFILE and row['name'] == 'mtpcs-direction-shadow':
+                    self.verify_direction(new_id)
                 logs = subprocess.run(['docker','logs','--since',current['State']['StartedAt'],new_id], text=True,capture_output=True,timeout=30)
                 self.save(row['name']+'-logs.json',dict(stdout=logs.stdout,stderr=logs.stderr,returncode=logs.returncode))
                 output=logs.stdout+'\n'+logs.stderr
                 require(logs.returncode==0 and not re.search(r'ModuleNotFoundError|permission denied|deadlock detected|Traceback',output,re.I),'business startup logs blocked')
                 if DIAGNOSTIC_PROFILE and row['name'] == 'hrs-acceptance':
                     self.verify_acceptance(new_id)
-                else:
+                elif not (DIAGNOSTIC_PROFILE and row['name'] in {'market-cap','mtpcs-direction-shadow'}):
                     require(output.strip(), 'business startup logs empty')
                 policy = old['HostConfig']['RestartPolicy']
                 restart = policy['Name'] or 'no'

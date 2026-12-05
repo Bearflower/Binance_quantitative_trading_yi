@@ -62,7 +62,7 @@
     {
       "name": "hrs",
       "container": "trading_system-hrs",
-      "old_id": "0f799368b19c5649326860f9e0b0791c1bc704e8f3b931fe073e40fa25496d2a",
+      "old_id": "395efb45c5d182c5873d1848f7343b32aabbad6ce2591236dede0e0dcff72e42",
       "old_image": "sha256:ceb03fcaeece25ab86ccf6f511bf53691b7b7f3647c7ca4604e88184b21a2f3d",
       "base": "ghcr.io/bearflower/trading-hrs@sha256:ceb03fcaeece25ab86ccf6f511bf53691b7b7f3647c7ca4604e88184b21a2f3d",
       "repository": "ghcr.io/bearflower/trading-hrs",

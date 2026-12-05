@@ -329,3 +329,48 @@ def test_funding_query_timeout_rechecks_real_health_instead_of_assuming_failure(
     if unhealthy:r.protect_funding_rollback('a'*64)
     else:
         with pytest.raises(subprocess.TimeoutExpired):r.protect_funding_rollback('a'*64)
+
+
+@pytest.mark.parametrize('change,valid', [({},True),({'provider':'coinmarketcap'},False),({'asset_id':'wrapped-stellar'},False),
+ ({'value':0},False),({'value':True},False),({'as_of':1},False),({'is_proxy':True},False)])
+def test_market_cap_business_proof_requires_verified_real_fresh_quotes(change,valid):
+    r=load();assert hasattr(r,'market_cap_quotes_verified')
+    rows={p:{'provider':'coingecko','asset_id':i,'source':'cache_hit','value':1000,'as_of':1800000000,
+             'is_proxy':False,'missing_reason':None} for p,i in [('XLMUSDT','stellar'),('ZROUSDT','layerzero')]}
+    rows['XLMUSDT'].update(change)
+    assert r.market_cap_quotes_verified(rows,1800000010) is valid
+
+
+@pytest.mark.parametrize('change,valid',[({},True),({'at':'2026-12-05T14:00:00'},False),
+ ({'at':'2026-12-05T16:00:00'},False),({'profiles':['changed']},False),({'records':[]},False)])
+def test_direction_business_proof_requires_new_closed_hour_and_unchanged_profile(change,valid):
+    from datetime import datetime,timezone
+    r=load();assert hasattr(r,'direction_record_verified')
+    records=[{'variant':v,'symbol':s,'candidate':{'market_state':'STRONG_TREND','state_reason':'ADX confirmed','route':'trend','reject_reason':'market_state_disabled'},'exits':{},'arms':[],'alignment_passed':False}
+             for v in ['btc_eth','btc_eth_aggressive'] for s in ['BNBUSDT','BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT']]
+    proof={'at':'2026-12-05T15:00:00','profiles':['fixed'],'records':records,
+           'state':{'positions':{},'filters':[{},{}],'overheat_study_start':'2026-11-24T01:00:00'}}
+    proof.update(change)
+    baseline={'at':'2026-12-05T14:00:00','profiles':['fixed']}
+    assert r.direction_record_verified(proof,baseline,datetime(2026,12,5,15,11,tzinfo=timezone.utc)) is valid
+    if valid:
+        proof['records'][0]['candidate']={}
+        assert not r.direction_record_verified(proof,baseline,datetime(2026,12,5,15,11,tzinfo=timezone.utc))
+
+
+def test_direction_ledger_snapshot_reads_existing_rows_without_writing(tmp_path):
+    import sqlite3,hashlib
+    r=load();path=tmp_path/'entries.sqlite3'
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE hours(at TEXT PRIMARY KEY,state TEXT,records TEXT)')
+        db.execute('CREATE TABLE profile(settings TEXT UNIQUE NOT NULL)')
+        db.execute("INSERT INTO profile VALUES ('unchanged')")
+        db.execute("INSERT INTO hours VALUES ('2026-12-05T14:00:00','{}','[]')")
+    before=hashlib.sha256(path.read_bytes()).hexdigest()
+    result=r.direction_ledger_snapshot(path)
+    assert result=={'at':'2026-12-05T14:00:00','state':{},'records':[],'profiles':['unchanged']}
+    assert hashlib.sha256(path.read_bytes()).hexdigest()==before
+    with pytest.raises(r.ReleaseError):r.direction_ledger_snapshot(tmp_path/'missing.sqlite3')
+    assert not (tmp_path/'missing.sqlite3').exists()
+    alias=tmp_path/'alias.sqlite3';alias.symlink_to(path)
+    with pytest.raises(r.ReleaseError):r.direction_ledger_snapshot(alias)
