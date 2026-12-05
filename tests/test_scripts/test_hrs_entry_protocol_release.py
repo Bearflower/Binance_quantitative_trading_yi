@@ -37,7 +37,7 @@ def load(name):
 def plan():return json.loads((ROOT/'deployment/hrs-entry-protocol/plan.json').read_text())
 
 
-def test_only_exact_immutable_two_production_bases_are_overlaid(tmp_path):
+def test_only_exact_immutable_three_production_bases_are_overlaid(tmp_path):
     mod=load('prepare');p=plan()
     mod.prepare(ROOT,tmp_path/'build',p,dict(GITHUB_SHA='a'*40,GITHUB_RUN_NUMBER='3',GITHUB_RUN_ID='42',GITHUB_RUN_ATTEMPT='1'))
     for spec in p['services']:
@@ -50,8 +50,8 @@ def test_only_exact_immutable_two_production_bases_are_overlaid(tmp_path):
             assert (f'RUN test ! -e /app/{path}' if before is None else before) in docker
             assert (folder/path).read_bytes()==(ROOT/path).read_bytes()
         assert 'DEPLOY_ID=00000301' in (folder/'VERSION').read_text()
-    assert p['services'][0]['base_image'].endswith('9418d7fae0cc0d6f1643ae4fbce1cfbe8f87385f561b62f5fb8f304f5ca2a843')
-    assert p['services'][1]['base_image'].endswith('0073fdbac7f48595d717808ec25b16c660bb8f9ab178398bf24cd3ae2408d9c8')
+    assert p['services'][0]['base_image'].endswith('e490fc0be4a3a6354ba38ac2ed8953f9506f83a40233ed8c92022c2be92cf7cf')
+    assert p['services'][1]['base_image'].endswith('dbd89bec2b84faf139dbeeb82c47095082944257d3b9a6384e6ded7dca23adb4')
 
 
 @pytest.mark.parametrize('bad',['scope','hash','env','slot','container','base'])
@@ -73,7 +73,7 @@ def predecessor(name):
         NetworkSettings=dict(Networks={'net':dict(Aliases=['svc'],IPAMConfig=None,Links=None,DriverOpts=None)}))
 
 
-@pytest.mark.parametrize('service',['hrs','ai-tuner'])
+@pytest.mark.parametrize('service',['hrs','ai-tuner','hrs-acceptance'])
 def test_runtime_clone_preserves_user_mounts_settings_and_only_adds_hrs_slot(service):
     mod=load('activate');p=plan();s=next(x for x in p['services'] if x['name']==service)
     old=predecessor(s['container']);original=copy.deepcopy(old)
@@ -144,17 +144,18 @@ def test_stopped_predecessor_uses_archives_for_existing_and_absence_without_star
     assert len(requests)==2 and all(method=='GET' and '/archive?path=' in url for method,url in requests)
 
 
-def test_successful_v5_bases_pin_deployed_readers_independently_of_candidate_edits():
-    # These are independently verified main cfbce394 source bytes, not the
+def test_successful_v6_bases_pin_deployed_readers_independently_of_candidate_edits():
+    # These are independently verified main 35d10cb3 source bytes, not the
     # edited candidate reader files copied into the next overlay.
     deployed={
-        'ai_tuner/allocation/activity_evidence.py':'21193f9b3e27a782fdefb4db0768f6f583d408e7f39eb561ae6e3f9754cf9ea7',
-        'ai_tuner/allocation/entry_protocol.py':'c225d4b84f3e06b1a76fe4e6f7c64be7f2b198cd42c46343bae323a17ebeedaa',
+        'strategies/hrs/acceptance_report.py':'3120f5945f178f230972533e4c9725311fc30422599917e9130da768d9c0746e',
+        'ai_tuner/allocation/activity_evidence.py':'8ea89d6a570d6ddd97a88510e5f03aba2c430e2cf5b42c2bd768e60701f985a4',
+        'ai_tuner/allocation/entry_protocol.py':'49a05cb1e85f5f906e053daa6b8970305231dabb9c020242e4c470dad61a9955',
         'strategies/hrs/entry_protocol_contract.py':'288bdd496af666e8f7c179b9f6cc483f8e413f821f247c303235cf019e021cba',
     }
-    hrs,ai=plan()['services']
-    assert hrs['container_id']=='20eea2acdc88f548c8fd5e01bd711d3e51dc2ec6e67a145ef32a9c1a906677fc'
-    assert ai['container_id']=='f3a2191d01840d279ac8410fc68252214730590eb6d0caa45df0a10cafe516d0'
+    hrs,ai,observer=plan()['services']
+    assert hrs['container_id']=='d6cb9a543aa6e4452b85e9a904cb75d1d7af507d49e5c3beb1fa8d6d02d8bb26'
+    assert ai['container_id']=='41696ab32fdfca2093b68c392e43458184a7c931de58dc3519b44939542abbfd'
     for spec in (hrs,ai):
         for path,before in spec['files'].items():
             assert before==deployed.get(path,hashlib.sha256((ROOT/path).read_bytes()).hexdigest())
@@ -219,7 +220,7 @@ def test_predecessor_unchanged_guard_drift_blocks_activation(monkeypatch):
     with pytest.raises(RuntimeError,match='guard'):driver.verify_predecessor(old,spec)
 
 
-@pytest.mark.parametrize('service',['hrs','ai-tuner'])
+@pytest.mark.parametrize('service',['hrs','ai-tuner','hrs-acceptance'])
 def test_docker_inherited_reviewed_image_labels_match_strict_expected_clone(service):
     from scripts.deploy_full_regression import ReleaseError
     mod=load('activate');driver=mod.configure_driver()
@@ -264,3 +265,48 @@ def test_consumer_contract_patch_never_changes_approved_hrs_guard_profile(tmp_pa
     assert (ai/contract).read_bytes()==patched
     assert 'COPY '+contract+' /app/'+contract in (ai/'Dockerfile').read_text()
     assert json.loads((ai/'expected.json').read_text())[contract]==hashlib.sha256(patched).hexdigest()
+
+
+def test_acceptance_observer_overlay_is_explicit_and_readonly_runtime_unchanged(tmp_path):
+    mod=load('prepare');p=plan()
+    assert set(mod.SERVICES)=={'hrs','ai-tuner','hrs-acceptance'}
+    observer=next(s for s in p['services'] if s['name']=='hrs-acceptance')
+    assert set(observer['files'])=={'strategies/hrs/acceptance_report.py'}
+    assert observer['runtime_env']=={}
+    old=predecessor(observer['container'])
+    old['HostConfig'].update(ReadonlyRootfs=True,Memory=268435456)
+    old['Config']['Cmd']=['python','-m','strategies.hrs.acceptance_report','--interval','900']
+    body=load('activate').candidate_body(old,'sha256:'+'b'*64,'a'*40,observer)
+    assert body['HostConfig']['ReadonlyRootfs'] is True
+    assert body['HostConfig']['Memory']==268435456
+    assert body['Cmd']==old['Config']['Cmd']
+    assert body['Env']==old['Config']['Env']
+
+
+def test_generic_driver_has_explicit_image_mapping_without_changing_default_cli():
+    import inspect
+    mod=load('activate').configure_driver()
+    assert 'images' in inspect.signature(mod.main).parameters
+
+
+def test_explicit_image_mapping_requires_all_and_only_reviewed_plan_services():
+    mod=load('activate').configure_driver()
+    pair={'services':[{'name':'hrs'},{'name':'ai-tuner'}]}
+    assert mod.release_images(pair,'ai','hrs')=={'hrs':'hrs','ai-tuner':'ai'}
+    triple={'services':pair['services']+[{'name':'hrs-acceptance'}]}
+    supplied={'hrs':'hrs','ai-tuner':'ai','hrs-acceptance':'observer'}
+    assert mod.release_images(triple,'ai','hrs',supplied)==supplied
+    for bad in ({'hrs':'hrs'},dict(supplied,unreviewed='bad')):
+        with pytest.raises(RuntimeError):mod.release_images(triple,'ai','hrs',bad)
+    with pytest.raises(RuntimeError):mod.release_images(triple,'ai','hrs')
+
+
+def test_observer_acceptance_requires_a_new_coherent_report_not_old_health_file():
+    from datetime import datetime, timezone
+    mod=load('activate');started='2026-12-05T10:00:00.123456789Z'
+    good={'generated_at':'2026-12-05T10:00:01+00:00','database_snapshot_coherent':True,'status':'PENDING'}
+    assert mod.observer_report_ready(good,started)
+    for change in ({'generated_at':'2026-12-05T09:59:59Z'},
+                   {'database_snapshot_coherent':False}, {'source_error_type':'ValueError'},
+                   {'status':'UNKNOWN'}):
+        assert not mod.observer_report_ready(dict(good,**change),started)

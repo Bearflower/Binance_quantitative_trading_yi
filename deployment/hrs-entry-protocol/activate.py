@@ -1,5 +1,6 @@
 """Scoped activation with existing locks, five layers, retention and rollback."""
 import copy
+from datetime import datetime
 import hashlib
 import importlib.util
 import json
@@ -69,8 +70,32 @@ def candidate_body(old,image_id,source,spec):
     return body
 
 
+def observer_report_ready(report, started_at):
+    try:
+        generated=datetime.fromisoformat(report['generated_at'].replace('Z','+00:00'))
+        started=datetime.fromisoformat(started_at.replace('Z','+00:00'))
+        return (generated.tzinfo is not None and generated >= started
+            and report.get('database_snapshot_coherent') is True
+            and report.get('status') in ('PENDING','OBSERVATION_READY')
+            and not any(report.get(k) for k in ('source_error_type','source_error_code','source_error_phase')))
+    except (ValueError,KeyError,TypeError,AttributeError):
+        return False
+
+
 def verify_business(driver,row,state):
     current=driver.inspect(row['new_id'])
+    if row['spec']['name']=='hrs-acceptance':
+        # Its healthcheck can initially read the preceding instance's shared
+        # report. Require an actual report produced by the new process too.
+        deadline=time.monotonic()+600
+        program='import json; r=json.load(open("/app/logs/hrs-acceptance.json")); print(json.dumps({k:r.get(k) for k in ("generated_at","database_snapshot_coherent","status","source_error_type","source_error_code","source_error_phase")}))'
+        while True:
+            report=json.loads(driver.run('docker','exec',row['new_id'],'python','-B','-c',program))
+            if observer_report_ready(report,current['State']['StartedAt']):
+                driver.write_private(state/'acceptance-business-report.json',report)
+                break
+            driver.require(time.monotonic()<deadline,'new acceptance source did not produce a coherent report')
+            time.sleep(3)
     output=subprocess.run(['docker','logs','--since',current['State']['StartedAt'],row['new_id']],text=True,capture_output=True,timeout=30,check=True)
     logs=output.stdout+'\n'+output.stderr
     driver.require(logs.strip() and not re.search(r'ModuleNotFoundError|Traceback|permission denied|deadlock detected',logs,re.I),'new business logs blocked or absent')
@@ -116,10 +141,17 @@ def configure_driver():
 
 
 def main():
+    source, ai_image, hrs_image, run_number, run_id, attempt, acceptance_image = sys.argv[1:]
     _prepare.validate(json.loads((ROOT/'deployment/hrs-entry-protocol/plan.json').read_text()))
     driver=configure_driver()
-    state=driver.ROOT/'.releases'/(driver.STATE_PREFIX+sys.argv[1])
-    activate_when_available(driver.main,state,timeout=1200)
+    state=driver.ROOT/'.releases'/(driver.STATE_PREFIX+source)
+    original_argv=sys.argv
+    try:
+        sys.argv=[original_argv[0],source,ai_image,hrs_image,run_number,run_id,attempt]
+        activate_when_available(lambda: driver.main(images={
+            'hrs':hrs_image,'ai-tuner':ai_image,'hrs-acceptance':acceptance_image}),state,timeout=1200)
+    finally:
+        sys.argv=original_argv
 
 
 if __name__=='__main__':main()
