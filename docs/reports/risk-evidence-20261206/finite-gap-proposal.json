@@ -1,0 +1,25 @@
+{
+  "status": "AWAITING_EXPLICIT_USER_APPROVAL",
+  "account_id": "default",
+  "current_revision": 2,
+  "current_receipt_sha256": "e5160067943665e39f6832fb5057a81efb5017e23e9d96b6622bd328d2f43fe0",
+  "new_exception_only": {
+    "start_ms": 1796362197231,
+    "end_ms": 1796362630769,
+    "start_beijing": "2026-12-04T13:29:57.231+08:00",
+    "end_beijing": "2026-12-04T13:37:10.769+08:00",
+    "duration_seconds": 433.538
+  },
+  "preserve": [
+    "previous_three_exact_exceptions",
+    "known_equity_points_and_losses",
+    "classic_fixed_baseline",
+    "risk_limit_ratio=0.05",
+    "hrs_daily_limit=0.03",
+    "hrs_rolling_limit=0.06",
+    "automatic_allocation_approval_and_ceilings",
+    "existing_risk_locks"
+  ],
+  "production_policy_written": false,
+  "automatic_extension": false
+}

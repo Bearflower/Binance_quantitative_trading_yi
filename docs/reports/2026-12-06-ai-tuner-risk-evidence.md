@@ -19,4 +19,12 @@
 新增回归先红后绿；相关整套 325 passed、6 skipped（既有专用环境测试）。独立通知逻辑复审 39 passed，无重要阻断。
 发布范围仅 ai-tuner/HRS，基于各自已部署 c7d71547 镜像的不可变 digest，仅覆盖两个 monitor 模块，保留 HRS 持久 boot 及 fresh-container 回退门禁。HRS 不是 AI 调度器运行环境，编译两个模块并只 import 无调度依赖的 risk_incidents；AI 完整 import 两模块。现有其他发布 profile 保持。
 
-状态：准备发布；最终上线与历史审批结果将在完成后追加。
+状态：通知修复已部署，历史第四段缺口仍等待单独审批，未写入政策。
+
+## 最终上线与真实验证
+
+- 生产源码 `fb0007e6c1b7a1452278dd7a63c3c3de7d3ddcfa`，Actions [47547487829](https://github.com/Bearflower/Binance_quantitative_trading_yi/actions/runs/47547487829) 成功，DEPLOY_ID=00000101。两实例 activation=complete、healthy、无重启；HRS 新 generation/单 boot/连续 observed 通过。独立五层验收见 [five-layers.json](risk-evidence-20261206/five-layers.json)。
+- 上线后权限审计 1371 对象、issues=[]；6 个策略/风控核心文件摘要保持，30 个受保护实例不变，kline-monitor 正常，见 [business-preservation.json](risk-evidence-20261206/business-preservation.json) 与 [permissions-after.json](risk-evidence-20261206/permissions-after.json)。
+- 最近 40 条真实风险点包含两种原因组合；本地只读通知逻辑回放产生一次故障事件，原报告不变，未实际发送消息，见 [production-trace-replay.json](risk-evidence-20261206/production-trace-replay.json)。生产新实例自然采样 as_of 继续推进，三个观察点的 last_delivered_ms 不变，见 [live-observation.json](risk-evidence-20261206/live-observation.json)。迁移到带缺口边界的签名时可能正常通知一次，之后同一事件不反复推送。
+- 另观察到共享 IP 预算等待 60.99 秒使整轮 45 秒采样超时，仍按旧规则 BLOCKED_DATA；随后自然样本恢复。未降低 120 秒归因水位时效、300 秒采样间隔门槛或取消既有请求限流。
+- 第四段有限容缺提案见 [finite-gap-proposal.json](risk-evidence-20261206/finite-gap-proposal.json)，仅本地文档，production_policy_written=false。此前仅三段的明确授权不能用于新增第四段；未手工改审批、发额度或清锁。没有主账户独立采样可补证时，继续保持历史缺口阻断，直到用户明确批准该精确范围。

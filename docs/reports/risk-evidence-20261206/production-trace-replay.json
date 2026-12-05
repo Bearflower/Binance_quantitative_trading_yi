@@ -1,0 +1,501 @@
+{
+  "rows": [
+    {
+      "at_ms": 1796489291344,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796489353660,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796489414070,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796489474060,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796489535581,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796489597701,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796489661191,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796489718087,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796489773892,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796489837180,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796489891574,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796489950537,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490014778,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490071143,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490126521,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap",
+        "current_income_attribution_pending"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": "post_cutoff_fill",
+        "pending": [
+          "post_cutoff_fill"
+        ]
+      }
+    },
+    {
+      "at_ms": 1796490191995,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490254180,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490317964,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490374533,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490441555,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490493064,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490557251,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490617007,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490676248,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490734078,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490793788,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490857432,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490915109,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796490978899,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796491041657,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796491092152,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796491152294,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796491211954,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796491272935,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796491335188,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796491450490,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap",
+        "current_income_attribution_pending"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": "classic_native_watermark_stale",
+        "pending": [
+          "classic_native_watermark_stale"
+        ]
+      }
+    },
+    {
+      "at_ms": 1796491517113,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap",
+        "current_income_attribution_pending"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": "classic_native_watermark_stale",
+        "pending": [
+          "classic_native_watermark_stale"
+        ]
+      }
+    },
+    {
+      "at_ms": 1796491575837,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796491634412,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    },
+    {
+      "at_ms": 1796491690938,
+      "status": "BLOCKED_DATA",
+      "reasons": [
+        "classic_sampling_gap"
+      ],
+      "unresolved_sampling_gap_through_ms": 1796362630769,
+      "income_attribution": {
+        "reason": null,
+        "pending": []
+      }
+    }
+  ],
+  "dry_notification_events": [
+    {
+      "at_ms": 1796489291344,
+      "event": "fault"
+    }
+  ],
+  "raw_reports_unchanged": true,
+  "external_notifications_sent": false
+}

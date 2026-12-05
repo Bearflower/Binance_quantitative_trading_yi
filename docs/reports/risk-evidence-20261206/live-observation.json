@@ -1,0 +1,44 @@
+[
+  {
+    "started_at": "2026-12-05T17:29:45.728867013Z",
+    "health": "healthy",
+    "risk_as_of_ms": 1796491808576,
+    "risk_status": "BLOCKED_DATA",
+    "risk_reasons": [
+      "classic_sampling_gap"
+    ],
+    "gap_boundary": 1796362630769,
+    "max_drawdown_ratio": "0.009419684559387575174846349328",
+    "notice_last_delivered_ms": 1796491808859,
+    "notice_signature": "[\"BLOCKED_DATA\", [\"classic_sampling_gap\"], {\"sampling_gap_through_ms\": 1796362630769}]",
+    "failure_count": 2162
+  },
+  {
+    "started_at": "2026-12-05T17:29:45.728867013Z",
+    "health": "healthy",
+    "risk_as_of_ms": 1796491868503,
+    "risk_status": "BLOCKED_DATA",
+    "risk_reasons": [
+      "classic_sampling_gap"
+    ],
+    "gap_boundary": 1796362630769,
+    "max_drawdown_ratio": "0.009419684559387575174846349328",
+    "notice_last_delivered_ms": 1796491808859,
+    "notice_signature": "[\"BLOCKED_DATA\", [\"classic_sampling_gap\"], {\"sampling_gap_through_ms\": 1796362630769}]",
+    "failure_count": 2163
+  },
+  {
+    "started_at": "2026-12-05T17:29:45.728867013Z",
+    "health": "healthy",
+    "risk_as_of_ms": 1796491985861,
+    "risk_status": "BLOCKED_DATA",
+    "risk_reasons": [
+      "classic_sampling_gap"
+    ],
+    "gap_boundary": 1796362630769,
+    "max_drawdown_ratio": "0.009419684559387575174846349328",
+    "notice_last_delivered_ms": 1796491808859,
+    "notice_signature": "[\"BLOCKED_DATA\", [\"classic_sampling_gap\"], {\"sampling_gap_through_ms\": 1796362630769}]",
+    "failure_count": 2165
+  }
+]
