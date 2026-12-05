@@ -23,3 +23,16 @@ def test_levels_are_not_exception_name_keywords(line, expected):
 ])
 def test_current_funding_refresh_message(line, expected):
     assert severity(line) == expected
+
+@pytest.mark.parametrize('line,expected', [
+    ('Funding schedule refresh attempt 1/3 for 2026-12-04T09:00:00+00:00: TimeoutError', 'warning'),
+    ('Funding schedule refresh attempt 3/3 for 2026-12-04T09:00:00+00:00: ClientConnectionError', 'warning'),
+    ('ERROR: Funding schedule refresh attempt 1/3 for 2026-12-04T09:00:00+00:00: TimeoutError', 'error'),
+    ('Funding schedule refresh attempt 4/3 for 2026-12-04T09:00:00+00:00: TimeoutError', 'error'),
+    ('Funding schedule refresh attempt 1/3 for 2026-12-04T09:00:00+00:00: TimeoutError extra failure', 'error'),
+    ('Funding schedule boundary refresh exhausted for 2026-12-04T09:00:00+00:00; required_fallback=False', 'error'),
+    ('2026-12-05 [error] request failed error=TimeoutError error_type=TimeoutError', 'error'),
+    ('2026-12-05 [warning] request retry error=TimeoutError error_type=TimeoutError', 'warning'),
+])
+def test_boundary_retry_is_warning_but_unknown_or_final_failures_remain_errors(line, expected):
+    assert severity(line) == expected

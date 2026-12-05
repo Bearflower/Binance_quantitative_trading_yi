@@ -1,0 +1,192 @@
+{
+  "captured_on": "2026-12-05",
+  "mode": "read_only",
+  "targets": [
+    {
+      "container": "ai-tuner",
+      "health": "healthy",
+      "image_id": "sha256:dbd89bec2b84faf139dbeeb82c47095082944257d3b9a6384e6ded7dca23adb4",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8",
+        "ai_tuner/ops/inspection_log_severity.py": "a9e2715bf6db32e22f63cd4cf988a0593e4a90e530e351a62903e6ee4b7d92fc"
+      }
+    },
+    {
+      "container": "trading_system-hrs",
+      "health": "healthy",
+      "image_id": "sha256:e490fc0be4a3a6354ba38ac2ed8953f9506f83a40233ed8c92022c2be92cf7cf",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8",
+        "ai_tuner/ops/inspection_log_severity.py": "a9e2715bf6db32e22f63cd4cf988a0593e4a90e530e351a62903e6ee4b7d92fc",
+        "services/market_cap/assets.json": "1c9c0d7a5dde611812e8f1599ac6b6601e253b77b8f5e56215062e0f4fd88ddb"
+      }
+    },
+    {
+      "container": "trading_system-grid-executor",
+      "health": "unhealthy",
+      "image_id": "sha256:8aed05c5ab63f9d8ceee188bb6b611329063ac460fd799a81bcef46123904f33",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-hrs-acceptance",
+      "health": "healthy",
+      "image_id": "sha256:a83b3dc3e95ebcbbfdc11ba0c60342da13df80c0c9da96c4b94297058162a45b",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-btc_eth_aggressive",
+      "health": "healthy",
+      "image_id": "sha256:67e846207f5edb20726e9eba988ff16b49ea6d25108071334de612cad6f71505",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-btc_eth",
+      "health": "healthy",
+      "image_id": "sha256:7d657e93b84f870915a61677be14bf81c5c91d7140b47ea0ed8a3e1f21bbd861",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-execution-facts",
+      "health": "healthy",
+      "image_id": "sha256:51454d5bd16426340f08a62b6c750236a1348b287637f78375ac4cc70c3a57c2",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-new_coin",
+      "health": "healthy",
+      "image_id": "sha256:194fa01749e73fb5bfe07e1473e93fb3966e56e7d66607b5fbc0f8c9d1cd5d3d",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-mtcps-xau-shadow",
+      "health": "healthy",
+      "image_id": "sha256:d75664710ff20dc4aae30018729a758bfc921ef21bab76f27e3b8599a7b972bd",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-grid",
+      "health": "healthy",
+      "image_id": "sha256:c811f6948619b0a86e80df285197a61033d6b832b55e57397aac8de39e62e5b9",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-mtcps-xau-calibrated-shadow",
+      "health": "healthy",
+      "image_id": "sha256:c1f2b8ecfe9ac882a105ac04e98e50bcd06c45bae3a2b1f644ddcc0bf506d68c",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-grid-dashboard-exporter",
+      "health": "healthy",
+      "image_id": "sha256:1bec15721c6c8290f09608ce274d0048936792ee27eca9032b3e377e8181bfcb",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-grid-realtime",
+      "health": "healthy",
+      "image_id": "sha256:bfccf47c4ef16c35286182cd0ceecaab12bb7a932049be6b37685bb854bc5fbb",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "dashboard-api",
+      "health": "healthy",
+      "image_id": "sha256:89d5a2fbad00d5b9fdf1981536a6eb416631108d634fa83b72cbdb966ed5f589",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "ai-tuner-funding-schedule",
+      "health": "healthy",
+      "image_id": "sha256:499524f1571e518f70acf949e240cfd2156fbe4c41a05adae9fe8fbbaab3847e",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "ai-tuner-snapshot",
+      "health": "healthy",
+      "image_id": "sha256:a592be204c5e3cacaed985d9485c885910f97e262e57cba1e9c11bd55d3ca1cd",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-market-cap",
+      "health": "healthy",
+      "image_id": "sha256:5e5600654c24da7e1129513f001c08d5f98b4d1a5cba6f049399723dcac5c6ae",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8",
+        "services/market_cap/assets.json": "1c9c0d7a5dde611812e8f1599ac6b6601e253b77b8f5e56215062e0f4fd88ddb"
+      }
+    },
+    {
+      "container": "trading_system-grid-pg-projector",
+      "health": "healthy",
+      "image_id": "sha256:65713e9a0c7c50f13664483d8c615cf271033c43aef7fc9e878c8e54c4ec187c",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-grid-notifier",
+      "health": "healthy",
+      "image_id": "sha256:9c5e16de96042846b12ef82128a2d3cf44737115e2da8a78fa2d9a8402ba20d5",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-mtpcs-direction-shadow",
+      "health": "healthy",
+      "image_id": "sha256:65ce532cdddff0d1ea01c69c7e2a8731ec538efeff3a533ff771976ce5d435bb",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    },
+    {
+      "container": "trading_system-hrs-research-observer",
+      "health": null,
+      "image_id": "sha256:e2a38b3e5a2e41d5592c427d0cb2cbb332cf1aff8aaaa1311f9e3d880eadf207",
+      "source_sha256": {
+        "shared/utils.py": "0c75f460cd08219f88bbef3c8c959732c8fd4b57c59da4fd9bb9be8d92d5c5e8"
+      }
+    }
+  ],
+  "permission_audit": {
+    "ok": true,
+    "issues": [],
+    "manifest_sha256": "350cb88ca4b4b461d27ee25151e0b7f7c232f8ab68a8213156c034624c96221d"
+  },
+  "release_blocker": {
+    "container": "trading_system-grid-executor",
+    "health": "unhealthy",
+    "heartbeat_fresh": true,
+    "state": "LOCKED",
+    "risk_status": "EXIT_LOCKED",
+    "stream_ready": false
+  },
+  "production_changed": false
+}

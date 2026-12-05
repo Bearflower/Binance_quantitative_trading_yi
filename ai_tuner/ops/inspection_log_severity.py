@@ -36,6 +36,8 @@ def severity(line: str) -> str:
     # 该采集器使用 logging 的裸消息渲染；只识别已核实的精确重试事件。
     if re.fullmatch(r"(?:XAUUSDT funding|Funding schedule) refresh unavailable for \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00: \w+", line):
         return "warning"
+    if re.fullmatch(r"Funding schedule refresh attempt [1-3]/3 for \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00: [A-Za-z_]\w*", line):
+        return "warning"
     return "error"  # 无级别的异常、未知格式保持可见。
 
 

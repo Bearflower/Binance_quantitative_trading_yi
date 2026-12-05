@@ -1,0 +1,205 @@
+{
+  "coingecko": {
+    "stellar": {
+      "raw_response_file": "identity_xlm_zro_20261205_stellar.json.gz",
+      "url": "https://api.coingecko.com/api/v3/coins/stellar?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+      "available_at": "2026-12-05T09:42:27.045440+00:00",
+      "response_sha256": "43796223d2c5a045de000805576224c0359f4a474efd301f93ded9f5a1ecfa78",
+      "identity": {
+        "id": "stellar",
+        "symbol": "xlm",
+        "name": "Stellar",
+        "platforms": {
+          "stellar": "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA"
+        },
+        "asset_platform_id": "stellar",
+        "links": {
+          "homepage": [
+            "https://www.stellar.org/",
+            "https://medium.com/stellar-community"
+          ],
+          "whitepaper": "https://8130068.fs1.hubspotusercontent-na1.net/hubfs/8130068/stellar-consensus-protocol.pdf",
+          "blockchain_site": [
+            "https://dashboard.stellar.org/",
+            "https://stellar.expert/explorer/public/",
+            "https://steexp.com/",
+            "https://blockchair.com/stellar",
+            "https://explorer.energi.network/token/0xc0cd560393a3fad67486b10bbb461ed2a42dd882",
+            "https://stellar.expert/explorer/public/asset/CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA"
+          ],
+          "official_forum_url": [
+            "https://galactictalk.org/"
+          ],
+          "chat_url": [
+            "http://slack.stellar.org/",
+            "https://www.facebook.com/stellarfoundation/"
+          ],
+          "announcement_url": [
+            "https://stellarcommunity.org/",
+            "https://bitcointalk.org/index.php?topic=1428573.0"
+          ],
+          "snapshot_url": null,
+          "twitter_screen_name": "stellarorg",
+          "facebook_username": "stellarfoundation",
+          "bitcointalk_thread_identifier": 1428573,
+          "telegram_channel_identifier": "",
+          "subreddit_url": "https://www.reddit.com/r/stellar",
+          "repos_url": {
+            "github": [
+              "https://github.com/stellar/stellar-core",
+              "https://github.com/stellar/js-stellar-sdk",
+              "https://github.com/stellar/go",
+              "https://github.com/stellar/stellar-protocol"
+            ],
+            "bitbucket": []
+          }
+        },
+        "binance_tickers": [
+          {
+            "base": "XLM",
+            "target": "USDT",
+            "market": {
+              "name": "Binance",
+              "identifier": "binance",
+              "has_trading_incentive": false
+            },
+            "coin_id": "stellar",
+            "trade_url": "https://www.binance.com/en/trade/XLM_USDT",
+            "timestamp": "2026-12-05T09:40:56+00:00"
+          }
+        ]
+      }
+    },
+    "layerzero": {
+      "raw_response_file": "identity_xlm_zro_20261205_layerzero.json.gz",
+      "url": "https://api.coingecko.com/api/v3/coins/layerzero?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+      "available_at": "2026-12-05T09:42:28.446286+00:00",
+      "response_sha256": "c8473699c242f514ea64c3fec4bb61146900e5388df432348a1abb0294ab558a",
+      "identity": {
+        "id": "layerzero",
+        "symbol": "zro",
+        "name": "LayerZero",
+        "platforms": {
+          "ethereum": "0x6985884c4392d348587b19cb9eaaf157f13271cd",
+          "base": "0x6985884c4392d348587b19cb9eaaf157f13271cd",
+          "polygon-pos": "0x6985884c4392d348587b19cb9eaaf157f13271cd",
+          "binance-smart-chain": "0x6985884c4392d348587b19cb9eaaf157f13271cd",
+          "arbitrum-one": "0x6985884c4392d348587b19cb9eaaf157f13271cd",
+          "optimistic-ethereum": "0x6985884c4392d348587b19cb9eaaf157f13271cd",
+          "avalanche": "0x6985884c4392d348587b19cb9eaaf157f13271cd"
+        },
+        "asset_platform_id": "ethereum",
+        "links": {
+          "homepage": [
+            "https://layerzero.network/"
+          ],
+          "whitepaper": "https://layerzero.network/publications/LayerZero_Whitepaper_V2.1.1.pdf",
+          "blockchain_site": [
+            "https://etherscan.io/token/0x6985884c4392d348587b19cb9eaaf157f13271cd",
+            "https://intel.arkm.com/explorer/token/layerzero ",
+            "https://ethplorer.io/address/0x6985884c4392d348587b19cb9eaaf157f13271cd",
+            "https://bscscan.com/token/0x6985884c4392d348587b19cb9eaaf157f13271cd",
+            "https://binplorer.com/address/0x6985884c4392d348587b19cb9eaaf157f13271cd",
+            "https://optimistic.etherscan.io/token/0x6985884c4392d348587b19cb9eaaf157f13271cd",
+            "https://arbiscan.io/token/0x6985884c4392d348587b19cb9eaaf157f13271cd",
+            "https://basescan.org/token/0x6985884c4392d348587b19cb9eaaf157f13271cd",
+            "https://polygonscan.com/token/0x6985884c4392d348587b19cb9eaaf157f13271cd",
+            "https://snowtrace.io/token/0x6985884c4392d348587b19cb9eaaf157f13271cd?type=erc20&chainid=43114"
+          ],
+          "official_forum_url": [],
+          "chat_url": [
+            "https://layerzero.network/discord",
+            "https://medium.com/layerzero-official"
+          ],
+          "announcement_url": [],
+          "snapshot_url": null,
+          "twitter_screen_name": "LayerZero_Core",
+          "facebook_username": "",
+          "bitcointalk_thread_identifier": null,
+          "telegram_channel_identifier": "",
+          "subreddit_url": null,
+          "repos_url": {
+            "github": [],
+            "bitbucket": []
+          }
+        },
+        "binance_tickers": [
+          {
+            "base": "ZRO",
+            "target": "USDT",
+            "market": {
+              "name": "Binance",
+              "identifier": "binance",
+              "has_trading_incentive": false
+            },
+            "coin_id": "layerzero",
+            "trade_url": "https://www.binance.com/en/trade/ZRO_USDT",
+            "timestamp": "2026-12-05T09:40:56+00:00"
+          }
+        ]
+      }
+    }
+  },
+  "quotes": {
+    "url": "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=stellar,layerzero&per_page=2",
+    "available_at": "2026-12-05T09:42:29.067560+00:00",
+    "data": [
+      {
+        "id": "stellar",
+        "symbol": "xlm",
+        "name": "Stellar",
+        "image": "https://coin-images.coingecko.com/coins/images/100/large/fmpFRHHQ_400x400.jpg?1735231350",
+        "current_price": 0.106704,
+        "market_cap": 3791370157,
+        "market_cap_rank": 21,
+        "fully_diluted_valuation": 5335401790,
+        "total_volume": 294446983,
+        "high_24h": 0.1143,
+        "low_24h": 0.097868,
+        "price_change_24h": -0.005815914828379495,
+        "price_change_percentage_24h": -5.16878,
+        "market_cap_change_24h": -205143442.34971476,
+        "market_cap_change_percentage_24h": -5.13306,
+        "circulating_supply": 35531585032.33856,
+        "total_supply": 50001786837.39707,
+        "max_supply": null,
+        "ath": 0.875563,
+        "ath_change_percentage": -87.81307,
+        "ath_date": "2018-01-02T16:00:00.000Z",
+        "atl": 0.00047612,
+        "atl_change_percentage": 22311.04394,
+        "atl_date": "2015-03-04T16:00:00.000Z",
+        "roi": null,
+        "last_updated": "2026-12-05T09:41:51.000Z"
+      },
+      {
+        "id": "layerzero",
+        "symbol": "zro",
+        "name": "LayerZero",
+        "image": "https://coin-images.coingecko.com/coins/images/28206/large/ftxG9_TJ_400x400.jpeg?1696527208",
+        "current_price": 0.723114,
+        "market_cap": 289228421,
+        "market_cap_rank": 118,
+        "fully_diluted_valuation": 723114208,
+        "total_volume": 106668805,
+        "high_24h": 0.880821,
+        "low_24h": 0.63971,
+        "price_change_24h": -0.14809530102909907,
+        "price_change_percentage_24h": -16.99882,
+        "market_cap_change_24h": -59234585.040350616,
+        "market_cap_change_percentage_24h": -16.99882,
+        "circulating_supply": 399976127.7281288,
+        "total_supply": 1000000000.0,
+        "max_supply": 1000000000.0,
+        "ath": 7.47,
+        "ath_change_percentage": -90.32565,
+        "ath_date": "2024-12-06T06:15:52.000Z",
+        "atl": 0.63971,
+        "atl_change_percentage": 13.03785,
+        "atl_date": "2026-12-04T23:10:00.000Z",
+        "roi": null,
+        "last_updated": "2026-12-05T09:41:51.000Z"
+      }
+    ]
+  }
+}

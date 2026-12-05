@@ -101,7 +101,8 @@ def retry_on_failure(
                             "遇到不可重试的错误，立即抛出",
                             function=func.__name__,
                             error_code=code,
-                            error=str(e)
+                            error=str(e) or f"{type(e).__name__}()",
+                            error_type=type(e).__name__
                         )
                         raise
 
@@ -112,7 +113,8 @@ def retry_on_failure(
                             "遇到 HTTP 4xx 客户端错误，不重试直接抛出",
                             function=func.__name__,
                             status_code=status,
-                            error=str(e),
+                            error=str(e) or f"{type(e).__name__}()",
+                            error_type=type(e).__name__,
                         )
                         raise
                     
@@ -121,7 +123,8 @@ def retry_on_failure(
                             "重试次数已达上限",
                             function=func.__name__,
                             attempts=attempt,
-                            error=str(e)
+                            error=str(e) or f"{type(e).__name__}()",
+                            error_type=type(e).__name__
                         )
                         raise
                     
@@ -131,7 +134,8 @@ def retry_on_failure(
                         attempt=attempt + 1,
                         max_retries=max_retries,
                         delay=current_delay,
-                        error=str(e)
+                        error=str(e) or f"{type(e).__name__}()",
+                        error_type=type(e).__name__
                     )
                     
                     await asyncio.sleep(current_delay)

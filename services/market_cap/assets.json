@@ -2177,5 +2177,40 @@
     ],
     "cmc_enabled": false,
     "fallback_disabled_reason": "A paired CoinMarketCap quote has not been qualified."
+  },
+  "XLMUSDT": {
+    "symbol": "XLM",
+    "cg_id": "stellar",
+    "cmc_id": null,
+    "name": "Stellar",
+    "verified_at": "2026-12-05",
+    "cmc_enabled": false,
+    "fallback_disabled_reason": "A paired CoinMarketCap quote has not been verified.",
+    "evidence": [
+      "https://api.coingecko.com/api/v3/coins/stellar",
+      "https://www.binance.com/en/trade/XLM_USDT",
+      "https://stellar.org/faq"
+    ],
+    "native_chain": "stellar",
+    "contracts": {},
+    "identity_note": "Native lumen: the wrapped platform address in provider metadata is not the native asset identity."
+  },
+  "ZROUSDT": {
+    "symbol": "ZRO",
+    "cg_id": "layerzero",
+    "cmc_id": null,
+    "name": "LayerZero",
+    "verified_at": "2026-12-05",
+    "cmc_enabled": false,
+    "fallback_disabled_reason": "A paired CoinMarketCap quote has not been verified.",
+    "evidence": [
+      "https://api.coingecko.com/api/v3/coins/layerzero",
+      "https://www.binance.com/en/trade/ZRO_USDT",
+      "https://www.binance.com/en/support/announcement/detail/28a21b10ed23416386b40d263b71cd99",
+      "https://etherscan.io/address/0x6985884C4392D348587B19cb9eAAf157F13271cd"
+    ],
+    "contracts": {
+      "ethereum": "0x6985884c4392d348587b19cb9eaaf157f13271cd"
+    }
   }
 }
