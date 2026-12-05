@@ -13,8 +13,6 @@ from zoneinfo import ZoneInfo
 
 
 BEIJING = ZoneInfo("Asia/Shanghai")
-DAILY_LOSS_RATIO = Decimal("0.03")
-PEAK_DRAWDOWN_RATIO = Decimal("0.15")
 
 
 def beijing_day(epoch_ms: int) -> str:
@@ -80,9 +78,10 @@ class RiskAssessment:
 def assess_risk(evidence: RiskEvidence, limits: RiskLimits) -> RiskAssessment:
     """Return a latch instruction; never reset an unverified daily baseline.
 
-    The absolute USDT caps and percentage caps are independent; whichever is
-    reached first stops opening. Missing equity, an unverifiable Beijing-day
-    baseline, an incomplete income window, or any transfer is unknown risk.
+    Only the explicitly configured absolute USDT caps stop opening.
+    Legacy signal-board percentage defaults do not apply to this executor.
+    Missing equity, an unverifiable Beijing-day baseline, an incomplete income
+    window, or any transfer is unknown risk.
     """
     try:
         day = beijing_day(evidence.observed_at_ms)
@@ -118,10 +117,6 @@ def assess_risk(evidence: RiskEvidence, limits: RiskLimits) -> RiskAssessment:
     daily_loss = max(Decimal(0), baseline - equity)
     drawdown = max(Decimal(0), peak - equity)
     reasons = []
-    if daily_loss / baseline >= DAILY_LOSS_RATIO:
-        reasons.append("daily_pct")
-    if drawdown / peak >= PEAK_DRAWDOWN_RATIO:
-        reasons.append("drawdown_pct")
     if daily_loss >= limits.max_daily_loss_usdt:
         reasons.append("daily_usdt")
     if drawdown >= limits.max_drawdown_usdt:

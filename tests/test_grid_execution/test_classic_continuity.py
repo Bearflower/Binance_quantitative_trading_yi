@@ -208,7 +208,13 @@ async def test_import_preserves_loss_and_peak_through_restart_and_rollover(case,
     case.api.income.return_value = []
     assert (await tracker().assess(NOW)).status == RiskStatus.UNKNOWN_LOCKED
     case.api.account_info.return_value = dict(accountEquity="93", totalAvailableBalance="93")
-    assert (await tracker().assess(NOW + 86_400_000)).status == RiskStatus.EXIT_LOCKED
+    next_day = await tracker().assess(NOW + 86_400_000)
+    assert next_day.status == RiskStatus.ALLOW
+    assert next_day.drawdown_usdt >= Decimal("19")
+    case.api.account_info.return_value = dict(accountEquity="82", totalAvailableBalance="82")
+    breached = await tracker().assess(NOW + 86_400_000 + 30_000)
+    assert breached.status == RiskStatus.EXIT_LOCKED
+    assert breached.reasons == ("drawdown_usdt",)
 
 
 @pytest.mark.asyncio

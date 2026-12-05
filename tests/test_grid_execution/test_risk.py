@@ -42,33 +42,51 @@ def test_beijing_day_boundary_uses_utc_epoch_not_naive_host_time():
     assert beijing_day(_ms("2026-11-08T16:00:00+00:00")) == "2026-11-09"
 
 
-@pytest.mark.parametrize("equity,expected_reason", [
-    ("970", "daily_pct"),
-    ("960", "daily_pct"),
-    ("935", "daily_pct"),
+@pytest.mark.parametrize("equity,expected", [
+    ("285.01", RiskStatus.ALLOW),
+    ("285", RiskStatus.EXIT_LOCKED),
+    ("284.99", RiskStatus.EXIT_LOCKED),
 ])
-def test_daily_three_percent_limit_inclusive(equity, expected_reason):
-    result = assess_risk(_evidence(equity_usdt=Decimal(equity)), _limits())
+def test_confirmed_fifteen_usdt_daily_limit_inclusive(equity, expected):
+    result = assess_risk(_evidence(baseline_equity_usdt=Decimal("300"),
+                                  peak_equity_usdt=Decimal("300"),
+                                  equity_usdt=Decimal(equity)),
+                         RiskLimits(Decimal("15"), Decimal("30")))
+    assert result.status == expected
+    assert result.reasons == (() if expected == RiskStatus.ALLOW else ("daily_usdt",))
+
+
+@pytest.mark.parametrize("equity,expected", [
+    ("270.01", RiskStatus.ALLOW),
+    ("270", RiskStatus.EXIT_LOCKED),
+    ("269.99", RiskStatus.EXIT_LOCKED),
+])
+def test_confirmed_thirty_usdt_drawdown_limit_inclusive(equity, expected):
+    result = assess_risk(_evidence(baseline_equity_usdt=Decimal("270"),
+                                  peak_equity_usdt=Decimal("300"),
+                                  equity_usdt=Decimal(equity)),
+                         RiskLimits(Decimal("15"), Decimal("30")))
+    assert result.status == expected
+    assert result.reasons == (() if expected == RiskStatus.ALLOW else ("drawdown_usdt",))
+
+
+def test_percentages_do_not_override_explicit_usdt_limits():
+    result = assess_risk(_evidence(baseline_equity_usdt=Decimal("100"),
+                                  peak_equity_usdt=Decimal("110"),
+                                  equity_usdt=Decimal("90")),
+                         RiskLimits(Decimal("15"), Decimal("30")))
+    assert result.status == RiskStatus.ALLOW
+    assert result.daily_loss_usdt == Decimal("10")
+    assert result.drawdown_usdt == Decimal("20")
+
+
+def test_both_absolute_caps_reported_when_both_reached():
+    result = assess_risk(_evidence(baseline_equity_usdt=Decimal("300"),
+                                  peak_equity_usdt=Decimal("315"),
+                                  equity_usdt=Decimal("285")),
+                         RiskLimits(Decimal("15"), Decimal("30")))
     assert result.status == RiskStatus.EXIT_LOCKED
-    assert expected_reason in result.reasons
-
-
-def test_drawdown_fifteen_percent_limit_inclusive():
-    result = assess_risk(_evidence(baseline_equity_usdt=Decimal("1000"),
-                                   peak_equity_usdt=Decimal("1200"),
-                                   equity_usdt=Decimal("1020")),
-                         _limits(max_daily_loss_usdt=Decimal("1000")))
-    assert result.status == RiskStatus.EXIT_LOCKED
-    assert "drawdown_pct" in result.reasons
-
-
-def test_absolute_cap_can_stop_before_percent_limit():
-    result = assess_risk(_evidence(peak_equity_usdt=Decimal("1000"),
-                                   equity_usdt=Decimal("990")),
-                         _limits(max_daily_loss_usdt=Decimal("5")))
-    assert result.status == RiskStatus.EXIT_LOCKED
-    assert "daily_usdt" in result.reasons
-    assert "daily_pct" not in result.reasons
+    assert result.reasons == ("daily_usdt", "drawdown_usdt")
 
 
 @pytest.mark.parametrize("changes", [

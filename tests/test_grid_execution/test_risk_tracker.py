@@ -36,7 +36,12 @@ async def test_fresh_flat_subaccount_bootstraps_verified_day_baseline(tmp_path):
     assert store.latest_equity_checkpoint(beijing_day(now))["baseline_equity"] == "100"
     exchange.equity = "96"
     result = await tracker.assess(now + 60_000)
+    assert result.status == RiskStatus.ALLOW
+    assert result.daily_loss_usdt == Decimal("4")
+    exchange.equity = "90"
+    result = await tracker.assess(now + 120_000)
     assert result.status == RiskStatus.EXIT_LOCKED
+    assert result.reasons == ("daily_usdt",)
     store.close()
 
 
