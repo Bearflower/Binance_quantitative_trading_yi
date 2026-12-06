@@ -11,6 +11,9 @@ from decimal import Context, Decimal, DecimalException, ROUND_HALF_UP, localcont
 from shared.accounting.economic_ledger import FUNDING_TYPES, INCOME_COMPONENTS, INCOME_EVENT_KINDS
 import hashlib
 import json
+import copy
+import os
+from types import MappingProxyType
 
 from shared.accounting.account_cutover import account_cutover_ms, order_epoch
 from .loss_gate import SHANGHAI
@@ -169,7 +172,12 @@ def order_owners(account, rows):
 
 
 def owned_fill_positions(account, fills, orders, *, through=None, after=None, opening_inventory=()):
-    owners = order_owners(account, orders)
+    return _owned_fill_positions(account, fills, order_owners(account, orders),
+        through=through, after=after, opening_inventory=opening_inventory)
+
+
+def _owned_fill_positions(account, fills, owners, *, through=None, after=None, opening_inventory=()):
+    # Same strict replay for ordinary callers and a freshly bound scoped index.
     result = {(row['strategy'],row['symbol']):(number(row['quantity'],'opening_quantity'),number(row['entry_price'],'opening_basis',positive=True)) for row in opening_inventory}
     seen = {}
     for row in sorted(fills, key=lambda item: (item.get('trade_time_utc'), str(item.get('trade_id')))):
@@ -206,6 +214,43 @@ def owned_fill_positions(account, fills, orders, *, through=None, after=None, op
             basis = price
         result[position_key] = (new_qty, basis)
     return result
+
+
+
+class OwnedFillReplay:
+    """One invocation's immutable source snapshot, never a NAV/freshness cache."""
+    def __init__(self, account, fills, orders, *, after=None, opening_inventory=()):
+        self.account, self.after = account, after
+        self._fills = tuple(copy.deepcopy(list(fills)))
+        self._orders = tuple(copy.deepcopy(list(orders)))
+        self._opening = tuple(copy.deepcopy(list(opening_inventory)))
+        self._config = self._epoch_config()
+        self._owner_map = MappingProxyType({key:frozenset(owners) for key,owners in
+                                         order_owners(account, self._orders).items()})
+        self._positions = {}
+
+    @property
+    def owner_map(self):
+        return self._owner_map
+
+    @staticmethod
+    def _epoch_config():
+        return os.getenv('BINANCE_CLASSIC_CUTOVER_MS'), os.getenv('TRADE_ACCOUNT_ID')
+
+    def assert_inputs(self, account, fills, orders, *, after=None, opening_inventory=()):
+        if (account != self.account or after != self.after
+                or self._epoch_config() != self._config
+                or tuple(fills) != self._fills or tuple(orders) != self._orders
+                or tuple(opening_inventory) != self._opening):
+            raise EvidenceBlocked('inventory_replay_source_changed')
+
+    def positions(self, *, through=None):
+        if self._epoch_config() != self._config:
+            raise EvidenceBlocked('inventory_replay_source_changed')
+        if through not in self._positions:
+            self._positions[through] = _owned_fill_positions(self.account, self._fills,
+                self.owner_map, through=through, after=self.after, opening_inventory=self._opening)
+        return dict(self._positions[through])
 
 
 def _inventory(rows,*,basis_required=True):
