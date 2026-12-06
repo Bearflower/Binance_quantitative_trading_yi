@@ -1,0 +1,87 @@
+name: Build identity reconnect signing repair
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: uid-reconnect-build-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt -r ai_tuner/requirements.txt
+      - run: python -m pytest -q tests/test_accounting/test_uid_transport_freshness.py tests/test_accounting/test_account_mode_cutover.py tests/test_accounting/test_collector_recovery.py tests/test_scripts/test_uid_prewarm_release.py tests/test_scripts/test_ai_tuner_budget_release.py tests/test_scripts/test_collector_diagnostics_release.py tests/test_scripts/test_daily_dec5_release.py tests/test_scripts/test_risk_observation_release.py tests/test_shared/test_readonly_client.py ai_tuner/tests/test_request_budget.py ai_tuner/tests/test_classic_account_risk.py tests/test_accounting/test_classic_attribution.py ai_tuner/tests/test_evidence_jobs.py ai_tuner/tests/test_risk_incidents.py
+      - id: plan
+        run: echo "matrix=$(python3 scripts/ai_tuner_budget_release.py --uid-reconnect matrix)" >> "$GITHUB_OUTPUT"
+  build:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare exact overlay
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          deploy_id=$(printf '%08X' "$(( (RUN_NUMBER << 8) | RUN_ATTEMPT ))")
+          python3 scripts/ai_tuner_budget_release.py --uid-reconnect prepare --name '${{ matrix.name }}' \
+            --output '.inspection-build/${{ matrix.name }}' --source "$SOURCE_SHA" --deploy-id "$deploy_id"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - id: image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .inspection-build/${{ matrix.name }}
+          file: .inspection-build/${{ matrix.name }}/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ matrix.repository }}:uid-reconnect-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.name }}
+      - name: Verify source and imports without network
+        run: |
+          python3 scripts/ai_tuner_budget_release.py --uid-reconnect finish-build \
+            --receipt '.inspection-build/${{ matrix.name }}/receipt.json' \
+            --image '${{ matrix.repository }}@${{ steps.image.outputs.digest }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uid-reconnect-${{ matrix.name }}
+          path: .inspection-build/${{ matrix.name }}/receipt.json
+          if-no-files-found: error
+  bundle:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: uid-reconnect-*
+          path: receipts
+      - name: Bind release bundle to source
+        run: |
+          python3 scripts/ai_tuner_budget_release.py --uid-reconnect bundle --receipts receipts \
+            --output release --source '${{ github.sha }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uid-reconnect-release-${{ github.sha }}
+          path: release/
+          if-no-files-found: error

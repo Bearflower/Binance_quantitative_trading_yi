@@ -34,6 +34,36 @@ def money(value):
     return amount
 
 
+def _sign_identity_at_transport(spot):
+    """Only this short-lived, read-only identity session signs after reconnect."""
+    import aiohttp
+    import time
+    from yarl import URL
+
+    origin = URL(spot.base_url).origin()
+    allowed = {'/api/v3/account','/sapi/v1/account/info','/sapi/v1/account/apiRestrictions'}
+    class IdentityRequest(aiohttp.ClientRequest):
+        async def send(self, connection):
+            # aiohttp has acquired the TCP/TLS connection here. Re-signing earlier
+            # still lets connector queueing/reconnects consume the receive window.
+            if self.method != 'GET' or self.url.origin() != origin:
+                raise ValueError('账户身份传输不允许写请求或跨域跳转')
+            if self.url.path in allowed:
+                pairs = list(self.url.query.items())
+                params = dict(pairs)
+                if len(params) != len(pairs) or 'signature' not in params or 'timestamp' not in params:
+                    raise ValueError('账户身份传输缺少唯一签名参数')
+                params.pop('signature')
+                params['timestamp'] = int(time.time()*1000)
+                params['signature'] = spot._generate_signature(params)
+                self.url = self.url.with_query(params)
+            elif self.url.path != '/api/v3/time' or 'signature' in self.url.query:
+                raise ValueError('账户身份传输端点不在只读白名单')
+            return await super().send(connection)
+
+    spot.session._request_class = IdentityRequest
+
+
 async def signed_spot_uid_sha256(client, *, require_classic_trading=False):
     """复用当前签名凭据查询 Binance 账户 UID；只保存域分隔的摘要。"""
     from shared.readonly_client import ReadOnlyBinanceClient
@@ -49,6 +79,7 @@ async def signed_spot_uid_sha256(client, *, require_classic_trading=False):
         if (not isinstance(probe, dict) or type(probe.get("serverTime")) is not int
                 or probe["serverTime"] <= 0):
             raise ValueError("账户身份连接预检未返回有效服务器时间")
+        _sign_identity_at_transport(spot)
         result = await spot._request("GET", "/api/v3/account", {"omitZeroBalances": "true"}, signed=True)
         if require_classic_trading:
             account = await spot._request("GET", "/sapi/v1/account/info", signed=True)
