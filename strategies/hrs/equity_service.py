@@ -57,7 +57,7 @@ from shared.execution_facts_sink import PostgresExecutionFactsSink
 from .equity_evidence import (
     EvidenceBlocked, allocation_evidence, allocation_event_changes, attributed_incomes, canonical,
     certify_opening_inventory,attribute_funding_from_inventory,historical_boundary_observation,require_funding_publication,certify_reduce_only_lifecycle,FUNDING_SOURCE_CONTRACT,certify_owned_inventory_paths,
-    flat_boundary_observation, number, order_key, order_owners, owned_fill_positions, prove_positions,
+    flat_boundary_observation, number, order_key, order_owners, owned_fill_positions, prove_positions, OwnedFillReplay,
 )
 from .equity_history_gap import BAR_SOURCE, reconstruct_gaps, replay_inception_latches, gap_nav_envelopes, apply_conservative_bounds, verify_mark_receipts, revalue_gap_bounds, plan_event_gaps, EVENT_GAP_KIND, mark_scope, gap_receipt_active
 from .accepted_live_gap import KIND as ACCEPTED_LIVE_GAP_KIND, MAX_BARS as ACCEPTED_LIVE_MAX_BARS, plan_live_gap, reconstruct_live_gap, live_gap_envelopes
@@ -860,29 +860,41 @@ class HrsEquityService:
 
     @asynccontextmanager
     async def _locked(self):
-        async with self.db.pool.acquire() as connection:
-            async with income_account_lock(connection, self.account):
-                # Session acquisition must precede BEGIN: a waiting SELECT inside
-                # repeatable-read freezes an old snapshot before the prior policy
-                # holder commits its reservation.
-                try:
-                    await connection.execute("SELECT set_config('lock_timeout','5000ms',false)")
-                    await connection.execute('SELECT pg_advisory_lock(hashtextextended($1,7183))',self.account)
-                    async with connection.transaction(isolation='repeatable_read'):
-                        key = int.from_bytes(hashlib.sha256(f'hrs-loss-gate:{self.account}'.encode()).digest()[:8], 'big', signed=True)
-                        await connection.execute('SELECT pg_advisory_xact_lock($1)', key)
-                        await require_income_integrity(connection, self.account)
-                        yield connection
-                finally:
-                    # An interrupted acquisition can still have obtained the
-                    # session lock server-side. Always release it before pooling.
-                    cleanup=asyncio.create_task(connection.execute(
-                        'SELECT pg_advisory_unlock(hashtextextended($1,7183))',self.account))
+        phase='pool_acquire'
+        try:
+            async with self.db.pool.acquire() as connection:
+                phase='income_session_lock'
+                async with income_account_lock(connection, self.account):
+                    # Session acquisition must precede BEGIN: a waiting SELECT inside
+                    # repeatable-read freezes an old snapshot before the prior policy
+                    # holder commits its reservation.
                     try:
-                        await asyncio.shield(cleanup)
-                    except asyncio.CancelledError:
-                        await cleanup
-                        raise
+                        phase='account_policy_session_lock'
+                        await connection.execute("SELECT set_config('lock_timeout','5000ms',false)")
+                        await connection.execute('SELECT pg_advisory_lock(hashtextextended($1,7183))',self.account)
+                        phase='repeatable_read_begin'
+                        async with connection.transaction(isolation='repeatable_read'):
+                            key = int.from_bytes(hashlib.sha256(f'hrs-loss-gate:{self.account}'.encode()).digest()[:8], 'big', signed=True)
+                            phase='loss_gate_xact_lock'
+                            await connection.execute('SELECT pg_advisory_xact_lock($1)', key)
+                            phase='income_integrity_check'
+                            await require_income_integrity(connection, self.account)
+                            phase='locked_commit'
+                            yield connection
+                    finally:
+                        # An interrupted acquisition can still have obtained the
+                        # session lock server-side. Always release it before pooling.
+                        cleanup=asyncio.create_task(connection.execute(
+                            'SELECT pg_advisory_unlock(hashtextextended($1,7183))',self.account))
+                        try:
+                            await asyncio.shield(cleanup)
+                        except asyncio.CancelledError:
+                            await cleanup
+                            raise
+        except Exception as exc:
+            # Bounded metadata only; preserve the original DB exception type.
+            exc.hrs_equity_phase=phase
+            raise
 
     async def _read_source(self, connection, start_ms, end_ms, snapshot):
         start = datetime.fromtimestamp(start_ms/1000, timezone.utc)
@@ -1203,12 +1215,16 @@ class HrsEquityService:
             ORDER BY after_state_version LIMIT 4097""",self.account,state.segment_id)
         if len(rows)>4096:raise EvidenceBlocked('history_gap_automatic_receipt_budget')
         bounds=[];refs=[];endpoints={}
+        replay=None
         for row in rows:
             receipt=json.loads(row['receipt']) if isinstance(row['receipt'],str) else row['receipt']
             if canonical(receipt)[1]!=row['receipt_sha256'] or row['available_at']>self._now():
                 raise EvidenceBlocked('history_gap_automatic_receipt_invalid')
             if not gap_receipt_active(receipt,max(state.inception,state.as_of-timedelta(days=30)),state.as_of):continue
-            active=[bound for bound in revalue_gap_bounds(receipt,state,samples,evidence['fills'],evidence['order_owners'],self._anchor_inventory)
+            if replay is None:
+                replay=OwnedFillReplay(self.account,evidence['fills'],evidence['order_owners'],
+                    after=state.inception,opening_inventory=self._anchor_inventory)
+            active=[bound for bound in revalue_gap_bounds(receipt,state,samples,evidence['fills'],evidence['order_owners'],self._anchor_inventory,replay=replay)
                 if datetime.fromisoformat(bound['as_of'])>=max(state.inception,state.as_of-timedelta(days=30))]
             for gap in receipt['mark_gaps']:
                 for key in ('left','right'):
@@ -1782,7 +1798,11 @@ class HrsEquityService:
                 raise
             except Exception as exc:
                 reason=str(exc) if isinstance(exc,(LedgerNotReady,RepositoryConflict,HistoryAcceptanceError)) else type(exc).__name__
-                log.warning('hrs_equity_not_ready',reason=reason)
+                phase=getattr(exc,'hrs_equity_phase','source_refresh')
+                if phase not in ('pool_acquire','income_session_lock','account_policy_session_lock',
+                                 'repeatable_read_begin','loss_gate_xact_lock','income_integrity_check','locked_commit'):
+                    phase='source_refresh'
+                log.warning('hrs_equity_not_ready',reason=reason,phase=phase)
                 try:
                     return await self._deny(reason)
                 except Exception as publication_error:

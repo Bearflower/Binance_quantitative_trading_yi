@@ -9,7 +9,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from .equity_evidence import EvidenceBlocked, number, order_key, order_owners, owned_fill_positions
-from .equity_history_gap import MINUTE, BOUND_QUANTUM, _bars_by_close, _require, mark_scope
+from .equity_history_gap import MINUTE, BOUND_QUANTUM, _bars_by_close, _require, mark_scope, _bound_replay, _inventory_at
 from .risk_ledger import EquityCheckpoint
 
 
@@ -17,14 +17,19 @@ KIND = 'accepted_live_mark_gap_v1'
 MAX_BARS = 1000
 
 
-def _held(account, ledger, at, fills, orders, opening):
-    inventory = owned_fill_positions(account, fills, orders, through=at,
-                                      after=ledger.inception, opening_inventory=opening)
+def _held(account, ledger, at, fills, orders, opening, *, replay=None):
+    inventory = _inventory_at(replay, account, ledger, at, fills, orders, opening)
     return {symbol: (qty, basis) for (owner, symbol), (qty, basis) in inventory.items()
             if owner == 'hrs' and qty}
 
 
-def plan_live_gap(account, ledger, left, right, fills, orders, opening):
+def plan_live_gap(account, ledger, left, right, fills, orders, opening, *, replay=None):
+    """Validate the full source once, then enter the synchronous pure graph."""
+    _bound_replay(replay,account,ledger,fills,orders,opening)
+    return _plan_live_gap(account,ledger,left,right,fills,orders,opening,replay=replay)
+
+
+def _plan_live_gap(account, ledger, left, right, fills, orders, opening, *, replay=None):
     """Identify every possibly occupied symbol and reject unproved economics."""
     _require(left.segment_id == right.segment_id == ledger.segment_id
              and ledger.inception <= left.as_of < right.as_of <= ledger.as_of
@@ -37,9 +42,9 @@ def plan_live_gap(account, ledger, left, right, fills, orders, opening):
                  and event.kind in {'fee', 'funding', 'realized_pnl'}
                  and event.amount.is_finite() and (event.kind != 'fee' or event.amount <= 0),
                  'live_income_unproven')
-    owners = order_owners(account, orders)
+    owners = replay.owner_map if replay is not None else order_owners(account, orders)
     changes = [row for row in fills if left.as_of < row['trade_time_utc'] <= right.as_of]
-    symbols = set(_held(account, ledger, left.as_of, fills, orders, opening))
+    symbols = set(_held(account, ledger, left.as_of, fills, orders, opening,replay=replay))
     seen = {}
     for row in changes:
         key = order_key(account, row)
@@ -52,7 +57,7 @@ def plan_live_gap(account, ledger, left, right, fills, orders, opening):
             symbols.add(row['symbol'])
         elif row['symbol'] in symbols or owner and 'hrs' in owner:
             raise EvidenceBlocked('history_gap_live_fill_owner')
-    symbols.update(_held(account, ledger, right.as_of, fills, orders, opening))
+    symbols.update(_held(account, ledger, right.as_of, fills, orders, opening,replay=replay))
     _require(bool(symbols), 'live_empty_inventory')
     # Another strategy's fill in a covered symbol can invalidate the one-way
     # position path even if the HRS positions at both endpoints happen to agree.
@@ -139,10 +144,16 @@ def _matched_trade_cash(account, ledger, left, right, fills, owners):
     return bool(seen) and dict(actual) == dict(expected)
 
 
-def live_gap_envelopes(account, ledger, item, fills, orders, opening, units, *, match_trade_cash=True):
+def live_gap_envelopes(account, ledger, item, fills, orders, opening, units, *, match_trade_cash=True, replay=None):
+    """Validate the full source once, then enter the synchronous pure graph."""
+    _bound_replay(replay,account,ledger,fills,orders,opening)
+    return _live_gap_envelopes(account,ledger,item,fills,orders,opening,units,match_trade_cash=match_trade_cash,replay=replay)
+
+
+def _live_gap_envelopes(account, ledger, item, fills, orders, opening, units, *, match_trade_cash=True, replay=None):
     """Overapproximate every intraminute portfolio state, including entries."""
     left, right, bars = _checked_bars(item)
-    owners = order_owners(account, orders)
+    owners = replay.owner_map if replay is not None else order_owners(account, orders)
     first, end = mark_scope(left, right)
     coupled = match_trade_cash and _matched_trade_cash(account, ledger, left, right, fills, owners)
     bounds = []
@@ -156,13 +167,13 @@ def live_gap_envelopes(account, ledger, item, fills, orders, opening, units, *, 
                           if lo < row['trade_time_utc'] <= hi
                           and owners.get(order_key(account, row)) == {'hrs'}})
         state_times = [lo]
-        states = [_held(account, ledger, lo, fills, orders, opening)]
+        states = [_held(account, ledger, lo, fills, orders, opening,replay=replay)]
         for at in changes:
             state_times.extend((at-BOUND_QUANTUM, at))
-            states.append(_held(account, ledger, at-BOUND_QUANTUM, fills, orders, opening))
-            states.append(_held(account, ledger, at, fills, orders, opening))
+            states.append(_held(account, ledger, at-BOUND_QUANTUM, fills, orders, opening,replay=replay))
+            states.append(_held(account, ledger, at, fills, orders, opening,replay=replay))
         state_times.append(hi)
-        states.append(_held(account, ledger, hi, fills, orders, opening))
+        states.append(_held(account, ledger, hi, fills, orders, opening,replay=replay))
         _require(all(set(state) <= set(bars) for state in states),
                  'live_envelope_inventory')
         cash = ledger.cash_allocation-sum(

@@ -8,6 +8,9 @@ on:
       - 'strategies/hrs/main.py'
       - 'strategies/hrs/api_client.py'
       - 'strategies/hrs/equity_service.py'
+      - 'strategies/hrs/equity_evidence.py'
+      - 'strategies/hrs/equity_history_gap.py'
+      - 'strategies/hrs/accepted_live_gap.py'
       - 'strategies/hrs/historical_read_budget.py'
       - 'ai_tuner/allocation/entry_protocol.py'
       - 'scripts/hrs_entry_protocol*.py'
@@ -40,6 +43,7 @@ jobs:
       ENTRY_ACTIVITY_TEST_DSN: postgresql://postgres:test@127.0.0.1:5432/entry_activity_tests
       ENTRY_PROTOCOL_TEST_DSN: postgresql://postgres:test@127.0.0.1:5432/entry_protocol_tests
       HRS_TEST_POSTGRES_DSN: postgresql://postgres:test@127.0.0.1:5432/hrs_acceptance_tests
+      HRS_PUBLISHER_TEST_DSN: postgresql://postgres:test@127.0.0.1:5432/hrs_publisher_race_tests
       EXPECTED_SHA: ${{ inputs.expected_sha }}
     steps:
       - uses: actions/checkout@v4
@@ -64,8 +68,9 @@ jobs:
         run: |
           psql -h 127.0.0.1 -U postgres -d postgres -c 'CREATE DATABASE entry_protocol_tests'
           psql -h 127.0.0.1 -U postgres -d postgres -c 'CREATE DATABASE hrs_acceptance_tests'
-      - run: python -m pytest -q tests/test_allocation_remediation/test_entry_protocol.py tests/test_allocation_remediation/test_entry_protocol_storage.py tests/test_allocation_remediation/test_entry_protocol_runtime.py tests/test_allocation_remediation/test_activity_evidence.py tests/test_strategies/test_hrs_entry_capture.py tests/test_strategies/test_hrs_api_client.py tests/test_strategies/test_hrs_historical_read_budget.py tests/test_strategies/test_hrs_equity_refresh_timing.py tests/test_strategies/test_hrs_entry_protocol_registrar.py tests/test_strategies/test_hrs_main_equity_lifecycle.py tests/test_scripts/test_hrs_entry_protocol_host.py tests/test_scripts/test_hrs_entry_protocol_publish.py tests/test_scripts/test_hrs_entry_protocol_install.py tests/test_scripts/test_hrs_entry_protocol_release.py tests/test_strategies/test_hrs_acceptance_report.py tests/test_strategies/test_hrs_acceptance_derived_income.py tests/test_ai_tuner_mvp/test_hrs_report_source_check.py tests/test_database_permissions/test_contract.py
-      - run: python -m compileall -q deployment/hrs-entry-protocol scripts/hrs_entry_protocol_host.py scripts/hrs_entry_protocol_publish.py scripts/hrs_entry_protocol_install.py strategies/hrs/entry_capture.py strategies/hrs/api_client.py strategies/hrs/equity_service.py strategies/hrs/historical_read_budget.py strategies/hrs/entry_protocol_runtime.py strategies/hrs/entry_protocol_contract.py ai_tuner/allocation/entry_protocol.py
+          psql -h 127.0.0.1 -U postgres -d postgres -c 'CREATE DATABASE hrs_publisher_race_tests'
+      - run: python -m pytest -q tests/test_allocation_remediation/test_entry_protocol.py tests/test_allocation_remediation/test_entry_protocol_storage.py tests/test_allocation_remediation/test_entry_protocol_runtime.py tests/test_allocation_remediation/test_activity_evidence.py tests/test_strategies/test_hrs_entry_capture.py tests/test_strategies/test_hrs_api_client.py tests/test_strategies/test_hrs_historical_read_budget.py tests/test_strategies/test_hrs_equity_refresh_timing.py tests/test_strategies/test_hrs_entry_protocol_registrar.py tests/test_strategies/test_hrs_main_equity_lifecycle.py tests/test_scripts/test_hrs_entry_protocol_host.py tests/test_scripts/test_hrs_entry_protocol_publish.py tests/test_scripts/test_hrs_entry_protocol_install.py tests/test_scripts/test_hrs_entry_protocol_release.py tests/test_strategies/test_hrs_acceptance_report.py tests/test_strategies/test_hrs_acceptance_derived_income.py tests/test_ai_tuner_mvp/test_hrs_report_source_check.py tests/test_strategies/test_hrs_equity_service.py tests/test_strategies/test_hrs_equity_evidence.py tests/test_strategies/test_hrs_history_gap.py tests/test_strategies/test_hrs_gap_replay_context.py tests/test_strategies/test_hrs_equity_reconciliation.py tests/test_scripts/test_hrs_publisher_prefix_races.py tests/test_database_permissions/test_contract.py
+      - run: python -m compileall -q deployment/hrs-entry-protocol scripts/hrs_entry_protocol_host.py scripts/hrs_entry_protocol_publish.py scripts/hrs_entry_protocol_install.py strategies/hrs/entry_capture.py strategies/hrs/api_client.py strategies/hrs/equity_service.py strategies/hrs/equity_evidence.py strategies/hrs/equity_history_gap.py strategies/hrs/accepted_live_gap.py strategies/hrs/historical_read_budget.py strategies/hrs/entry_protocol_runtime.py strategies/hrs/entry_protocol_contract.py ai_tuner/allocation/entry_protocol.py
   canonical-portability:
     runs-on: ubuntu-latest
     strategy:

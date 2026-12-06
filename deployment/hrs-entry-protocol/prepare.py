@@ -1,4 +1,4 @@
-"""Overlay only reviewed sources onto two exact production image digests."""
+"""Overlay only reviewed sources onto three exact production image digests."""
 import hashlib
 import json
 import os
@@ -13,7 +13,8 @@ HRS = tuple('strategies/hrs/'+name+'.py' for name in
             ('api_client','executor','strategy','main','entry_capture','entry_protocol_runtime'))
 HRS_BACKGROUND = ('strategies/hrs/historical_read_budget.py','strategies/hrs/equity_service.py')
 ACCEPTANCE = ('strategies/hrs/acceptance_report.py',)
-FILES = {'hrs': set(COMMON+HRS+HRS_BACKGROUND+ACCEPTANCE), 'ai-tuner': set(COMMON+AI_CONSUMER),
+EQUITY_REPLAY = tuple('strategies/hrs/'+name+'.py' for name in ('equity_evidence','equity_history_gap','accepted_live_gap'))
+FILES = {'hrs': set(COMMON+HRS+HRS_BACKGROUND+ACCEPTANCE+EQUITY_REPLAY), 'ai-tuner': set(COMMON+AI_CONSUMER),
          'hrs-acceptance': set(ACCEPTANCE)}
 SERVICES = {'hrs':'trading_system-hrs','ai-tuner':'ai-tuner','hrs-acceptance':'trading_system-hrs-acceptance'}
 SLOT_KEY = 'HRS_ENTRY_PROTOCOL_SLOT'
