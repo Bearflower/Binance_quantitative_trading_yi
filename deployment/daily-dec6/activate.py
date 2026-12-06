@@ -1,5 +1,5 @@
 """精确接替四个巡检修复实例，复用既有 HRS boot 和原子回退门禁。"""
-import importlib.util,json,sys,time
+import importlib.util,json,re,sys,time
 from pathlib import Path
 from datetime import datetime
 BUNDLE=Path(__file__).resolve().parents[2]
@@ -14,6 +14,11 @@ def main():
  images=json.loads(images_json)
  if set(images)!={'hrs','hrs-acceptance','grid-realtime','ai-tuner'}:raise ValueError('exact four-service scope required')
  day5=load('deployment/daily-dec5/activate.py','daily6_guard');d=day5.load_driver()
+ plan=json.loads((BUNDLE/'deployment/daily-dec6/plan.json').read_text())
+ previous=plan['predecessor_release']
+ d.require(bool(re.fullmatch('[a-f0-9]{40}',previous)),'invalid predecessor release')
+ receipt=json.loads((d.ROOT/'.releases/server-inspection'/previous/'activation.json').read_text())
+ d.require(receipt.get('source')==previous and receipt.get('status')=='complete','predecessor rollout not complete')
  d.PLAN_RELATIVE='deployment/daily-dec6/plan.json';d.STATE_PREFIX='daily-dec6-'
  state=d.ROOT/'.releases'/('daily-dec6-'+source)
  original=d.verify_predecessor
