@@ -245,6 +245,7 @@ async def test_trading_recovery_rechecks_futures_permissions_and_live_membership
 
     api = SimpleNamespace(_api_key="test-key", _api_secret="test-secret", testnet=False)
     constructor = MagicMock()
+    constructor.return_value.__aenter__.return_value.base_url="https://api.binance.com"
     request = constructor.return_value.__aenter__.return_value._request = AsyncMock()
     monkeypatch.setattr("shared.readonly_client.ReadOnlyBinanceClient", constructor)
     for pm, read, futures in [(True, True, True), (False, True, False), (False, None, True), (None, True, True)]:
