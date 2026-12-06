@@ -64,7 +64,10 @@ def collection(state, rules, now):
     elif eligible:
         label = "正常"
     elif probe:
-        label = "定时器正常，已有启动报价，等待有效小时"
+        started = datetime.fromisoformat(rules["start"]).timestamp()
+        label = ("休市窗口，定时器正常，近24小时无到期采集时段"
+                 if first is not None and first <= previous-23*3600 and now >= started
+                 else "定时器正常，已有启动报价，等待有效小时")
     else:
         label = "待核验，暂无有效报价"
     return (f"{label}｜最近有效报价 {local_time(stats[1])}｜"

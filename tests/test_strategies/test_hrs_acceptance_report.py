@@ -386,6 +386,9 @@ async def test_oversized_report_source_returns_explicit_pending_without_coherent
         yield connection
     async def integrity(*args):
         return 0
+    async def no_anchor(*args):
+        return None
+    connection.fetchrow = no_anchor
     connection.transaction = transaction
     connection.fetchval = integrity
     monkeypatch.setattr(reporter, 'MAX_SOURCE_PAYLOAD_BYTES', 128)

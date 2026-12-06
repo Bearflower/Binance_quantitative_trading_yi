@@ -1314,12 +1314,20 @@ async def build_report(db, *, as_of=None, account_id=None):
                 source_phase = 'income_integrity'
                 await require_income_integrity(connection, account)
                 start = now.replace(minute=0, second=0, microsecond=0)-timedelta(hours=24)
-                source_phase = 'technical_evidence'
-                slots, order_modes, bad_hours = await _read_technical_slots(connection, start, now, account)
                 source_phase = 'financial_source'
                 anchor = await connection.fetchrow('SELECT inception,opening_evidence FROM trading.hrs_equity_segment WHERE account_id=$1', account)
                 stored = await connection.fetchrow('SELECT ledger_state,version FROM trading.hrs_loss_gate_state WHERE account_id=$1', account)
                 inception = _time(anchor['inception']) if anchor else start
+                # 先释放无效旧快照，避免数分钟技术扫描耗尽等待新发布的时间。
+                if anchor and stored:
+                    through = _time(_object(stored['ledger_state'])['as_of'])
+                    if not inception <= through <= now:
+                        raise ValueError('reconciled_source_noncausal')
+                    if (now-through).total_seconds() > 120:
+                        raise ValueError('reconciled_source_stale')
+                source_phase = 'technical_evidence'
+                slots, order_modes, bad_hours = await _read_technical_slots(connection, start, now, account)
+                source_phase = 'financial_source'
                 query_start = min(start, inception)
                 fills = [dict(r) for r in await connection.fetch('''SELECT account_id,symbol,trade_id,order_id,side,qty,price,commission,commission_asset,realized_pnl,trade_time_utc
                     FROM trading.execution_fact_fill WHERE account_id=$1 AND trade_time_utc >= $2 AND trade_time_utc <= $3''', account, query_start, now)]
@@ -1329,11 +1337,6 @@ async def build_report(db, *, as_of=None, account_id=None):
                                               fills, owners, order_modes, bad_hours)
                 source_phase = 'financial_source'
                 if anchor and stored:
-                    through = _time(_object(stored['ledger_state'])['as_of'])
-                    if not inception <= through <= now:
-                        raise ValueError('reconciled_source_noncausal')
-                    if (now-through).total_seconds() > 120:
-                        raise ValueError('reconciled_source_stale')
                     proof = _object(anchor['opening_evidence'])
                     source_phase = 'lifecycle_evidence'
                     lifecycle_evidence = await _read_evidence(connection, LIFECYCLE_EVIDENCE_SQL, inception, through)
@@ -1424,23 +1427,34 @@ def write_report_atomic(report, path=DEFAULT_OUTPUT):
             os.unlink(temporary)
 
 
-async def build_report_after_ingestion(db):
-    """Retry transient ingestion or a briefly late source in a NEW snapshot.
-
-    Durable unresolved attempts remain blocked; no cached passing report is used.
-    """
-    for attempt in range(3):
+async def build_report_after_ingestion(db, *, source_retry_seconds=None, source_retry_interval=None):
+    """只在有限预算内用新事务等真实发布，绝不放宽来源时效或复用旧报告。"""
+    budget = float(os.getenv('HRS_ACCEPTANCE_SOURCE_RETRY_SECONDS', '120') if source_retry_seconds is None else source_retry_seconds)
+    interval = float(os.getenv('HRS_ACCEPTANCE_SOURCE_RETRY_INTERVAL', '10') if source_retry_interval is None else source_retry_interval)
+    if not (0 <= budget <= 300 and 0 < interval <= 60):
+        raise ValueError('invalid_acceptance_source_retry_configuration')
+    deadline = monotonic()+budget
+    stale_waited = 0.0
+    income_attempt = 0
+    while True:
         report = await build_report(db)
+        if report.get('database_snapshot_coherent') is not False:
+            return report
         if report.get('source_error_type') == 'IncomeIntegrityBlocked':
-            delays = (.25, .75)
+            if income_attempt >= 2:
+                return report
+            delay = (.25, .75)[income_attempt]
+            income_attempt += 1
         elif (report.get('source_error_type') == 'ValueError'
                 and report.get('source_error_code') == 'reconciled_source_stale'):
-            delays = (5.0, 20.0)
+            remaining = min(deadline-monotonic(), budget-stale_waited)
+            if remaining <= 0:
+                return report
+            delay = min(interval, remaining)
+            stale_waited += delay
         else:
             return report
-        if report.get('database_snapshot_coherent') is not False or attempt == 2:
-            return report
-        await asyncio.sleep(delays[attempt])
+        await asyncio.sleep(delay)
 
 
 async def _main(args):

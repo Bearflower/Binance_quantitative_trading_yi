@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from apscheduler.triggers.cron import CronTrigger
 
 
-from .xau_runtime import runtime_issues
+from .xau_runtime import runtime_issues, approved_run_switches
 
 try:
     from ai_tuner.ops import digest_outbox
@@ -38,7 +38,8 @@ class XAUShadowPatrol:
 
     async def run_once(self):
         now = self.now().astimezone(UTC)
-        expected = min(now.replace(minute=0, second=0, microsecond=0), OBSERVATION_END - timedelta(hours=1))
+        last_due = (now - timedelta(minutes=20)).replace(minute=0, second=0, microsecond=0)
+        expected = min(last_due, OBSERVATION_END - timedelta(hours=1))
         issues = runtime_issues(now)
         lines = [f"【XAU 影子巡检】{now:%Y-%m-%d %H:%M} UTC（每日巡检）"]
 
@@ -112,7 +113,7 @@ class XAUShadowPatrol:
                 issues.append(f"{interval} K线不足 100 根")
 
         runs = await self.db.fetch_all(
-            "SELECT run_id, instance_id, status, started_at, ended_at "
+            "SELECT run_id, instance_id, status, started_at, ended_at, git_sha "
             "FROM research.shadow_runs WHERE symbol = 'XAUUSDT' "
             "AND instance_id IN ('mtcps_xau_shadow', 'mtcps_xau_calibrated_shadow') "
             "ORDER BY started_at DESC"
@@ -130,7 +131,15 @@ class XAUShadowPatrol:
             list(PROFILES), now - timedelta(days=1), now,
         )
         if int((switches or {}).get("n") or 0):
-            issues.append("过去24小时存在 run 切换")
+            switched = await self.db.fetch_all(
+                "SELECT profile_id,array_agg(DISTINCT run_id) AS run_ids FROM research.shadow_decision_events "
+                "WHERE symbol='XAUUSDT' AND profile_id=ANY($1::text[]) AND evaluated_at >= $2 AND evaluated_at < $3 "
+                "GROUP BY profile_id HAVING COUNT(DISTINCT run_id)>1",
+                list(PROFILES), now-timedelta(days=1), now)
+            if approved_run_switches(now, runs, switched):
+                lines.append("过去24小时 run 切换已核验为完成发布的原/新身份；历史分段继续保留")
+            else:
+                issues.append("过去24小时存在 run 切换")
 
         continuity = await self.db.fetch_one(
             "SELECT COUNT(*) FILTER (WHERE n > 1) AS duplicate_hours, "
@@ -146,18 +155,21 @@ class XAUShadowPatrol:
         if dup > 6:
             issues.append("新增跨 run 重复事件")
         gap_row = await self.db.fetch_one(
-            "SELECT COUNT(*) AS n FROM generate_series($1::timestamptz, $2::timestamptz, "
+            "SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE slot.scheduled_at >= $3) AS recent_gaps "
+            "FROM generate_series($1::timestamptz, $2::timestamptz, "
             "interval '1 hour') AS slot(scheduled_at) "
             "WHERE NOT EXISTS (SELECT 1 FROM research.shadow_decision_events e "
             "WHERE e.profile_id = 'xau_calibrated' AND e.symbol = 'XAUUSDT' "
             "AND e.scheduled_at = slot.scheduled_at)",
             OBSERVATION_START,
             expected,
+            last_due - timedelta(hours=23),
         )
-        gaps = int((gap_row or {}).get("n") or 0)
-        lines.append(f"校准版小时缺口: {gaps}（历史基线 4）")
-        if gaps > 4:
-            issues.append("新增校准版小时缺口")
+        gaps = int(gap_row["n"])
+        recent_gaps = int(gap_row["recent_gaps"])
+        lines.append(f"校准版小时缺口：累计 {gaps}，近24小时 {recent_gaps}")
+        if recent_gaps:
+            issues.append(f"近24小时存在校准版小时缺口 {recent_gaps} 个")
 
         for table, column in (
             ("trade_records", "strategy"),
