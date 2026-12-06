@@ -1,0 +1,65 @@
+{
+  "source": "32e27a3735ab180beca9dea9165e97821bac3874",
+  "core_files_unchanged": [
+    {
+      "container": "trading_system-grid-executor",
+      "path": "strategies/grid/execution/risk.py",
+      "sha256": "9c0eec3dba2f10f369e9964f3ef98585b16d14673d07a8b6764bb98a35447dda"
+    },
+    {
+      "container": "trading_system-grid-executor",
+      "path": "strategies/grid/execution/main.py",
+      "sha256": "1329ac881d55649743bc203e20103dc7941abf3d6ba32dbdb7363ab9c61fb505"
+    },
+    {
+      "container": "ai-tuner",
+      "path": "ai_tuner/main.py",
+      "sha256": "623e5442ad5f2d8e8362c45587bb6df8acf030f1211b726a44e608ee734157be"
+    },
+    {
+      "container": "ai-tuner",
+      "path": "ai_tuner/reconciler/income_reconciler.py",
+      "sha256": "4c32c618df7e910930e2beb830fe8306d358b17a2372c9e357b9045e12dadb3c"
+    },
+    {
+      "container": "trading_system-hrs",
+      "path": "strategies/hrs/strategy.py",
+      "sha256": "1a8ef89a79b30d71c41add4f75d1d82a505720d008d77754add302089285f4cb"
+    },
+    {
+      "container": "trading_system-btc_eth_aggressive",
+      "path": "strategies/btc_eth_aggressive/strategy.py",
+      "sha256": "e930b8b79702c89a3fc658d1f8ac927fa46c680fd6866695ef3efc50de6038b5"
+    }
+  ],
+  "protected_instances_unchanged": 22,
+  "kline_monitor_healthy": true,
+  "ai_legacy_anchor_classification_preserved": true,
+  "observation": {
+    "started_at": "2026-12-06T00:53:17.208814586Z",
+    "observed_at": "2026-12-06T01:03:42.063018+00:00",
+    "minus1021": 0,
+    "risk_cycles": 10,
+    "activity_cycles": 11
+  },
+  "policy": {
+    "revision": 3,
+    "receipt_sha256": "06ec701285f2c49f28fb34e6a150948bbc7df9897906f6a21ffc58bfe125cfc1",
+    "risk_limit_ratio": ".05",
+    "hrs_daily_limit": ".03",
+    "hrs_rolling_limit": ".06"
+  },
+  "hrs_gate": {
+    "ready": true,
+    "allowed": false,
+    "reasons": [
+      "inception_segment_drawdown_latched"
+    ]
+  },
+  "risk_summary": {
+    "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+    "as_of_ms": 1796518967118,
+    "reasons": [],
+    "max_drawdown_ratio": "0.009419684559387575174846349328"
+  }
+}
