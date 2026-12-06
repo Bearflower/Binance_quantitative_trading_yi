@@ -50,8 +50,8 @@ def test_only_exact_immutable_three_production_bases_are_overlaid(tmp_path):
             assert (f'RUN test ! -e /app/{path}' if before is None else before) in docker
             assert (folder/path).read_bytes()==(ROOT/path).read_bytes()
         assert 'DEPLOY_ID=00000301' in (folder/'VERSION').read_text()
-    assert p['services'][0]['base_image'].endswith('e490fc0be4a3a6354ba38ac2ed8953f9506f83a40233ed8c92022c2be92cf7cf')
-    assert p['services'][1]['base_image'].endswith('dbd89bec2b84faf139dbeeb82c47095082944257d3b9a6384e6ded7dca23adb4')
+    assert p['services'][0]['base_image'].endswith('411091f77dfe279165b08e1c5f9fa700ace4b93c8ec8f2377abe70377eabf052')
+    assert p['services'][1]['base_image'].endswith('ce83467e452a0a46980fe011fb339a95d3f74d28b990a9a81408f10f0d76c6a5')
 
 
 @pytest.mark.parametrize('bad',['scope','hash','env','slot','container','base'])
@@ -144,21 +144,40 @@ def test_stopped_predecessor_uses_archives_for_existing_and_absence_without_star
     assert len(requests)==2 and all(method=='GET' and '/archive?path=' in url for method,url in requests)
 
 
-def test_successful_v6_bases_pin_deployed_readers_independently_of_candidate_edits():
-    # These are independently verified main 35d10cb3 source bytes, not the
-    # edited candidate reader files copied into the next overlay.
-    deployed={
-        'strategies/hrs/acceptance_report.py':'3120f5945f178f230972533e4c9725311fc30422599917e9130da768d9c0746e',
-        'ai_tuner/allocation/activity_evidence.py':'8ea89d6a570d6ddd97a88510e5f03aba2c430e2cf5b42c2bd768e60701f985a4',
-        'ai_tuner/allocation/entry_protocol.py':'49a05cb1e85f5f906e053daa6b8970305231dabb9c020242e4c470dad61a9955',
-        'strategies/hrs/entry_protocol_contract.py':'288bdd496af666e8f7c179b9f6cc483f8e413f821f247c303235cf019e021cba',
-    }
-    hrs,ai,observer=plan()['services']
-    assert hrs['container_id']=='d6cb9a543aa6e4452b85e9a904cb75d1d7af507d49e5c3beb1fa8d6d02d8bb26'
-    assert ai['container_id']=='41696ab32fdfca2093b68c392e43458184a7c931de58dc3519b44939542abbfd'
-    for spec in (hrs,ai):
-        for path,before in spec['files'].items():
-            assert before==deployed.get(path,hashlib.sha256((ROOT/path).read_bytes()).hexdigest())
+def test_uid_repair_bases_pin_deployed_sources_independently_of_candidate_edits():
+    deployed={'ai-tuner': {'ai_tuner/allocation/activity_evidence.py': '8ea89d6a570d6ddd97a88510e5f03aba2c430e2cf5b42c2bd768e60701f985a4',
+              'ai_tuner/allocation/entry_protocol.py': '13f86dc28b61fdee15f87fbd3a46067ec86dcd78e9808febe4f1c3d1d387de05',
+              'strategies/hrs/entry_protocol_contract.py': '288bdd496af666e8f7c179b9f6cc483f8e413f821f247c303235cf019e021cba'},
+ 'hrs': {'ai_tuner/allocation/activity_evidence.py': '8ea89d6a570d6ddd97a88510e5f03aba2c430e2cf5b42c2bd768e60701f985a4',
+         'ai_tuner/allocation/entry_protocol.py': '13f86dc28b61fdee15f87fbd3a46067ec86dcd78e9808febe4f1c3d1d387de05',
+         'shared/binance_api.py': 'b0e075ca586e9f55ea06536ec1f09691bf5eea7c07d4963459671893cedb9421',
+         'shared/entry_risk_policy.py': '37ac36fe8fd78cd64fdcc8077a7acd6b4020b9dfb780527c904ff8090d4e3c23',
+         'shared/order_submission_authorization.py': '8746b9d74fb5bec3538b2a8730b008d757895fa3fc115ce0c32fd13330050dad',
+         'strategies/hrs/acceptance_report.py': 'a19e3e526d224be7d3f6fbdb98c4bb14e41fdea4f8b5aa1d1c258ed72c64967b',
+         'strategies/hrs/accepted_live_gap.py': 'ce782546ae6c42b14fa8e3a5e54881646467503d31cf607555fc14e3b51ebb6d',
+         'strategies/hrs/api_client.py': '9719489295ff9e6ece12cdf0e35dbdd012a161f9831ebadc6acf6f354c272382',
+         'strategies/hrs/decision_capture.py': '7f7fec668f6e97a080a3f713b3f21347e933402712f9bfa0d053329c793c0919',
+         'strategies/hrs/entry_capture.py': '37f62b2159d57d7f96d9b7f9d3965f1273ec547e59b67088a4a9e686337fcb58',
+         'strategies/hrs/entry_protocol_contract.py': '9dd655150c0934e0cb65093b69878daba1874745f08a018cd02afedb49c12b38',
+         'strategies/hrs/entry_protocol_runtime.py': '105f3e32cb13a81127a927952410aae75e3234dc04a74d70c48e5c229f6330bd',
+         'strategies/hrs/equity_evidence.py': '5162772310c847f3e1b589dab94f2038daef495f705664f622d66585c34009b2',
+         'strategies/hrs/equity_history_gap.py': '5b9d078a43ebb4b009e825e0656afa907d34e73c466bafbba4741d518952d145',
+         'strategies/hrs/equity_service.py': '1329a867a9a7636e9b1fb22dcbdd0c971d58a64f2965bc9c99208182d8b89c1d',
+         'strategies/hrs/executor.py': '985337a28b7d36aafc382ab34f9b9e5c8e6d2e11b380957f817d2ed8cae685fc',
+         'strategies/hrs/historical_read_budget.py': 'a62ade5b8f2af89fbefc9cbeb9888137b45579660997ba8164334af2871dbd54',
+         'strategies/hrs/main.py': 'db0b979610297d2e6fadbb0aafd70990f4621b83de4d21862c72f237132c4078',
+         'strategies/hrs/strategy.py': '1a8ef89a79b30d71c41add4f75d1d82a505720d008d77754add302089285f4cb'},
+ 'hrs-acceptance': {'strategies/hrs/acceptance_report.py': 'a19e3e526d224be7d3f6fbdb98c4bb14e41fdea4f8b5aa1d1c258ed72c64967b',
+                    'strategies/hrs/accepted_live_gap.py': '543839673a25a8f00a3f5c4d2f2e7f66eba71f32c28c020d73239961413013df',
+                    'strategies/hrs/equity_evidence.py': '5162772310c847f3e1b589dab94f2038daef495f705664f622d66585c34009b2',
+                    'strategies/hrs/equity_history_gap.py': '4619a1fe71be2628248995ddc38b473debaadbda0e310e3c50cbdf8742b30b4e'}}
+    ids={'ai-tuner': 'd1d189355f83f9a9e8474e2d66010b8882e26167aa36f6f14e586f9484278198',
+ 'hrs': '74f10f0bd71dde29a90a873dbbc1b87a3e4aa6a2737e088322b744fc7d1b6a59',
+ 'hrs-acceptance': '4aeae5f6c5aa988861c259c780cb1130a5b2f9c4fb3dfdbe50a54d433efb0264'}
+    for spec in plan()["services"]:
+        assert spec["container_id"]==ids[spec["name"]]
+        for path,before in spec["files"].items():
+            assert before==deployed[spec["name"]][path]
 
 
 def test_slot_cannot_replace_unexpected_existing_runtime_identity():

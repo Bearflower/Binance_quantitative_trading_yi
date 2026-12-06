@@ -4,8 +4,8 @@
     {
       "name": "hrs",
       "container": "trading_system-hrs",
-      "container_id": "d6cb9a543aa6e4452b85e9a904cb75d1d7af507d49e5c3beb1fa8d6d02d8bb26",
-      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:e490fc0be4a3a6354ba38ac2ed8953f9506f83a40233ed8c92022c2be92cf7cf",
+      "container_id": "74f10f0bd71dde29a90a873dbbc1b87a3e4aa6a2737e088322b744fc7d1b6a59",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:411091f77dfe279165b08e1c5f9fa700ace4b93c8ec8f2377abe70377eabf052",
       "files": {
         "strategies/hrs/api_client.py": "9719489295ff9e6ece12cdf0e35dbdd012a161f9831ebadc6acf6f354c272382",
         "strategies/hrs/executor.py": "985337a28b7d36aafc382ab34f9b9e5c8e6d2e11b380957f817d2ed8cae685fc",
@@ -14,10 +14,13 @@
         "strategies/hrs/entry_capture.py": "37f62b2159d57d7f96d9b7f9d3965f1273ec547e59b67088a4a9e686337fcb58",
         "strategies/hrs/entry_protocol_runtime.py": "105f3e32cb13a81127a927952410aae75e3234dc04a74d70c48e5c229f6330bd",
         "ai_tuner/allocation/activity_evidence.py": "8ea89d6a570d6ddd97a88510e5f03aba2c430e2cf5b42c2bd768e60701f985a4",
-        "ai_tuner/allocation/entry_protocol.py": "49a05cb1e85f5f906e053daa6b8970305231dabb9c020242e4c470dad61a9955",
+        "ai_tuner/allocation/entry_protocol.py": "13f86dc28b61fdee15f87fbd3a46067ec86dcd78e9808febe4f1c3d1d387de05",
         "strategies/hrs/historical_read_budget.py": "a62ade5b8f2af89fbefc9cbeb9888137b45579660997ba8164334af2871dbd54",
         "strategies/hrs/equity_service.py": "1329a867a9a7636e9b1fb22dcbdd0c971d58a64f2965bc9c99208182d8b89c1d",
-        "strategies/hrs/acceptance_report.py": "3120f5945f178f230972533e4c9725311fc30422599917e9130da768d9c0746e"
+        "strategies/hrs/acceptance_report.py": "a19e3e526d224be7d3f6fbdb98c4bb14e41fdea4f8b5aa1d1c258ed72c64967b",
+        "strategies/hrs/equity_evidence.py": "5162772310c847f3e1b589dab94f2038daef495f705664f622d66585c34009b2",
+        "strategies/hrs/equity_history_gap.py": "5b9d078a43ebb4b009e825e0656afa907d34e73c466bafbba4741d518952d145",
+        "strategies/hrs/accepted_live_gap.py": "ce782546ae6c42b14fa8e3a5e54881646467503d31cf607555fc14e3b51ebb6d"
       },
       "runtime_env": {
         "HRS_ENTRY_PROTOCOL_SLOT": "a5af8994-9a12-5d87-bbd8-4b1963a8a5df"
@@ -26,11 +29,11 @@
     {
       "name": "ai-tuner",
       "container": "ai-tuner",
-      "container_id": "41696ab32fdfca2093b68c392e43458184a7c931de58dc3519b44939542abbfd",
-      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:dbd89bec2b84faf139dbeeb82c47095082944257d3b9a6384e6ded7dca23adb4",
+      "container_id": "d1d189355f83f9a9e8474e2d66010b8882e26167aa36f6f14e586f9484278198",
+      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:ce83467e452a0a46980fe011fb339a95d3f74d28b990a9a81408f10f0d76c6a5",
       "files": {
         "ai_tuner/allocation/activity_evidence.py": "8ea89d6a570d6ddd97a88510e5f03aba2c430e2cf5b42c2bd768e60701f985a4",
-        "ai_tuner/allocation/entry_protocol.py": "49a05cb1e85f5f906e053daa6b8970305231dabb9c020242e4c470dad61a9955",
+        "ai_tuner/allocation/entry_protocol.py": "13f86dc28b61fdee15f87fbd3a46067ec86dcd78e9808febe4f1c3d1d387de05",
         "strategies/hrs/entry_protocol_contract.py": "288bdd496af666e8f7c179b9f6cc483f8e413f821f247c303235cf019e021cba"
       },
       "runtime_env": {}
@@ -38,10 +41,10 @@
     {
       "name": "hrs-acceptance",
       "container": "trading_system-hrs-acceptance",
-      "container_id": "def55cf0e76d8cb1969b830fb82bef64234bb973206685e70e91b44b50fa6917",
-      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:a83b3dc3e95ebcbbfdc11ba0c60342da13df80c0c9da96c4b94297058162a45b",
+      "container_id": "4aeae5f6c5aa988861c259c780cb1130a5b2f9c4fb3dfdbe50a54d433efb0264",
+      "base_image": "ghcr.io/bearflower/trading-hrs-acceptance@sha256:a50044f78da7001d9302ef1e2fff878f2dd16d233fd7c0d6014c9145b2f22323",
       "files": {
-        "strategies/hrs/acceptance_report.py": "3120f5945f178f230972533e4c9725311fc30422599917e9130da768d9c0746e"
+        "strategies/hrs/acceptance_report.py": "a19e3e526d224be7d3f6fbdb98c4bb14e41fdea4f8b5aa1d1c258ed72c64967b"
       },
       "runtime_env": {}
     }

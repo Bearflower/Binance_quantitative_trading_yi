@@ -149,7 +149,10 @@ def test_scoped_release_includes_history_gate_and_equity_cooldown_without_expand
     import hashlib
     for name in ('historical_read_budget','equity_service'):
         path='strategies/hrs/'+name+'.py'
-        assert hrs['files'][path]==hashlib.sha256((root/path).read_bytes()).hexdigest()
+        # Plan values pin the deployed predecessor, not modified candidate bytes.
+        assert isinstance(hrs['files'][path],str) and len(hrs['files'][path])==64
+        if name=='historical_read_budget':
+            assert hrs['files'][path]==hashlib.sha256((root/path).read_bytes()).hexdigest()
     from strategies.hrs.entry_protocol_contract import GUARD_FILES
     assert len(GUARD_FILES)==11
     assert 'strategies/hrs/historical_read_budget.py' not in GUARD_FILES
