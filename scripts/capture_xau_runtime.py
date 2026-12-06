@@ -4,7 +4,7 @@ import json
 import os
 import re
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -84,6 +84,19 @@ def capture(output):
                     containers=containers, journal_usage=journal.stdout.strip(),
                     deployments={name:proof for name,current in containers.items()
                                  if (proof:=deployment_proof(name,current)) is not None})
+    for name, proof in evidence['deployments'].items():
+        # 仅回溯最近一天仍可能贡献事件的相邻发布，最多八次，任何缺证即停止。
+        ancestors=[]
+        cursor=proof['old']
+        for _ in range(7):
+            normalized=re.sub(r'(\.\d{6})\d+(?=[+-]\d\d:\d\d$)',r'\1',cursor['started_at'].replace('Z','+00:00'))
+            if datetime.fromisoformat(evidence['sampled_at'])-datetime.fromisoformat(normalized) > timedelta(days=1):
+                break
+            parent=deployment_proof(name,cursor)
+            if parent is None:
+                break
+            ancestors.append(parent);cursor=parent['old']
+        proof['ancestors']=ancestors
     output = Path(output)
     temporary = output.with_suffix(".tmp")
     temporary.write_text(json.dumps(evidence))

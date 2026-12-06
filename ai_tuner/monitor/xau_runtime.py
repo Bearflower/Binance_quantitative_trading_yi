@@ -33,8 +33,25 @@ def _deployment(evidence, name):
     return proof
 
 
+def _runtimes(proof):
+    """有界、无断链的已完成发布序列；不能凭新回执接受任意旧 run。"""
+    runtimes = [proof['old'],proof['new']]
+    ancestors = proof.get('ancestors', [])
+    if len(ancestors) > 7:
+        raise ValueError('too_many_runtime_transitions')
+    for parent in ancestors:
+        if parent['new'] != runtimes[0] or parent['source'] != parent['new']['git_sha']:
+            raise ValueError('broken_runtime_transition_chain')
+        runtimes.insert(0,parent['old'])
+    if len({r['id'] for r in runtimes}) != len(runtimes):
+        raise ValueError('repeated_runtime_identity')
+    if any(_stamp(a['started_at']) >= _stamp(b['started_at']) for a,b in zip(runtimes,runtimes[1:])):
+        raise ValueError('noncausal_runtime_transition_chain')
+    return runtimes
+
+
 def approved_run_switches(now, runs, switches):
-    """仅认可宿主机完整发布回执对应的两个真实分段，未知切换继续告警。"""
+    """只认可宿主机完整发布链对应的真实分段，未知切换继续告警。"""
     try:
         _, evidence = _evidence(now)
         by_id = {r['run_id']: r for r in runs}
@@ -46,16 +63,25 @@ def approved_run_switches(now, runs, switches):
             name = 'trading_system-'+instance.replace('_','-') if instance else ''
             proof = _deployment(evidence, name)
             ids = switch['run_ids']
-            if proof is None or len(ids) != 2 or len(set(ids)) != 2:
+            if proof is None or len(ids) < 2 or len(set(ids)) != len(ids):
                 return False
+            runtimes = _runtimes(proof)
             selected = sorted((by_id[r] for r in ids), key=lambda r:r['started_at'])
-            for row, runtime in zip(selected, (proof['old'], proof['new'])):
-                if (row['instance_id'] != instance or row['git_sha'] != runtime['git_sha']
-                        or not timedelta(0) <= row['started_at']-_stamp(runtime['started_at']) <= timedelta(seconds=120)):
+            matched = []
+            for row in selected:
+                indices = [i for i,runtime in enumerate(runtimes) if row['instance_id'] == instance
+                           and row['git_sha'] == runtime['git_sha']
+                           and timedelta(0) <= row['started_at']-_stamp(runtime['started_at']) <= timedelta(seconds=120)]
+                if len(indices) != 1:
                     return False
-            before, after = selected
-            if (before['status'] != 'closed' or after['status'] != 'active' or before['ended_at'] is None
-                    or not timedelta(0) <= before['ended_at']-after['started_at'] <= timedelta(seconds=120)):
+                i=indices[0];matched.append(i)
+                if i < len(runtimes)-1:
+                    if (row['status'] != 'closed' or row['ended_at'] is None
+                            or not timedelta(0) <= row['ended_at']-_stamp(runtimes[i+1]['started_at']) <= timedelta(seconds=120)):
+                        return False
+                elif row['status'] != 'active':
+                    return False
+            if len(set(matched)) != len(matched) or matched[-1] != len(runtimes)-1:
                 return False
         return True
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -82,7 +108,8 @@ def runtime_issues(now):
             prior = old.get("containers", {}).get(name)
             if prior and any(prior.get(key) != current.get(key) for key in ("id", "started_at", "image", "git_sha")):
                 proof = _deployment(evidence, name)
-                if not proof or not all(prior.get(k) == proof['old'].get(k) for k in ('id','image','git_sha','started_at')):
+                if not proof or not any(all(prior.get(k) == runtime.get(k) for k in ('id','image','git_sha','started_at'))
+                                        for runtime in _runtimes(proof)[:-1]):
                     issues.append(f"{name} 容器身份变化")
         if not evidence.get("journal_usage"):
             issues.append("宿主机日志占用未核验")

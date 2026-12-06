@@ -43,3 +43,14 @@ def test_docker_nanosecond_z_timestamp_is_supported(tmp_path,monkeypatch):
  for run in runs:run['started_at']+=timedelta(microseconds=123456)
  path.write_text(json.dumps(evidence))
  assert module.approved_run_switches(NOW,runs,[dict(profile_id='xau_calibrated',run_ids=['old','new'])])
+
+
+def test_multiple_completed_releases_need_contiguous_exact_chain(tmp_path,monkeypatch):
+ path,evidence,runs=fixture(tmp_path,monkeypatch);proof=evidence['deployments'][NAME]
+ oldest=dict(id='1'*64,image='sha256:'+'2'*64,git_sha='3'*40,started_at=(NOW-timedelta(days=2)).isoformat())
+ proof['ancestors']=[dict(source=proof['old']['git_sha'],old=oldest,new=dict(proof['old']))]
+ runs.insert(0,dict(run_id='oldest',instance_id='mtcps_xau_calibrated_shadow',status='closed',started_at=datetime.fromisoformat(oldest['started_at'])+timedelta(seconds=1),ended_at=runs[0]['started_at']+timedelta(microseconds=1),git_sha=oldest['git_sha']))
+ path.write_text(json.dumps(evidence));switches=[dict(profile_id='xau_calibrated',run_ids=['oldest','old','new'])]
+ assert module.approved_run_switches(NOW,runs,switches)
+ proof['ancestors'][0]['new']['id']='9'*64;path.write_text(json.dumps(evidence))
+ assert not module.approved_run_switches(NOW,runs,switches)
