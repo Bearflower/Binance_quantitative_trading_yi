@@ -63,6 +63,33 @@ def _snapshot(session, account):
             ('events','runtime_event','t.id'), ('transports','transport_receipt','t.receipt_id'))) + '))')
 
 
+def _counts_sql(account):
+    account = quote(account)
+    tables = (('facts', 'entry_activity_source_fact',
+        " AND kind IN ('capture_boundary','intent','legacy_intent','intent_state','protocol_window')"),
+        ('admissions', 'entry_protocol_runtime_admission', ''),
+        ('boots', 'entry_protocol_boot_claim', ''), ('events', 'entry_protocol_runtime_event', ''),
+        ('transports', 'entry_protocol_transport_receipt', ''))
+    return "/* hrs:input-counts */ SELECT jsonb_build_object(" + ','.join(
+        quote(key) + ',(SELECT count(*) FROM trading.' + table + ' WHERE account_id=' + account + extra + ')'
+        for key, table, extra in tables) + ')'
+
+
+def _input_counts(session, account):
+    return session.query_json(_counts_sql(account))
+
+
+def _snapshot_counts(snapshot):
+    return dict(facts=len(snapshot['facts']), **{key:len(snapshot['runtime'][key])
+        for key in ('admissions','boots','events','transports')})
+
+
+def _catalog_healthy(session):
+    audits = [session.query_json('/* hrs:' + name + '-audit */ SELECT row_to_json(a) FROM (' + sql + ') a')
+        for name,sql in (('runtime',RUNTIME_AUDIT_SQL),('capture',CAPTURE_AUDIT_SQL))]
+    return all(a.get('healthy') is True for a in audits)
+
+
 def _observation_snapshot(session, account):
     """Only observer inputs; certificate prefixes are read separately under Tx2."""
     account = quote(account)
@@ -246,7 +273,7 @@ def _auto_bounds(snapshot, boundary, account, cutoff, *, with_history=False):
 
 def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False, boundary_id=None,
             max_observation_gap_ms=120000, clock=lambda: datetime.now(timezone.utc)):
-    """Commit host observations first, then separately certify a committed prefix."""
+    """Observe, snapshot, recompute off-fence, then revalidate before append."""
     blocked = lambda reason: dict(status='BLOCKED_DATA', reason=reason)
     try:
         observed_ms = _ms(clock())
@@ -260,34 +287,45 @@ def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False
             denied = _observe(session, host, first, boundary, account_id, max_observation_gap_ms)
         if denied:
             return blocked(denied)
+        # Establish the complete committed readset under the writer fence, then
+        # release it before expensive Python canonicalization/recomputation.
         with session.transaction(account_id):
-            audits = [session.query_json('/* hrs:' + name + '-audit */ SELECT row_to_json(a) FROM (' + sql + ') a')
-                for name,sql in (('runtime',RUNTIME_AUDIT_SQL),('capture',CAPTURE_AUDIT_SQL))]
-            snapshot = _snapshot(session, account_id)
-            if not all(a.get('healthy') is True for a in audits):
+            if not _catalog_healthy(session):
                 return blocked('catalog_audit_failed')
-            cutoff = min(observed_ms, _ms(snapshot['observed_at']))
-            snapshot['runtime']['audit_healthy'] = True
-            if auto:
-                start_ms, end_ms, has_previous = _auto_bounds(snapshot, boundary, account_id, cutoff, with_history=True)
-                if end_ms <= start_ms:
-                    return dict(status='WAITING', reason='eligible_interval_not_settled', eligible_start_ms=start_ms, settled_end_ms=end_ms)
-                # Runtime observations remain minute-by-minute; only durable certificate
-                # emission is batched after this generation's first valid interval.
-                if has_previous and end_ms - start_ms < 3600000:
-                    return dict(status='WAITING', reason='hourly_certificate_interval_pending',
-                                eligible_start_ms=start_ms, settled_end_ms=end_ms)
-            existing = session.query_json("/* hrs:existing-certificate */ SELECT COALESCE(jsonb_agg(to_jsonb(f)),'[]'::jsonb) "
-                'FROM trading.entry_activity_source_fact f WHERE account_id=' + quote(account_id) +
-                " AND kind='protocol_window' AND payload->'start_ms'=to_jsonb(" + str(start_ms) + '::bigint)' +
-                " AND payload->'end_ms'=to_jsonb(" + str(end_ms) + '::bigint)' +
-                " AND payload->>'capture_boundary_id'=" + quote(str(boundary['id'])))
-            if existing:
-                if len(existing) != 1 or _certificate.validate_certificate(existing[0], snapshot['facts'], snapshot['runtime'], account_id) is None:
-                    return blocked('conflicting_certificate')
-                return dict(status='UNCHANGED', source_id=existing[0]['payload']['source_id'])
+            snapshot = _snapshot(session, account_id)
+        expected_counts = _snapshot_counts(snapshot)
+        cutoff = min(observed_ms, _ms(snapshot['observed_at']))
+        snapshot['runtime']['audit_healthy'] = True
+        if auto:
+            start_ms, end_ms, has_previous = _auto_bounds(snapshot, boundary, account_id, cutoff, with_history=True)
+            if end_ms <= start_ms:
+                return dict(status='WAITING', reason='eligible_interval_not_settled', eligible_start_ms=start_ms, settled_end_ms=end_ms)
+            if has_previous and end_ms - start_ms < 3600000:
+                return dict(status='WAITING', reason='hourly_certificate_interval_pending',
+                            eligible_start_ms=start_ms, settled_end_ms=end_ms)
+        existing = [fact for fact in snapshot['facts'] if fact.get('account_id') == account_id
+            and fact.get('kind') == 'protocol_window' and fact['payload'].get('start_ms') == start_ms
+            and fact['payload'].get('end_ms') == end_ms
+            and str(fact['payload'].get('capture_boundary_id')) == str(boundary['id'])]
+        if existing:
+            if len(existing) != 1 or _certificate.validate_certificate(existing[0], snapshot['facts'], snapshot['runtime'], account_id) is None:
+                return blocked('conflicting_certificate')
+            proof = existing[0]['payload']
+        else:
             proof = build_certificate(snapshot['facts'], snapshot['runtime'], account_id=account_id,
                 boundary_id=boundary['id'], start_ms=start_ms, end_ms=end_ms, cutoff_ms=cutoff)
+        # Audited ALWAYS immutability + equal scoped counts establish identical
+        # rows, including every late negative/transport and out-of-order ID commit.
+        # Managed input writers hold this account fence through their commits.
+        with session.transaction(account_id):
+            if not _catalog_healthy(session):
+                return blocked('catalog_audit_failed')
+            current_counts = _input_counts(session, account_id)
+            if (current_counts != expected_counts
+                or any(type(value) is not int or value < 0 for value in current_counts.values())):
+                return dict(status='WAITING', reason='certificate_prefix_changed')
+            if existing:
+                return dict(status='UNCHANGED', source_id=proof['source_id'])
             session.execute('INSERT INTO trading.entry_activity_source_fact(account_id,kind,payload) VALUES (' +
                 quote(account_id) + ",'protocol_window'," + json_literal(proof) + ')')
         return dict(status='PUBLISHED', source_id=proof['source_id'], start_ms=start_ms, end_ms=end_ms, cutoff_ms=cutoff)

@@ -32,14 +32,19 @@ def fixture():
     return facts,runtime,d
 
 class DB:
-    def __init__(self,facts,runtime): self.facts=facts;self.runtime=runtime;self.calls=[];self.tx=0;self.audit=True;self.existing=[];self.now='2026-01-01T00:03:00+00:00'
+    def __init__(self,facts,runtime): self.facts=facts;self.runtime=runtime;self.calls=[];self.tx=0;self.audit=True;self.existing=[];self.now='2026-01-01T00:03:00+00:00';self.active=False
     @contextmanager
     def transaction(self,account):
-        self.tx+=1;self.calls.append(('begin',self.tx));yield self;self.calls.append(('commit',self.tx))
+        self.tx+=1;self.active=True;self.calls.append(('begin',self.tx))
+        try:
+            yield self
+            self.calls.append(('commit',self.tx))
+        finally:self.active=False
     def query_json(self,sql):
         self.calls.append(('query',sql))
         if 'hrs:runtime-audit' in sql or 'hrs:capture-audit' in sql:return {'healthy':self.audit}
         if 'hrs:snapshot' in sql or 'hrs:observation-snapshot' in sql:return dict(facts=copy.deepcopy(self.facts),runtime=copy.deepcopy(self.runtime),observed_at=self.now)
+        if 'hrs:input-counts' in sql:return dict(facts=len(self.facts),**{k:len(self.runtime[k]) for k in ('admissions','boots','events','transports')})
         if 'hrs:existing-certificate' in sql:return self.existing
         raise AssertionError(sql)
     def execute(self,sql):self.calls.append(('execute',sql))
@@ -67,12 +72,12 @@ def run(m,db,d,**kwargs):
     return m.publish(db,Host([d]),account_id='default',start_ms=1767225600001,end_ms=1767225601001,
         clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc),**kwargs)
 
-def test_publication_uses_two_committed_fences_and_full_prefix():
+def test_publication_uses_three_committed_fences_and_full_prefix():
     m=module();f,r,d=fixture();db=DB(f,r)
     result=run(m,db,d)
     assert result['status']=='PUBLISHED'
-    assert db.tx==2
-    assert ('commit',1) in db.calls and ('commit',2) in db.calls
+    assert db.tx==3
+    assert all(('commit',n) in db.calls for n in (1,2,3))
     inserts=[s for kind,s in db.calls if kind=='execute']
     assert any('entry_protocol_runtime_event' in s for s in inserts)
     assert any("'protocol_window'" in s for s in inserts)
@@ -118,6 +123,7 @@ def test_repeat_window_validates_original_cutoff_and_returns_unchanged():
     m=module();f,r,d=fixture();db=DB(f,r)
     proof=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225601001,cutoff_ms=1767225780000)
     db.existing=[dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=proof)]
+    db.facts.extend(db.existing)
     db.now='2026-01-01T00:04:00+00:00'
     assert m.publish(db,Host([d]),account_id='default',start_ms=1767225600001,end_ms=1767225601001,clock=lambda:datetime(2026,1,1,0,4,tzinfo=timezone.utc))['status']=='UNCHANGED'
     assert not any("'protocol_window'" in s for k,s in db.calls if k=='execute')
@@ -346,3 +352,73 @@ def test_stopped_dedupe_preserves_later_contrary_live_proof_denial():
     m._observe(db,Host([old,d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000)
     assert any("E'stopped'" in sql for k,sql in db.calls if k=='execute')
     assert m.validated_terminal_stop(a,r['events'],account_id='default',cutoff_ms=m._ms(db.now)) is None
+
+
+def test_certificate_python_runs_only_after_snapshot_commit_and_insert_is_fenced(monkeypatch):
+    m=module();f,r,d=fixture();db=DB(f,r);seen=[]
+    original=m.build_certificate
+    def build(*args,**kwargs):
+        assert not db.active and ('commit',2) in db.calls
+        seen.append('offlock');return original(*args,**kwargs)
+    execute=db.execute
+    def checked(sql):
+        if "'protocol_window'" in sql:assert db.active and db.tx==3
+        execute(sql)
+    monkeypatch.setattr(m,'build_certificate',build);db.execute=checked
+    assert run(m,db,d)['status']=='PUBLISHED' and seen==['offlock']
+    audits=[s for k,s in db.calls if k=='query' and '-audit' in s]
+    assert sum('runtime-audit' in sql for sql in audits)==2
+    assert sum('capture-audit' in sql for sql in audits)==2
+
+
+@pytest.mark.parametrize('table',['facts','admissions','boots','events','transports'])
+def test_any_immutable_append_during_offlock_computation_defers_without_certificate(monkeypatch,table):
+    m=module();f,r,d=fixture();db=DB(f,r)
+    original=m.build_certificate
+    def build(*args,**kwargs):
+        proof=original(*args,**kwargs)
+        if table=='facts':f.append(dict(f[0],id=999))
+        else:r[table].append({'late_append':True})
+        return proof
+    monkeypatch.setattr(m,'build_certificate',build)
+    result=run(m,db,d)
+    assert result['status']=='WAITING' and result['reason']=='certificate_prefix_changed'
+    assert db.tx==3 and not any("'protocol_window'" in sql for k,sql in db.calls if k=='execute')
+
+
+def test_final_immutable_catalog_failure_blocks_even_when_row_counts_match():
+    m=module();f,r,d=fixture()
+    class Drift(DB):
+        def query_json(self,sql):
+            if self.tx==3 and '-audit' in sql:return {'healthy':False}
+            return super().query_json(sql)
+    db=Drift(f,r)
+    assert run(m,db,d)['status']=='BLOCKED_DATA'
+    assert not any("'protocol_window'" in sql for k,sql in db.calls if k=='execute')
+
+
+def test_counts_query_covers_all_input_rows_and_never_uses_max_identity():
+    m=module();f,r,_=fixture();db=DB(f,r)
+    m._input_counts(db,"a'quote")
+    sql=db.calls[-1][1]
+    assert 'MAX(' not in sql.upper() and 'LIMIT' not in sql.upper()
+    assert "kind IN ('capture_boundary','intent','legacy_intent','intent_state','protocol_window')" in sql
+    for table in ('entry_activity_source_fact','entry_protocol_runtime_admission','entry_protocol_boot_claim','entry_protocol_runtime_event','entry_protocol_transport_receipt'):assert table in sql
+    assert 'cutoff' not in sql and 'event_time' not in sql
+
+
+def test_previous_certificate_validation_on_hourly_wait_is_off_fence_and_never_cached(monkeypatch):
+    m=module();f,r,d=fixture();db=DB(f,r)
+    proof=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225630000,cutoff_ms=1767225780000)
+    f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at=db.now,payload=proof))
+    original=m._certificate.validate_certificate;calls=[]
+    def checked(*args,**kwargs):
+        assert not db.active and ('commit',2) in db.calls
+        calls.append(True);return original(*args,**kwargs)
+    monkeypatch.setattr(m._certificate,'validate_certificate',checked)
+    for _ in range(2):
+        db.tx=0;db.calls=[]
+        result=m.publish(db,Host([d]),account_id='default',auto=True,clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+        assert result['status']=='WAITING' and result['reason']=='hourly_certificate_interval_pending'
+        assert db.tx==2
+    assert len(calls)==2
