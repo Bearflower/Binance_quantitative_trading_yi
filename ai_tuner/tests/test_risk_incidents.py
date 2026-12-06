@@ -134,3 +134,160 @@ def test_sampling_gap_normalization_preserves_real_attribution_conflict_and_brea
     assert notification_signature(conflict)!=notification_signature(base)
     assert notification_signature(mixed)!=notification_signature(base)
     assert notification_signature(dict(base,status='SAFETY_REVIEW',known_breach={'ratio':'.05'}))!=notification_signature(base)
+
+
+def test_event_set_preserves_gap_across_timeout_and_restart_without_realert():
+    import json
+    from ai_tuner.monitor.risk_incidents import advance_events, delivered_event
+    base=dict(status='BLOCKED_DATA', account_id='a', reasons=['classic_sampling_gap'],
+              unresolved_sampling_gap_through_ms=1234)
+    state,events=advance_events({},base,0)
+    assert len(events)==1
+    state=delivered_event(state,events[0],0)
+    timeout=dict(status='BLOCKED_DATA', account_id='a', reasons=['classic_risk_collection_failed:TimeoutError'])
+    state,events=advance_events(state,timeout,60000)
+    assert events==[]
+    state=json.loads(json.dumps(state))
+    state,events=advance_events(state,base,120000)
+    assert events==[]
+    state,events=advance_events(state,dict(base,unresolved_sampling_gap_through_ms=2345),180000)
+    assert [e['kind'] for e in events]==['fault']
+
+
+def test_event_set_independent_conflict_breach_and_delivery_retry():
+    from ai_tuner.monitor.risk_incidents import advance_events, delivered_event
+    base=dict(status='BLOCKED_DATA', reasons=['classic_sampling_gap'],unresolved_sampling_gap_through_ms=1234)
+    state,events=advance_events({},base,0)
+    state=delivered_event(state,events[0],0)
+    mixed=dict(base,reasons=['classic_sampling_gap','account_identity_mismatch'],known_breach={'ratio':'.07'})
+    state,events=advance_events(state,mixed,60000)
+    assert {e['issue_type'] for e in events}=={'account_identity_mismatch','known_breach'}
+    state,again=advance_events(state,mixed,120000)
+    assert {e['incident_id'] for e in again}=={e['incident_id'] for e in events}
+    for event in again: state=delivered_event(state,event,120000)
+    state,events=advance_events(state,dict(mixed,known_breach={'ratio':'.08'}),180000)
+    assert events==[]
+
+
+def test_event_recovery_requires_fresh_capture_and_resolved_history():
+    from ai_tuner.monitor.risk_incidents import advance_events, delivered_event
+    base=dict(status='BLOCKED_DATA', reasons=['classic_sampling_gap'],unresolved_sampling_gap_through_ms=1234)
+    state,events=advance_events({},base,0);state=delivered_event(state,events[0],0)
+    for at in [60000,120000]:
+        state,events=advance_events(state,dict(status='VERIFIED',latest_capture_available=False),at)
+        assert events==[]
+    for at in [180000,240000]:
+        state,events=advance_events(state,dict(base,status='VERIFIED'),at)
+        assert events==[]
+    state,events=advance_events(state,dict(status='VERIFIED'),300000);assert events==[]
+    state,events=advance_events(state,dict(status='VERIFIED'),360000)
+    assert len(events)==1 and events[0]['kind']=='recovery'
+    state,again=advance_events(state,dict(status='VERIFIED'),420000)
+    assert again[0]['incident_id']==events[0]['incident_id']
+    state=delivered_event(state,again[0],420000)
+    state,events=advance_events(state,dict(status='VERIFIED'),480000);assert events==[]
+
+
+def test_v1_delivered_gap_migrates_without_duplicate_fault():
+    from ai_tuner.monitor.risk_incidents import advance_events, notification_signature
+    base=dict(status='BLOCKED_DATA', reasons=['classic_sampling_gap'],unresolved_sampling_gap_through_ms=1234)
+    old=dict(version=1, active_alert=True,alert_signature=notification_signature(base),last_delivered_ms=0)
+    state,events=advance_events(old,base,60000)
+    assert state['version']==2 and events==[]
+    assert any(i['fault_delivered'] for i in state['incidents'].values())
+    assert old['version']==1
+
+
+def test_new_account_does_not_recover_another_accounts_incidents():
+    from ai_tuner.monitor.risk_incidents import advance_events, delivered_event
+    state,events=advance_events({},dict(status='BLOCKED_DATA',account_id='a',reasons=['account_identity_mismatch']),0)
+    state=delivered_event(state,events[0],0)
+    for at in [60000,120000]:
+        state,events=advance_events(state,dict(status='VERIFIED',account_id='b'),at)
+        assert events==[]
+
+
+def test_structured_owner_conflict_has_one_identity_despite_reason_and_symbol_changes():
+    from ai_tuner.monitor.risk_incidents import advance_events, delivered_event
+    summary=dict(status='BLOCKED_DATA',reasons=['current_income_attribution_pending'],
+        income_attribution=dict(reason='owner_conflict',pending=[dict(reason='owner_conflict',conflict_id='c1',symbol='BTC')]))
+    state,events=advance_events({},summary,0)
+    assert len(events)==1
+    state=delivered_event(state,events[0],0)
+    summary['income_attribution']['pending'][0]['symbol']='ETH'
+    state,events=advance_events(state,summary,60000)
+    assert events==[]
+    summary['income_attribution']['pending'][0]['conflict_id']='c2'
+    state,events=advance_events(state,summary,120000)
+    assert len(events)==1
+
+
+def test_event_transient_absence_resets_consecutive_failure_window():
+    from ai_tuner.monitor.risk_incidents import advance_events
+    state={}
+    for at in [0,600000,1200000,1800000]:
+        state,events=advance_events(state,gap(),at)
+        assert events==[]
+        state,events=advance_events(state,dict(status='VERIFIED'),at+60000)
+        assert events==[]
+
+
+def test_unknown_owner_conflicts_on_different_symbols_are_independent():
+    from ai_tuner.monitor.risk_incidents import advance_events, delivered_event
+    summary=dict(status='BLOCKED_DATA',reasons=['current_income_attribution_pending'],
+        income_attribution=dict(reason='unknown_order_owner',pending=[dict(reason='unknown_order_owner',symbol='BTC')]))
+    state,events=advance_events({},summary,0)
+    assert len(events)==1
+    state=delivered_event(state,events[0],0)
+    summary['income_attribution']['pending'][0]['symbol']='ETH'
+    state,events=advance_events(state,summary,60000)
+    assert len(events)==1 and events[0]['detail']=={'symbol':'ETH'}
+
+
+def test_native_income_rejection_identity_includes_transaction_type_and_account():
+    from ai_tuner.monitor.risk_incidents import advance_events, delivered_event
+    item=dict(account_id='a',income_type='COMMISSION',tran_id='123',symbol='ETHUSDT',reason='unknown_order_owner')
+    summary=dict(account_id='a',status='BLOCKED_DATA',reasons=['current_income_attribution_pending'],
+                 income_attribution=dict(pending=[item],rejected=[item]))
+    state,events=advance_events({},summary,0)
+    assert len(events)==1
+    state=delivered_event(state,events[0],0)
+    for field,value in [('tran_id','124'),('income_type','REALIZED_PNL'),('account_id','b')]:
+        item[field]=value
+        state,events=advance_events(state,summary,60000)
+        assert len(events)==1,field
+        state=delivered_event(state,events[0],60000)
+
+
+def test_known_attribution_exception_reasons_are_independent_integrity_events():
+    from ai_tuner.monitor.risk_incidents import advance_events, delivered_event
+    summary=dict(status='BLOCKED_DATA',reasons=['classic_risk_collection_failed:ClassicAttributionBlocked'],
+                 collection_error_reason='classic_native_coverage_incomplete')
+    state,events=advance_events({},summary,0)
+    state=delivered_event(state,events[0],0)
+    summary['collection_error_reason']='classic_income_owner_conflict'
+    state,events=advance_events(state,summary,1)
+    assert len(events)==1
+    assert events[0]['detail']['collection_error_reason']=='classic_income_owner_conflict'
+
+
+def test_order_identifiers_are_scoped_to_symbol():
+    from ai_tuner.monitor.risk_incidents import advance_events, delivered_event
+    item=dict(order_id='12',symbol='BTCUSDT',reason='unknown_order_owner')
+    summary=dict(status='BLOCKED_DATA',reasons=['current_income_attribution_pending'],
+                 income_attribution=dict(pending=[item]))
+    state,events=advance_events({},summary,0);state=delivered_event(state,events[0],0)
+    item['symbol']='ETHUSDT'
+    state,events=advance_events(state,summary,1)
+    assert len(events)==1
+
+
+def test_raw_collection_error_text_is_not_persisted_in_incident_identity():
+    from ai_tuner.monitor.risk_incidents import advance_events
+    import json
+    state,events=advance_events({},dict(status='BLOCKED_DATA',
+        reasons=['classic_risk_collection_failed:ClassicAttributionBlocked'],
+        collection_error_reason='classic_conflict https://private.example/?token=secret'),0)
+    assert len(events)==1
+    assert 'private.example' not in json.dumps(state)
+    assert 'secret' not in json.dumps(events)

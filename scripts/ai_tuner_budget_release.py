@@ -108,6 +108,52 @@ def use_risk_evidence_plan():
                    'scripts/deploy_full_regression.py','scripts/full_regression_build.py')
 
 
+RISK_OBSERVATION_PLAN = Path('deployment/risk-observation-shadow/plan.json')
+RISK_OBSERVATION_NEW_FILE = 'ai_tuner/monitor/classic_observation.py'
+
+
+def use_risk_observation_shadow_plan():
+    global TARGETS, PLAN_PATH, BUNDLE_FILES
+    use_risk_evidence_plan()  # retain durable HRS generation and rollback guards
+    paths = ('ai_tuner/monitor/evidence_jobs.py', 'ai_tuner/monitor/risk_incidents.py',
+             'ai_tuner/monitor/classic_account_risk.py', RISK_OBSERVATION_NEW_FILE,
+             'ai_tuner/engine/request_budget.py')
+    TARGETS = {name: (container, paths, repo) for name, (container, _, repo) in TARGETS.items()}
+    PLAN_PATH = RISK_OBSERVATION_PLAN
+    BUNDLE_FILES = (str(PLAN_PATH), 'scripts/ai_tuner_budget_release.py', *paths, *AUDIT_FILES,
+                   'deployment/daily-dec5/activate.py', 'deployment/ai-tuner-risk-alerts/activate.py',
+                   'scripts/deploy_full_regression.py', 'scripts/full_regression_build.py')
+
+
+def allowed_absent_predecessor(path, expected):
+    return (PLAN_PATH == RISK_OBSERVATION_PLAN and path == RISK_OBSERVATION_NEW_FILE
+            and expected is None)
+
+
+def verify_previous_sources(row):
+    for path, expected in row['previous_hashes'].items():
+        if allowed_absent_predecessor(path, expected):
+            # Both predicates are required: a dangling symlink is not absence.
+            run('docker', 'exec', row['container'], 'sh', '-c',
+                'test ! -e /app/'+path+' && test ! -L /app/'+path)
+        else:
+            require(valid_sha(expected), 'diagnostic predecessor hashes missing')
+            actual = run('docker', 'exec', row['container'], 'sha256sum', '/app/'+path).split()[0]
+            require(actual == expected, 'diagnostic source drift')
+
+
+def use_uid_reconnect_plan():
+    global TARGETS, PLAN_PATH, BUNDLE_FILES
+    use_collector_diagnostics_plan()
+    paths = ('shared/accounting/equity_bridge.py',)
+    TARGETS = {name:(container,paths,repo) for name,(container,_,repo) in DIAGNOSTIC_SCOPE.items()
+               if container in UID_CONTAINERS}
+    PLAN_PATH = Path('deployment/uid-reconnect/plan.json')
+    BUNDLE_FILES = (str(PLAN_PATH),'scripts/ai_tuner_budget_release.py',*paths,*AUDIT_FILES,
+                   'deployment/daily-dec5/activate.py','deployment/ai-tuner-risk-alerts/activate.py',
+                   'scripts/deploy_full_regression.py','scripts/full_regression_build.py')
+
+
 UID_PROFILE = False
 UID_CONTAINERS = {
     'ai-tuner': 'ai-tuner',
@@ -268,6 +314,24 @@ def patch_uid_source(base):
     return base.replace(UID_NEEDLE, fragment + UID_NEEDLE)
 
 
+def patch_uid_reconnect_source(base):
+    """Insert only the reviewed helper/call, retaining each deployed variant."""
+    source = (ROOT/'shared/accounting/equity_bridge.py').read_text()
+    start = '\ndef _sign_identity_at_transport('
+    marker = '\nasync def signed_spot_uid_sha256('
+    call = '        _sign_identity_at_transport(spot)\n'
+    needle = '        result = await spot._request("GET", "/api/v3/account", {"omitZeroBalances": "true"}, signed=True)'
+    require(source.count(start)==1 and source.count(marker)==1 and source.count(call)==1,
+            'reviewed identity helper is ambiguous')
+    require(start not in base and call not in base and base.count(marker)==1 and base.count(needle)==1
+            and 'raise ValueError("账户身份连接预检未返回有效服务器时间")' in base,
+            'base identity source differs from reviewed prewarm shape')
+    helper = source[source.index(start):source.index(marker)]
+    result = base.replace(marker,helper+marker,1).replace(needle,call+needle,1)
+    require(result.replace(helper,'',1).replace(call,'',1)==base,'identity patch altered unrelated source')
+    return result
+
+
 class ReleaseError(RuntimeError):
     pass
 
@@ -299,8 +363,11 @@ def validate_plan(doc):
         require(row.get('base') == repository + '@' + row['old_image'], 'base must match pinned predecessor')
         expected = {}
         require(row.get('environment') == expected, 'environment scope mismatch')
+        if PLAN_PATH == Path('deployment/uid-reconnect/plan.json'):
+            require(set(row.get('expected_hashes',{})) == set(paths) and all(valid_sha(h) for h in row['expected_hashes'].values()), 'UID reconnect output hash scope mismatch')
+            require(set(row.get('expected_md5',{})) == set(paths) and all(valid_sha(h,32) for h in row['expected_md5'].values()), 'UID reconnect output MD5 scope mismatch')
         modules = [path[:-3].replace('/', '.') for path in paths if path.endswith('.py')]
-        if row['name'] == 'hrs' and PLAN_PATH == Path('deployment/risk-evidence-notices/plan.json'):
+        if row['name'] == 'hrs' and PLAN_PATH in (Path('deployment/risk-evidence-notices/plan.json'), RISK_OBSERVATION_PLAN):
             # This service carries monitor sources, but does not run the AI scheduler.
             # Compile both; import the dependency-free notification module.
             modules = ['ai_tuner.monitor.risk_incidents']
@@ -316,7 +383,8 @@ def validate_plan(doc):
                     'unapproved code mount override')
         if DIAGNOSTIC_PROFILE:
             require(set(row.get('previous_hashes', {})) == set(paths)
-                    and all(valid_sha(v) for v in row['previous_hashes'].values()), 'diagnostic predecessor hashes missing')
+                    and all(valid_sha(v) or allowed_absent_predecessor(p, v)
+                            for p, v in row['previous_hashes'].items()), 'diagnostic predecessor hashes missing')
         if UID_PROFILE:
             require(valid_sha(row.get('previous_sha256')) and valid_sha(row.get('expected_sha256')), 'UID source pins missing')
     return doc
@@ -522,13 +590,20 @@ def prepare(name, output, source, deploy_id):
             require(hashlib.sha256(base.encode()).hexdigest() == target['previous_sha256'], 'base UID file drift')
             destination.write_text(patch_uid_source(base))
             require(sha256(destination) == target['expected_sha256'], 'patched UID hash mismatch')
+        elif PLAN_PATH == Path('deployment/uid-reconnect/plan.json'):
+            run('docker','pull',target['base'],timeout=600)
+            base = run('docker','run','--rm','--network','none','--read-only','--entrypoint','cat',target['base'],'/app/'+relative)+'\n'
+            require(hashlib.sha256(base.encode()).hexdigest()==target['previous_hashes'][relative], 'base reconnect source drift')
+            destination.write_text(patch_uid_reconnect_source(base))
+            require(sha256(destination)==target['expected_hashes'][relative], 'reconnect patched output drift')
         else:
             shutil.copyfile(ROOT / relative, destination)
         hashes[relative] = sha256(destination)
     (output / 'app/VERSION').write_text(f'GIT_SHA={source}\nDEPLOY_ID={deploy_id}\nBUILD_RUN_ID={os.environ["GITHUB_RUN_ID"]}\n')
     checks = ''
     if DIAGNOSTIC_PROFILE:
-        checks = ''.join('RUN test "$(sha256sum /app/'+path+' | cut -d\' \' -f1)" = '+sha+'\n'
+        checks = ''.join(('RUN test ! -e /app/'+path+' && test ! -L /app/'+path+'\n'
+                          if allowed_absent_predecessor(path, sha) else 'RUN test "$(sha256sum /app/'+path+' | cut -d\' \' -f1)" = '+sha+'\n')
                          for path, sha in target['previous_hashes'].items())
     (output / 'Dockerfile').write_text(f'FROM {target["base"]}\n'+checks+f'COPY app/ /app/\nLABEL org.opencontainers.image.revision={source}\n')
     private_write(output / 'receipt.json', dict(target, source=source, deploy_id=deploy_id, hashes=hashes))
@@ -561,6 +636,7 @@ def bundle(receipts, output, source):
         target = next(t for t in plan['targets'] if t['name'] == row['name'])
         require(all(row.get(k) == v for k, v in target.items()) and row['source'] == source, 'receipt plan mismatch')
         expected = ({p:target['expected_sha256'] for p in target['files']} if UID_PROFILE
+                    else target['expected_hashes'] if PLAN_PATH == Path('deployment/uid-reconnect/plan.json')
                     else {p:sha256(ROOT/p) for p in target['files']})
         require(row['hashes'] == expected, 'receipt source mismatch')
         require(re.fullmatch(re.escape(row['repository']) + r'@sha256:[a-f0-9]{64}', row.get('image', '')), 'unverified image receipt')
@@ -593,6 +669,8 @@ class Release:
             require(all(r.get(k) == v for k, v in t.items()) and r['source'] == source
                     and r['deploy_id'] == self.doc['deploy_id'], 'release target provenance mismatch')
             require(set(r['hashes']) == set(t['files']) and all(valid_sha(h) for h in r['hashes'].values()), 'release hash scope mismatch')
+            if PLAN_PATH == Path('deployment/uid-reconnect/plan.json'):
+                require(r['hashes']==t['expected_hashes'],'reconnect release output differs from reviewed variant')
             require(re.fullmatch(re.escape(r['repository']) + r'@sha256:[a-f0-9]{64}', r.get('image', '')), 'invalid release image')
         require(sha256(INVENTORY_FILE) == plan['inventory_sha256'], 'inspection inventory tool drift')
         self.source, self.project = source, project
@@ -719,9 +797,7 @@ class Release:
             require(old['Id'] == row['old_id'] and old['Image'] == row['old_image'] and old['State']['Running'], 'predecessor changed')
             if DIAGNOSTIC_PROFILE:
                 require(old['State'].get('Health', {}).get('Status') == 'healthy', 'predecessor unhealthy')
-                for path, expected in row['previous_hashes'].items():
-                    actual = run('docker', 'exec', row['container'], 'sha256sum', '/app/'+path).split()[0]
-                    require(actual == expected, 'diagnostic source drift')
+                verify_previous_sources(row)
             if UID_PROFILE:
                 actual = run('docker', 'exec', row['container'], 'sha256sum', '/app/'+UID_FILE).split()[0]
                 require(actual == row['previous_sha256'], 'live UID source drift')
@@ -1038,9 +1114,15 @@ def main():
     profiles.add_argument('--uid-prewarm', action='store_true')
     profiles.add_argument('--collector-diagnostics', action='store_true')
     profiles.add_argument('--risk-evidence-notices', action='store_true')
+    profiles.add_argument('--risk-observation-shadow', action='store_true')
+    profiles.add_argument('--uid-reconnect', action='store_true')
     args = parser.parse_args()
     if args.uid_prewarm:
         use_uid_prewarm_plan()
+    elif args.risk_observation_shadow:
+        use_risk_observation_shadow_plan()
+    elif args.uid_reconnect:
+        use_uid_reconnect_plan()
     elif args.risk_evidence_notices:
         use_risk_evidence_plan()
     elif args.collector_diagnostics:

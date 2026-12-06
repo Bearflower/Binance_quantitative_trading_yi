@@ -386,3 +386,45 @@ def test_risk_evidence_profile_updates_only_two_notice_modules_with_hrs_guards()
         assert set(row['files'])==paths and row['environment']=={}
     assert 'deployment/daily-dec5/activate.py' in r.BUNDLE_FILES
     assert 'deployment/collector-diagnostics/plan.json' not in r.BUNDLE_FILES
+
+
+def test_uid_reconnect_profile_preserves_ten_existing_identity_consumers_and_guards():
+    r=load();assert hasattr(r,'use_uid_reconnect_plan')
+    r.use_uid_reconnect_plan();doc=r.read_plan(ROOT/r.PLAN_PATH)
+    assert r.DIAGNOSTIC_PROFILE and len(doc['targets'])==10
+    assert {x['container'] for x in doc['targets']}==set(r.UID_CONTAINERS)
+    assert all(row['files']==['shared/accounting/equity_bridge.py'] and row['environment']=={} for row in doc['targets'])
+    assert 'deployment/daily-dec5/activate.py' in r.BUNDLE_FILES
+
+
+def test_uid_reconnect_patch_preserves_every_preexisting_source_byte():
+    r=load();assert hasattr(r,'patch_uid_reconnect_source')
+    text=(ROOT/'shared/accounting/equity_bridge.py').read_text()
+    helper=text[text.index('\ndef _sign_identity_at_transport('):text.index('\nasync def signed_spot_uid_sha256(')]
+    call='        _sign_identity_at_transport(spot)\n'
+    before=text.replace(helper,'',1).replace(call,'',1)
+    before+='\nclass MissingCutoverAnchors(ValueError):\n    """Existing production classification must survive."""\n    pass\n'
+    actual=r.patch_uid_reconnect_source(before)
+    assert actual.replace(helper,'',1).replace(call,'',1)==before
+    with pytest.raises(r.ReleaseError):r.patch_uid_reconnect_source(actual)
+    with pytest.raises(r.ReleaseError):r.patch_uid_reconnect_source(before.replace('账户身份连接预检未返回有效服务器时间','changed'))
+
+
+def test_uid_reconnect_prepare_patches_each_pinned_base_and_checks_derived_hash(tmp_path,monkeypatch):
+    import hashlib
+    r=load();r.use_uid_reconnect_plan();doc=r.read_plan(ROOT/r.PLAN_PATH)
+    text=(ROOT/'shared/accounting/equity_bridge.py').read_text()
+    helper=text[text.index('\ndef _sign_identity_at_transport('):text.index('\nasync def signed_spot_uid_sha256(')]
+    before=text.replace(helper,'',1).replace('        _sign_identity_at_transport(spot)\n','',1)
+    before+='\nclass MissingCutoverAnchors(ValueError):\n    pass\n'
+    after=r.patch_uid_reconnect_source(before);row=next(x for x in doc['targets'] if x['name']=='ai-tuner');path=row['files'][0]
+    row['previous_hashes'][path]=hashlib.sha256(before.encode()).hexdigest()
+    row['expected_hashes'][path]=hashlib.sha256(after.encode()).hexdigest()
+    row['expected_md5'][path]=hashlib.md5(after.encode()).hexdigest()
+    monkeypatch.setattr(r,'read_plan',lambda _:doc)
+    monkeypatch.setattr(r,'run',lambda *a,**kw:before.rstrip('\n') if a[:2]==('docker','run') else '')
+    monkeypatch.setenv('GITHUB_RUN_ID','42')
+    r.prepare('ai-tuner',tmp_path/'ok','a'*40,'00000101')
+    assert (tmp_path/'ok/app'/path).read_text()==after
+    row['expected_hashes'][path]='0'*64
+    with pytest.raises(r.ReleaseError,match='patched output'):r.prepare('ai-tuner',tmp_path/'bad','a'*40,'00000101')

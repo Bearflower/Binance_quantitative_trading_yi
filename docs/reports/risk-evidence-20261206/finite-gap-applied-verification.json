@@ -1,0 +1,35 @@
+{
+  "revision": 3,
+  "receipt_sha256": "06ec701285f2c49f28fb34e6a150948bbc7df9897906f6a21ffc58bfe125cfc1",
+  "old_revision_retained": true,
+  "other_payload_fields_unchanged": true,
+  "prior_known_equity_points_retained": true,
+  "original_three_exceptions_retained": true,
+  "added_exception_only": {
+    "end_ms": 1796362630769,
+    "start_ms": 1796362197231
+  },
+  "risk_limits": {
+    "risk_limit_ratio": ".05",
+    "hrs_daily_limit": ".03",
+    "hrs_rolling_limit": ".06"
+  },
+  "maximum_drawdown_before": "0.009419684559387575174846349328",
+  "maximum_drawdown_after": "0.009419684559387575174846349328",
+  "risk": {
+    "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+    "policy_revision": 3,
+    "as_of_ms": 1796516287520,
+    "reasons": [],
+    "unresolved_sampling_gap_through_ms": null
+  },
+  "gates": [
+    {
+      "strategy_id": "hrs",
+      "ready": true,
+      "allowed": false,
+      "reasons": "[\"inception_segment_drawdown_latched\"]",
+      "valid_until": "2026-12-06 00:19:58.428408+00:00"
+    }
+  ]
+}

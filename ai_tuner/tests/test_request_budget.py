@@ -210,3 +210,136 @@ async def test_public_get_deadline_includes_base_retries(monkeypatch):
     client = m.BudgetedReadOnlyBinanceClient('test', 'secret', use_unified_account=False, instance_id='test')
     with pytest.raises((asyncio.TimeoutError, TimeoutError)):
         await client._request('GET', '/probe')
+
+@pytest.mark.asyncio
+async def test_priority_queue_prefers_observation_and_keeps_fifo(monkeypatch):
+    m = load()
+    b, clock = budget(m)
+    client = m.BudgetedReadOnlyBinanceClient('a', 'b', instance_id='priority')
+    monkeypatch.setattr(client, 'request_budget', lambda url: b)
+    calls = []
+    started, release = asyncio.Event(), asyncio.Event()
+    async def read(self, method, endpoint, params=None, signed=True):
+        calls.append(endpoint)
+        if endpoint == '/active':
+            started.set()
+            await release.wait()
+        return endpoint
+    monkeypatch.setattr(m.ReadOnlyBinanceClient, '_request_once', read)
+    active = asyncio.create_task(client._request_once('GET', '/active'))
+    await started.wait()
+    async def queued(path, priority):
+        with m.request_priority(priority):
+            return await client._request_once('GET', path)
+    background = asyncio.create_task(queued('/background', m.BACKGROUND_PRIORITY))
+    first = asyncio.create_task(queued('/first', m.OBSERVATION_PRIORITY))
+    second = asyncio.create_task(queued('/second', m.OBSERVATION_PRIORITY))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(active, background, first, second)
+    assert calls == ['/active', '/first', '/second', '/background']
+    assert not b._waiters
+
+
+@pytest.mark.asyncio
+async def test_cooldown_does_not_hold_dispatch_lock_and_cancel_cleans_queue(monkeypatch):
+    m = load()
+    sleeping = asyncio.Event()
+    async def sleep(seconds):
+        sleeping.set()
+        await asyncio.Event().wait()
+    b = m.RequestBudget(sleep=sleep)
+    b.observe(429, {})
+    client = m.BudgetedReadOnlyBinanceClient('a', 'b', instance_id='cooldown')
+    monkeypatch.setattr(client, 'request_budget', lambda url: b)
+    task = asyncio.create_task(client._request_once('GET', '/probe'))
+    await sleeping.wait()
+    assert not b.lock.locked()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not b._waiters
+    assert client.session is None
+
+
+@pytest.mark.asyncio
+async def test_scoped_deadline_expires_without_dispatch_and_restores_default(monkeypatch):
+    m = load()
+    b = m.RequestBudget()
+    client = m.BudgetedReadOnlyBinanceClient('a', 'b', instance_id='deadline')
+    monkeypatch.setattr(client, 'request_budget', lambda url: b)
+    b.next_request = b.clock() + 10
+    with m.request_priority(m.OBSERVATION_PRIORITY, deadline=b.clock() + .01):
+        with pytest.raises((m.BinanceAPIError, asyncio.TimeoutError)):
+            await client._request_once('GET', '/probe')
+    assert not b._waiters
+    assert not b.lock.locked()
+    assert client.session is None
+    assert m._REQUEST_PRIORITY.get() == m.DEFAULT_PRIORITY
+
+@pytest.mark.asyncio
+async def test_priority_cannot_bypass_cooldown_while_background_sleeps(monkeypatch):
+    m = load()
+    clock = Clock()
+    sleepers = []
+    async def sleep(seconds):
+        event = asyncio.Event()
+        sleepers.append(event)
+        await event.wait()
+    b = m.RequestBudget(clock=clock.monotonic, sleep=sleep)
+    b.observe(429, {})
+    client = m.BudgetedReadOnlyBinanceClient('a', 'b', instance_id='interleave')
+    monkeypatch.setattr(client, 'request_budget', lambda url: b)
+    calls = []
+    async def read(self, method, endpoint, params=None, signed=True):
+        calls.append((endpoint, clock.now))
+    monkeypatch.setattr(m.ReadOnlyBinanceClient, '_request_once', read)
+    async def request(endpoint, priority):
+        with m.request_priority(priority):
+            await client._request_once('GET', endpoint)
+    background = asyncio.create_task(request('/background', m.BACKGROUND_PRIORITY))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    observation = asyncio.create_task(request('/observation', m.OBSERVATION_PRIORITY))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert len(sleepers) == 2
+    assert calls == []
+    assert not b.lock.locked()
+    clock.now = 61
+    sleepers[1].set()
+    await observation
+    assert calls == [('/observation', 61)]
+    clock.now = 61.25
+    sleepers[0].set()
+    await background
+    assert calls == [('/observation', 61), ('/background', 61.25)]
+    assert not b._waiters
+
+
+@pytest.mark.asyncio
+async def test_deadline_includes_wait_behind_active_http_and_cleans_entry(monkeypatch):
+    m = load()
+    b = m.RequestBudget()
+    client = m.BudgetedReadOnlyBinanceClient('a', 'b', instance_id='queue-deadline')
+    monkeypatch.setattr(client, 'request_budget', lambda url: b)
+    await b.lock.acquire()
+    try:
+        with m.request_priority(m.OBSERVATION_PRIORITY, deadline=b.clock() + .01):
+            with pytest.raises(asyncio.TimeoutError):
+                await client._request_once('GET', '/probe')
+        assert not b._waiters
+        assert client.session is None
+    finally:
+        b.lock.release()
+
+
+def test_nested_priority_scopes_cannot_extend_deadline():
+    m = load()
+    with m.request_priority(m.BACKGROUND_PRIORITY, deadline=100):
+        with m.request_priority(m.OBSERVATION_PRIORITY, deadline=200):
+            assert m._REQUEST_DEADLINE.get() == 100
+            assert m._REQUEST_PRIORITY.get() == m.OBSERVATION_PRIORITY
+        assert m._REQUEST_PRIORITY.get() == m.BACKGROUND_PRIORITY
+    assert m._REQUEST_DEADLINE.get() is None

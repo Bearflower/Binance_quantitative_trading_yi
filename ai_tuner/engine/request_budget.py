@@ -11,6 +11,8 @@ import asyncio
 import math
 import time
 import weakref
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -26,6 +28,36 @@ logger = structlog.get_logger(__name__)
 SOFT_IP_WEIGHT = 1800
 MAX_WAIT_SECONDS = 75.0
 _BUDGETS = weakref.WeakKeyDictionary()
+OBSERVATION_PRIORITY = 0
+DEFAULT_PRIORITY = 10
+BACKGROUND_PRIORITY = 20
+_REQUEST_PRIORITY = ContextVar('ai_request_priority', default=DEFAULT_PRIORITY)
+_REQUEST_DEADLINE = ContextVar('ai_request_deadline', default=None)
+
+
+@contextmanager
+def request_priority(priority=DEFAULT_PRIORITY, *, deadline=None):
+    """Opt-in task-local priority and absolute monotonic deadline.
+
+    Does not preempt an HTTP request or bypass exchange cooldown/headroom.
+    Child tasks inherit the scope; nested scopes cannot extend a deadline.
+    """
+    previous = _REQUEST_DEADLINE.get()
+    if previous is not None:
+        deadline = previous if deadline is None else min(previous, deadline)
+    priority_token = _REQUEST_PRIORITY.set(priority)
+    deadline_token = _REQUEST_DEADLINE.set(deadline)
+    try:
+        yield
+    finally:
+        _REQUEST_DEADLINE.reset(deadline_token)
+        _REQUEST_PRIORITY.reset(priority_token)
+
+
+def _remaining_timeout():
+    deadline = _REQUEST_DEADLINE.get()
+    return MAX_WAIT_SECONDS if deadline is None else max(
+        0.0, min(MAX_WAIT_SECONDS, deadline - time.monotonic()))
 
 
 def legacy_cooldown_remaining(url):
@@ -40,6 +72,9 @@ class RequestBudget:
         self.clock, self.sleep = clock, sleep
         self.blocked_until = 0.0
         self.next_request = 0.0
+        self._waiters = []
+        self._sequence = 0
+        self._changed = asyncio.Event()
 
     def observe(self, status, headers):
         now = self.clock()
@@ -63,24 +98,70 @@ class RequestBudget:
         if delay:
             self.blocked_until = max(self.blocked_until, now + delay + 1.0)
 
+    def _delay(self, url):
+        now = self.clock()
+        cooldown = legacy_cooldown_remaining(url) if url else 0.0
+        return max(self.blocked_until - now, self.next_request - now,
+                   cooldown + 1.0 if cooldown > 0 else 0.0)
+
     async def admit(self, url=''):
+        # Kept for callers using admission directly (without HTTP serialization).
         deadline = self.clock() + MAX_WAIT_SECONDS
-        logged = False
         while True:
-            now = self.clock()
-            cooldown = legacy_cooldown_remaining(url) if url else 0.0
-            wait = max(self.blocked_until - now, self.next_request - now,
-                       cooldown + 1.0 if cooldown > 0 else 0.0)
+            wait = self._delay(url)
             if wait <= 0:
-                self.next_request = now + .25
+                self.next_request = self.clock() + .25
                 return
-            if now + wait > deadline:
-                raise BinanceAPIError(-1003, 'AI 请求预算等待超时；保留数据缺口，下次采样重试')
-            if wait >= 1 and not logged:
-                logger.info('AI 采样请求等待 IP 预算恢复', host=urlsplit(url).netloc,
-                            wait_seconds=round(wait, 2))
-                logged = True
+            self._check_deadline(deadline, wait)
             await self.sleep(wait)
+
+    def _check_deadline(self, deadline, wait=0):
+        if self.clock() + wait >= deadline:
+            raise BinanceAPIError(-1003, 'AI 请求预算等待超时；保留数据缺口，下次采样重试')
+
+    @asynccontextmanager
+    async def slot(self, url):
+        """Priority/FIFO queue; hold the dispatch lock only during HTTP.
+
+        All queue mutations are synchronous on the owning event loop. Cancellation
+        removes the entry and wakes successors even if it occurs during cooldown.
+        """
+        deadline = self.clock() + MAX_WAIT_SECONDS
+        scoped_deadline = _REQUEST_DEADLINE.get()
+        if scoped_deadline is not None:
+            deadline = min(deadline, scoped_deadline)
+        self._sequence += 1
+        entry = (_REQUEST_PRIORITY.get(), self._sequence)
+        self._waiters.append(entry)
+        logged = False
+        try:
+            while True:
+                self._check_deadline(deadline)
+                if entry != min(self._waiters):
+                    await self._changed.wait()
+                    continue
+                wait = self._delay(url)
+                if wait > 0:
+                    self._check_deadline(deadline, wait)
+                    if wait >= 1 and not logged:
+                        logger.info('AI 采样请求等待 IP 预算恢复', host=urlsplit(url).netloc,
+                                    wait_seconds=round(wait, 2))
+                        logged = True
+                    await self.sleep(wait)
+                    continue
+                async with self.lock:
+                    # Another priority or response/cooldown may have arrived
+                    # while the previous HTTP request owned the lock.
+                    self._check_deadline(deadline)
+                    if entry != min(self._waiters) or self._delay(url) > 0:
+                        continue
+                    self.next_request = self.clock() + .25
+                    yield
+                    return
+        finally:
+            self._waiters.remove(entry)
+            self._changed.set()
+            self._changed = asyncio.Event()
 
 
 class _BudgetedRequests:
@@ -90,7 +171,7 @@ class _BudgetedRequests:
             return await operation
         # Bound the PUBLIC call too: inherited transient-error retries must not
         # obtain a fresh 75s budget on every transport attempt.
-        return await asyncio.wait_for(operation, timeout=MAX_WAIT_SECONDS)
+        return await asyncio.wait_for(operation, timeout=_remaining_timeout())
 
     def request_budget(self, url):
         loop = asyncio.get_running_loop()
@@ -130,11 +211,10 @@ class _BudgetedRequests:
         # behind another sampler, and never reuse an already-signed timestamp.
         return await asyncio.wait_for(
             self._admitted_read(budget, url, method, endpoint, params, signed),
-            timeout=MAX_WAIT_SECONDS)
+            timeout=_remaining_timeout())
 
     async def _admitted_read(self, budget, url, method, endpoint, params, signed):
-        async with budget.lock:
-            await budget.admit(url)
+        async with budget.slot(url):
             return await super()._request_once(method, endpoint, params, signed)
 
 

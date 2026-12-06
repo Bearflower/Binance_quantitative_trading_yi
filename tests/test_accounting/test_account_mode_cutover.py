@@ -148,6 +148,8 @@ async def test_spot_uid_binding_uses_current_credentials_and_survives_key_rotati
     from shared.accounting.equity_bridge import signed_spot_uid_sha256
     spot = MagicMock()
     reader = SimpleNamespace(_request=AsyncMock(side_effect=lambda method, endpoint, *a, **k: {"serverTime": 1700000000000} if endpoint=="/api/v3/time" else {"uid": 41}))
+    reader.base_url="https://api.binance.com"
+    reader.session=SimpleNamespace()
     spot.return_value.__aenter__.return_value = reader
     monkeypatch.setattr("shared.readonly_client.ReadOnlyBinanceClient", spot)
     a = SimpleNamespace(_api_key="first", _api_secret="first-secret", testnet=False)

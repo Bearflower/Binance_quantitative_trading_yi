@@ -1,0 +1,11 @@
+{
+  "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+  "policy_revision": 3,
+  "as_of_ms": 1796516466982,
+  "reasons": [],
+  "max_drawdown_ratio": "0.009419684559387575174846349328",
+  "unresolved_sampling_gap_through_ms": null,
+  "active_alert": false,
+  "healthy_count": 4,
+  "last_delivered_ms": 1796516409808
+}

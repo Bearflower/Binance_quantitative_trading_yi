@@ -109,3 +109,182 @@ def delivered(previous, event, signature, now_ms):
         raise ValueError('unknown risk incident event')
     state['last_delivered_ms'] = now_ms
     return state
+
+
+# Version 2 is an event collection. The v1 functions above remain available to
+# callers during rollout; new callers must acknowledge individual events.
+def _issues(summary):
+    import hashlib
+    account = summary.get('account_id') or summary.get('account_identity') or 'default'
+    issues = {}
+
+    def add(kind, detail=None, transient=False):
+        signature = json.dumps([account, kind, detail], sort_keys=True, default=str)
+        identity = hashlib.sha256(signature.encode()).hexdigest()[:24]
+        issues[identity] = dict(incident_id=identity, signature=signature,
+                               issue_type=kind, account=account, transient=transient, detail=detail)
+
+    boundary = summary.get('unresolved_sampling_gap_through_ms')
+    if type(boundary) is int and boundary > 0:
+        add('classic_sampling_gap', {'through_ms': boundary,
+            'from_ms': summary.get('unresolved_sampling_gap_from_ms')})
+    if summary.get('known_breach') or summary.get('status') == 'SAFETY_REVIEW':
+        # Changes in the measured ratio are evidence updates, not new incidents.
+        add('known_breach')
+    attribution = summary.get('income_attribution') or {}
+    for reason in summary.get('reasons', []):
+        reason = str(reason)
+        kind = reason.split(':')[0]
+        if kind == 'classic_sampling_gap':
+            if not (type(boundary) is int and boundary > 0):
+                add(kind)
+        elif kind == 'current_income_attribution_pending':
+            details = list(attribution.get('pending') or []) + list(attribution.get('rejected') or [])
+            if attribution.get('reason'):
+                details.append(attribution['reason'])
+            if not details:
+                add(kind)
+            structured_reasons = {item.get('reason') for item in details if isinstance(item, dict)}
+            for item in details:
+                if isinstance(item, str) and item.split(':')[0] in structured_reasons:
+                    continue
+                detail_kind = item.get('reason', kind) if isinstance(item, dict) else str(item).split(':')[0]
+                if detail_kind in TRANSIENT_ATTRIBUTION:
+                    add('data_unavailable', transient=True)
+                else:
+                    # Explicit conflict IDs identify the issue; otherwise symbol is
+                    # necessary to distinguish independent ownership failures.
+                    conflict = ({key: item[key] for key in ('conflict_id', 'order_id', 'trade_id', 'owner_id',
+                                                                       'tran_id', 'income_type', 'account_id')
+                                 if item.get(key) is not None} if isinstance(item, dict) else {})
+                    if isinstance(item, dict) and item.get('symbol') and not item.get('conflict_id'):
+                        conflict['symbol'] = item['symbol']
+                    add(detail_kind, conflict or None)
+        elif kind == 'classic_risk_collection_failed':
+            single = dict(summary, reasons=[reason], known_breach=None, status='BLOCKED_DATA')
+            if transient_failure(single):
+                add('data_unavailable', transient=True)
+            else:
+                detail = {'reason': reason, 'code': summary.get('collection_error_code')}
+                # The collector supplies an allowlisted reason, never exception text.
+                # Defensively reject URLs/messages even from malformed summaries.
+                import re
+                safe_reason = summary.get('collection_error_reason')
+                if isinstance(safe_reason, str) and re.fullmatch(r'classic_[a-z0-9_]{1,100}', safe_reason):
+                    detail['collection_error_reason'] = safe_reason
+                add(kind, detail)
+        else:
+            add(kind)
+    if not issues and summary.get('status') not in HEALTHY:
+        add('unknown_risk_state', summary.get('status'))
+    return issues
+
+
+def migrate_v1(previous, summary):
+    """Convert an acknowledged v1 fingerprint without inventing delivery receipts."""
+    if previous.get('version') == 2:
+        return deepcopy(previous)
+    state = dict(version=2, incidents={}, last_data_alert_ms=previous.get('last_data_alert_ms'))
+    if not previous.get('active_alert'):
+        return state
+    legacy = dict(summary)
+    try:
+        parts = json.loads(previous.get('alert_signature') or '')
+        legacy.update(status=parts[0], reasons=parts[1], known_breach=None,
+                      income_attribution={}, unresolved_sampling_gap_through_ms=None)
+        for part in parts[2:]:
+            if isinstance(part, dict) and 'sampling_gap_through_ms' in part:
+                legacy['unresolved_sampling_gap_through_ms'] = part['sampling_gap_through_ms']
+            elif isinstance(part, list) and part and isinstance(part[0], list):
+                legacy['income_attribution'] = {'pending': part[0]}
+            elif type(part) is int:
+                legacy['collection_error_code'] = part
+        issues = _issues(legacy)
+    except (ValueError, TypeError, IndexError, KeyError):
+        # Unparseable historical notices cannot safely acknowledge a new issue.
+        issues = {'legacy': dict(incident_id='legacy', signature=previous.get('alert_signature'),
+                                 issue_type='legacy', transient=bool(previous.get('alert_transient')))}
+    for identity, issue in issues.items():
+        state['incidents'][identity] = dict(issue, first_seen_ms=previous.get('last_delivered_ms', 0),
+            last_seen_ms=previous.get('last_delivered_ms', 0), failure_count=1,
+            first_failure_ms=None, healthy_count=0, first_healthy_ms=None,
+            fault_delivered=True, recovery_delivered=False)
+    state['migrated_from_version'] = 1
+    return state
+
+
+def advance_events(previous, summary, now_ms):
+    """Pure event-set transition; persist returned state before sending notices.
+
+    A missing observation is not evidence of recovery. Recovery currently requires
+    two fully healthy, fresh observations, so a partial repair never announces
+    that the account recovered while other evidence remains blocked.
+    """
+    state = migrate_v1(previous, summary)
+    incidents = state['incidents']
+    current = _issues(summary)
+    capture_available = (summary.get('capture_available') is not False
+        and summary.get('latest_capture_available') is not False
+        and not any(str(r).startswith('classic_risk_collection_failed:') for r in summary.get('reasons', [])))
+    healthy = summary.get('status') in HEALTHY and not current and capture_available
+    events = []
+    for identity, issue in current.items():
+        record = incidents.get(identity)
+        if record is None or record.get('recovery_delivered'):
+            record = dict(issue, first_seen_ms=now_ms, first_failure_ms=now_ms,
+                failure_count=0, fault_delivered=False, recovery_delivered=False)
+            incidents[identity] = record
+        first = record.get('first_failure_ms')
+        if first is None or now_ms < first:
+            record.update(first_failure_ms=now_ms, failure_count=0)
+        record.update(last_seen_ms=now_ms, healthy_count=0, first_healthy_ms=None)
+        record['failure_count'] += 1
+        if record.get('fault_delivered'):
+            continue
+        if issue['transient']:
+            last = state.get('last_data_alert_ms')
+            if last is not None and last > now_ms:
+                state['last_data_alert_ms'] = last = now_ms
+            if (record['failure_count'] < 3 or now_ms-record['first_failure_ms'] < FAILURE_DELAY_MS
+                    or (last is not None and now_ms-last < DATA_ALERT_COOLDOWN_MS)):
+                continue
+            # Transient overlays do not create reminders for an already-open issue.
+            if any(r.get('fault_delivered') and not r.get('recovery_delivered')
+                   and not r.get('transient') for r in incidents.values()):
+                continue
+        events.append(dict(record, kind='fault'))
+    for identity, record in incidents.items():
+        if identity in current:
+            continue
+        record.update(failure_count=0, first_failure_ms=None)
+        account = summary.get('account_id') or summary.get('account_identity') or 'default'
+        if not healthy or record.get('account', account) != account:
+            record.update(healthy_count=0, first_healthy_ms=None)
+            continue
+        if not record.get('fault_delivered') or record.get('recovery_delivered'):
+            continue
+        first = record.get('first_healthy_ms')
+        if first is None or now_ms < first:
+            record.update(first_healthy_ms=now_ms, healthy_count=0)
+        record['healthy_count'] = record.get('healthy_count', 0) + 1
+        if record['healthy_count'] >= 2 and now_ms-record['first_healthy_ms'] >= RECOVERY_DELAY_MS:
+            events.append(dict(record, kind='recovery'))
+    return state, events
+
+
+def delivered_event(previous, event, now_ms):
+    """Acknowledge one successfully delivered event (call under the DB claim)."""
+    state = deepcopy(previous)
+    record = state['incidents'][event['incident_id']]
+    if event['kind'] == 'fault':
+        record['fault_delivered'] = True
+        if record.get('transient'):
+            state['last_data_alert_ms'] = now_ms
+    elif event['kind'] == 'recovery':
+        if not record.get('fault_delivered'):
+            raise ValueError('cannot recover an undelivered fault')
+        record['recovery_delivered'] = True
+    else:
+        raise ValueError('unknown risk incident event')
+    record['last_delivered_ms'] = now_ms
+    return state

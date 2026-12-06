@@ -1,8 +1,6 @@
 {
-  "status": "AWAITING_EXPLICIT_USER_APPROVAL",
+  "status": "EXPLICITLY_APPROVED_AND_APPLIED",
   "account_id": "default",
-  "current_revision": 2,
-  "current_receipt_sha256": "e5160067943665e39f6832fb5057a81efb5017e23e9d96b6622bd328d2f43fe0",
   "new_exception_only": {
     "start_ms": 1796362197231,
     "end_ms": 1796362630769,
@@ -20,6 +18,11 @@
     "automatic_allocation_approval_and_ceilings",
     "existing_risk_locks"
   ],
-  "production_policy_written": false,
-  "automatic_extension": false
+  "production_policy_written": true,
+  "automatic_extension": false,
+  "parent_revision": 2,
+  "parent_receipt_sha256": "e5160067943665e39f6832fb5057a81efb5017e23e9d96b6622bd328d2f43fe0",
+  "current_revision": 3,
+  "current_receipt_sha256": "06ec701285f2c49f28fb34e6a150948bbc7df9897906f6a21ffc58bfe125cfc1",
+  "approval_ref": "user:2026-12-06:only-classic-gap-20261204-132957-133710"
 }
