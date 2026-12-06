@@ -1,0 +1,167 @@
+{
+  "source": "32e27a3735ab180beca9dea9165e97821bac3874",
+  "deploy_id": "00000101",
+  "five_layers_passed": true,
+  "targets": [
+    {
+      "container": "trading_system-btc_eth_aggressive",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:c10c00268d2a77e4297d4bc088498949b2ad125fede30c71d56cef637cf7f283",
+      "image_created": "2026-12-06T00:43:58.510462786Z",
+      "started_at": "2026-12-06T00:55:39.997828039Z",
+      "version": "GIT_SHA=32e27a3735ab180beca9dea9165e97821bac3874\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47589212688\n",
+      "files": {
+        "shared/accounting/equity_bridge.py": {
+          "sha256": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
+          "md5": "855256d14859c0c8651f7eb0262f6e06"
+        }
+      },
+      "business_log_lines": 86
+    },
+    {
+      "container": "trading_system-new_coin",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:7a66fbcbae958af150fca87fc06e68342d166713ce5b372eee46c28ea49a619c",
+      "image_created": "2026-12-06T00:44:57.976197494Z",
+      "started_at": "2026-12-06T01:02:16.344179117Z",
+      "version": "GIT_SHA=32e27a3735ab180beca9dea9165e97821bac3874\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47589212688\n",
+      "files": {
+        "shared/accounting/equity_bridge.py": {
+          "sha256": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
+          "md5": "855256d14859c0c8651f7eb0262f6e06"
+        }
+      },
+      "business_log_lines": 45
+    },
+    {
+      "container": "trading_system-mtcps-xau-calibrated-shadow",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:2d7fdb95c031e7d802b8b963a20ad0ee4c5fe48a3c4371d2524ac7f876a8bb07",
+      "image_created": "2026-12-06T00:45:46.04771289Z",
+      "started_at": "2026-12-06T00:59:59.287997436Z",
+      "version": "GIT_SHA=32e27a3735ab180beca9dea9165e97821bac3874\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47589212688\n",
+      "files": {
+        "shared/accounting/equity_bridge.py": {
+          "sha256": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
+          "md5": "855256d14859c0c8651f7eb0262f6e06"
+        }
+      },
+      "business_log_lines": 15
+    },
+    {
+      "container": "ai-tuner",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:f96a1e27cee8f770b2b12c3efc114aa9429907bd6b391465bcb26befe98f455c",
+      "image_created": "2026-12-06T00:44:06.198803829Z",
+      "started_at": "2026-12-06T00:53:17.208814586Z",
+      "version": "GIT_SHA=32e27a3735ab180beca9dea9165e97821bac3874\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47589212688\n",
+      "files": {
+        "shared/accounting/equity_bridge.py": {
+          "sha256": "07488bf5e8c61ff60154d68f5791090379289555541d9174d8924268480e9525",
+          "md5": "ddc7933bef6956e1c7b1ca0741a5a01b"
+        }
+      },
+      "business_log_lines": 121
+    },
+    {
+      "container": "trading_system-hrs",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:2f9f0578de294e096f799c7f5af10156d952bfa57e4d90019414eb0ba7de3fce",
+      "image_created": "2026-12-06T00:44:01.985437168Z",
+      "started_at": "2026-12-06T00:51:43.182525961Z",
+      "version": "GIT_SHA=32e27a3735ab180beca9dea9165e97821bac3874\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47589212688\n",
+      "files": {
+        "shared/accounting/equity_bridge.py": {
+          "sha256": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
+          "md5": "855256d14859c0c8651f7eb0262f6e06"
+        }
+      },
+      "business_log_lines": 121
+    },
+    {
+      "container": "trading_system-grid",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:0767852d57a3fc5a470d88661b1cbcde1f713b88acf7a4bf2ac347addab234ce",
+      "image_created": "2026-12-06T00:45:34.484118252Z",
+      "started_at": "2026-12-06T00:56:50.818117795Z",
+      "version": "GIT_SHA=32e27a3735ab180beca9dea9165e97821bac3874\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47589212688\n",
+      "files": {
+        "shared/accounting/equity_bridge.py": {
+          "sha256": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
+          "md5": "855256d14859c0c8651f7eb0262f6e06"
+        }
+      },
+      "business_log_lines": 65
+    },
+    {
+      "container": "trading_system-grid-executor",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:1bf94da2ad226a766cce300ff2292dd8870d97bdfdd40d3ecb914758aae60c51",
+      "image_created": "2026-12-06T00:43:57.584538444Z",
+      "started_at": "2026-12-06T00:58:24.855250554Z",
+      "version": "GIT_SHA=32e27a3735ab180beca9dea9165e97821bac3874\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47589212688\n",
+      "files": {
+        "shared/accounting/equity_bridge.py": {
+          "sha256": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
+          "md5": "855256d14859c0c8651f7eb0262f6e06"
+        }
+      },
+      "business_log_lines": 3
+    },
+    {
+      "container": "trading_system-mtcps-xau-shadow",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:e53e63ac3b9e5d080d6ae847f616cdba47da56b746ec1b5aa5d4024c62c17a31",
+      "image_created": "2026-12-06T00:45:01.101242051Z",
+      "started_at": "2026-12-06T01:01:07.632552923Z",
+      "version": "GIT_SHA=32e27a3735ab180beca9dea9165e97821bac3874\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47589212688\n",
+      "files": {
+        "shared/accounting/equity_bridge.py": {
+          "sha256": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
+          "md5": "855256d14859c0c8651f7eb0262f6e06"
+        }
+      },
+      "business_log_lines": 19
+    },
+    {
+      "container": "trading_system-btc_eth",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:525c9f51f3432146b2d87d0e56e3ac1bb3bea979421a4add1e8116330df6becc",
+      "image_created": "2026-12-06T00:44:45.731112891Z",
+      "started_at": "2026-12-06T00:54:29.426011226Z",
+      "version": "GIT_SHA=32e27a3735ab180beca9dea9165e97821bac3874\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47589212688\n",
+      "files": {
+        "shared/accounting/equity_bridge.py": {
+          "sha256": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
+          "md5": "855256d14859c0c8651f7eb0262f6e06"
+        }
+      },
+      "business_log_lines": 86
+    },
+    {
+      "container": "trading_system-execution-facts",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:f6bc6263b6900e5945cbcbb7f5949587b009c341a14a6abc71f6b2cb87d2546b",
+      "image_created": "2026-12-06T00:44:49.916682264Z",
+      "started_at": "2026-12-06T00:50:34.977229462Z",
+      "version": "GIT_SHA=32e27a3735ab180beca9dea9165e97821bac3874\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47589212688\n",
+      "files": {
+        "shared/accounting/equity_bridge.py": {
+          "sha256": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
+          "md5": "855256d14859c0c8651f7eb0262f6e06"
+        }
+      },
+      "business_log_lines": 20
+    }
+  ]
+}

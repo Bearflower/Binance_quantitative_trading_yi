@@ -20,8 +20,18 @@
 
 发布沿用既有 10 个身份核验代码消费者；每个固定当前生产镜像 digest，从各自 base 读取并核对原文件 SHA，仅插入本次 helper 与调用，逐字节逆变换证明其他代码不变；派生输出 SHA/MD5 独立固定。只更新 shared/accounting/equity_bridge.py，保留已有生产补丁、HRS boot、事实采集安全空档、配置/挂载及回退保护。其他实例不改。发布前数据库权限审计 ok，1371 对象，issues=[]。
 
-状态：代码验证完成，待 CI 构建、服务器切换与五层验收。
+状态：生产发布与独立五层验收已完成，最终结果见下文。
 
 发布复审发现并修正一项生产变体兼容阻断：AI 文件含 MissingCutoverAnchors 及分类校验，其他九实例与仓库基线不同。已改为逐 base 窄补丁，不把统一仓库文件覆盖到 AI；新增测试证明原分类代码逐字节保留、预期输出摘要不符即拒绝。
 
 已保留并行 main 的独立原始风险影子采样提交；发布工具两个新增 profile 的入口和函数均合并保留，并回归 risk-observation 的发布测试。
+
+
+## 最终发布及业务验证
+
+- 运行提交 `32e27a3735ab180beca9dea9165e97821bac3874`；Actions [47589212688](https://github.com/Bearflower/Binance_quantitative_trading_yi/actions/runs/47589212688) 成功，DEPLOY_ID=00000101。发布前已等待并行风险影子提交 ecc88ada 完成切换，重新固定 AI/HRS 的新基线及全部前身源摘要；保留并行任务的新代码和其他生产变体。
+- 10 个实例 activation=complete，全 healthy、restart_count=0。独立检查镜像 ID/创建时间、CI VERSION、逐实例派生文件 SHA256/本地固定 MD5、实际业务日志及运行状态均通过，见 [five-layers.json](uid-reconnect-20261206/five-layers.json)。
+- AI 新实例 UTC00:53:17 启动，复核至01:03:42，10轮风险采样、11轮活动采样完成，新增 -1021=0。当前风险状态 VERIFIED_WITH_ACCEPTED_HISTORY、reasons=[]，最大回撤 0.009419684559387575174846349328 保留。
+- AI 的 MissingCutoverAnchors/read_anchors 分类修复在实际容器中保留；6 个策略/风控核心文件 SHA 不变，受保护实例身份未变，kline-monitor healthy。审批仍为 revision=3 / 06ec7012…，预算 .05/.03/.06 不变，HRS allowed=false 的旧风险锁继续生效。见 [business-postcheck.json](uid-reconnect-20261206/business-postcheck.json)。
+- 上线后权限审计仍为 1371 对象、ok=true、issues=[]，见 [permissions-after.json](uid-reconnect-20261206/permissions-after.json)。没有数据库迁移、参数调整、额外有限容缺或手工风险解锁。
+- 历史两条重试记录保留。测试证明并消除了重连发生在签名之后这一缺陷；约10分钟观察没有复现，不将该观察扩展为任何网络环境下永不失败的保证。

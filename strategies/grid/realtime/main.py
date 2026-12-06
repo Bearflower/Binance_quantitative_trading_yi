@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import math
 import os
+import signal
 import sqlite3
 import time
 import uuid
@@ -158,11 +159,12 @@ class RealtimeService:
         check_schema(self._conn)
         logger.info("schema 校验通过", db_path=self._cfg["storage"]["path"],
                     mode=self._cfg.get("mode"))
-        feed_task = await self._start_feed()
-        logger.info("行情接入已启动", symbol=self._cfg.get("symbol"),
-                    sender=self._sender is not None)
-        period = self._cfg["features"]["sample_seconds"]
+        feed_task = None
         try:
+            feed_task = await self._start_feed()
+            logger.info("行情接入已启动", symbol=self._cfg.get("symbol"),
+                        sender=self._sender is not None)
+            period = self._cfg["features"]["sample_seconds"]
             while True:
                 feed_task = await self._ensure_feed_task(feed_task)
                 await self.tick()
@@ -663,6 +665,26 @@ def _load_cfg() -> Dict:
     return parse_profile(raw["realtime_alert"])
 
 
+async def run_until_stopped(service):
+    """容器 SIGTERM 走协程取消路径，让真实审计结束记录正常提交。"""
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    requested = False
+    def stop():
+        nonlocal requested
+        if not requested:
+            requested = True
+            task.cancel()
+    loop.add_signal_handler(signal.SIGTERM, stop)
+    try:
+        await service.run()
+    except asyncio.CancelledError:
+        if not requested:
+            raise
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+
+
 def main(argv=None) -> int:
     """CLI：python -m strategies.grid.realtime.main [--db-path PATH]"""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -683,7 +705,7 @@ def main(argv=None) -> int:
     sender = WebhookSingleSender() if needs_sender else None
     service = RealtimeService(cfg, conn=conn, sender=sender)
     try:
-        asyncio.run(service.run())
+        asyncio.run(run_until_stopped(service))
     except KeyboardInterrupt:  # pragma: no cover
         pass
     finally:

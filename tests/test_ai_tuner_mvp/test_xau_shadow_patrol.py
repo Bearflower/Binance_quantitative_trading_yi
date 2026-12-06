@@ -36,7 +36,7 @@ class FakeDB:
             return dict(expires_at=(self.now + timedelta(days=6)).replace(tzinfo=None), status="active", intervals=["1h", "4h", "1d"])
         if "kline_xauusdt_" in query:
             return {"n": 100, "latest_open_time": self.now}
-        return {"n": 0}
+        return {"n": 0, "recent_gaps": 0}
 
 
 @pytest.mark.asyncio
@@ -99,4 +99,4 @@ async def test_daily_patrol_checks_current_due_hour():
     notifier.send.return_value = True
     await XAUShadowPatrol(db, notifier, now=lambda: now).run_once()
     gap_call = next(call for call in db.calls if "generate_series" in call[0])
-    assert gap_call[1][-1] == now.replace(minute=0)
+    assert gap_call[1][1] == (now-timedelta(minutes=20)).replace(minute=0,second=0,microsecond=0)
