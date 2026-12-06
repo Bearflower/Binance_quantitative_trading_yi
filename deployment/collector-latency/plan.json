@@ -1,0 +1,57 @@
+{
+  "permission_manifest_sha256": "350cb88ca4b4b461d27ee25151e0b7f7c232f8ab68a8213156c034624c96221d",
+  "services": [
+    {
+      "name": "aggtrade-collector",
+      "container": "trading_system-aggtrade-collector",
+      "id": "538602324ca916a7fe95fcb2a1026c1cd091859d55520d7039e86b7675946cde",
+      "base_image": "ghcr.io/bearflower/trading-aggtrade-collector@sha256:b47a1c934a50c1e697f49593a6d7ec554265505fcb281cf493377b80bcfb9bd3",
+      "runtime_fingerprint": "d6899ed33426406b41d48ff0139dab57db7c0c79ce64a7f9b291e5ac49fd30cd",
+      "files": {
+        "services/aggtrade_collector/repository.py": "48b19c499c699ef7f97c3142ad1b5edf469a9fd9ee570424ca5b8d0e812d8fac"
+      },
+      "guard_files": {},
+      "readonly_files_sha256": {}
+    },
+    {
+      "name": "hrs",
+      "container": "trading_system-hrs",
+      "id": "b2f1c0f0b6976f5cf6e973f23caef4f9e98846a031a094ebf259ce7611ceb168",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:4eaa2e9a46d18a62c0df8fa3df98bf0f09cace8e8a6801953c546d4d7400c025",
+      "runtime_fingerprint": "d7a1ca404f73d8dcf87ddc89fdfed154067b15b8313da6cc35d4fa0826fdc2d4",
+      "files": {
+        "services/aggtrade_collector/repository.py": "48b19c499c699ef7f97c3142ad1b5edf469a9fd9ee570424ca5b8d0e812d8fac",
+        "ai_tuner/ops/grid_shadow_check.py": "766e53e5c595f0dd471411a9ddc4f755fb3c5ba630c854e1c44ce5d60a11e0d3"
+      },
+      "guard_files": {
+        "strategies/hrs/entry_capture.py": "37f62b2159d57d7f96d9b7f9d3965f1273ec547e59b67088a4a9e686337fcb58",
+        "strategies/hrs/api_client.py": "9719489295ff9e6ece12cdf0e35dbdd012a161f9831ebadc6acf6f354c272382",
+        "strategies/hrs/executor.py": "985337a28b7d36aafc382ab34f9b9e5c8e6d2e11b380957f817d2ed8cae685fc",
+        "strategies/hrs/strategy.py": "1a8ef89a79b30d71c41add4f75d1d82a505720d008d77754add302089285f4cb",
+        "strategies/hrs/main.py": "db0b979610297d2e6fadbb0aafd70990f4621b83de4d21862c72f237132c4078",
+        "strategies/hrs/decision_capture.py": "7f7fec668f6e97a080a3f713b3f21347e933402712f9bfa0d053329c793c0919",
+        "strategies/hrs/entry_protocol_runtime.py": "105f3e32cb13a81127a927952410aae75e3234dc04a74d70c48e5c229f6330bd",
+        "strategies/hrs/entry_protocol_contract.py": "9dd655150c0934e0cb65093b69878daba1874745f08a018cd02afedb49c12b38",
+        "shared/binance_api.py": "b0e075ca586e9f55ea06536ec1f09691bf5eea7c07d4963459671893cedb9421",
+        "shared/order_submission_authorization.py": "8746b9d74fb5bec3538b2a8730b008d757895fa3fc115ce0c32fd13330050dad",
+        "shared/entry_risk_policy.py": "37ac36fe8fd78cd64fdcc8077a7acd6b4020b9dfb780527c904ff8090d4e3c23",
+        "ai_tuner/monitor/classic_observation.py": "457eaffb3da535f0a4cc20a24067fea83973d8ed846be1225f5ccf7bb04511fe",
+        "ai_tuner/monitor/classic_account_risk.py": "9246a77441e063ac6a800cc9def422760f576797c27a9bee04e0c8f577cefab2",
+        "ai_tuner/monitor/evidence_jobs.py": "81388039b2cd8a23b43ee9a9e505d25bc979be5f6e975bfefe71aff4957700d9",
+        "ai_tuner/monitor/risk_incidents.py": "ea0162bf8944c89417adf76be96da8e03385e1ac6c7af4e89490b41d3749fe79",
+        "ai_tuner/engine/request_budget.py": "0fd4756417d620153d6f6d1526117755fe034071b570cbcefe90871e2f18b55c",
+        "shared/accounting/equity_bridge.py": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
+        "strategies/hrs/equity_service.py": "c5febbe37659c5d227af5cf256fef2235d6946f6c5110d233b5e126a402e3ca7",
+        "strategies/hrs/equity_evidence.py": "830ebc01ed0c9b43a5ff46d3a45e495611d8c6716b9accacec85173a0e366017",
+        "strategies/hrs/accepted_live_gap.py": "4624ac88fadc4fd262476f000292d24a43c63b0cd54f23f03557d9dfaf145e53",
+        "strategies/hrs/equity_history_gap.py": "480f01519348773bff444749a66ad243d4344a52209629a0b51c939091335ef9"
+      },
+      "readonly_files_sha256": {
+        "/root/trading_system/.releases/ai-tuner-full-review/c0ad0c99-retry3/configs/hrs/config.yaml": "80c3cdfe3181a32493722cd282ed24a9a3e7c13b1e2e86fc8ed53c74f61b33d5"
+      }
+    }
+  ],
+  "host_files": {
+    "ai_tuner/ops/grid_shadow_check.py": "766e53e5c595f0dd471411a9ddc4f755fb3c5ba630c854e1c44ce5d60a11e0d3"
+  }
+}

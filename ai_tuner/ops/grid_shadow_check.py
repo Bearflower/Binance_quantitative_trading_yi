@@ -60,6 +60,18 @@ def market_window(conn, now_ms, window_ms=72 * 3600000):
             'materialization_lag_ms': now_ms - latest if latest is not None else None}
 
 
+def market_window_with_retry(conn, now_ms):
+    """Retry once with a new observation cutoff; keep the strict 60s limit."""
+    market = market_window(conn, now_ms)
+    latest = market['latest_sample_ms']
+    if latest is None or now_ms - latest > 60000:
+        time.sleep(11)
+        now_ms = int(time.time() * 1000)
+        market = market_window(conn, now_ms)
+        latest = market['latest_sample_ms']
+    return market, latest is None or now_ms - latest > 60000
+
+
 def queue_diagnostics(conn, queue, end_ms, window_ms=72 * 3600000):
     reasons, expiries = [], []
     unclean = queue.get('unclean_instances', [])
@@ -137,14 +149,9 @@ def collect(now_ms):
         failures.append("formal outbox delivery")
     queue_module = load_module(ROOT / "strategies/grid/realtime/queue_audit.py", "grid_queue_audit")
     agg = read_db(next(Path(agg_path).rglob("ethusdt_aggtrades.sqlite")))
-    market = market_window(agg, now_ms)
-    latest = market['latest_sample_ms']
-    if latest is None or now_ms - latest > 60000:
-        time.sleep(11)
-        market = market_window(agg, now_ms)
-        latest = market['latest_sample_ms']
-        if latest is None or int(time.time() * 1000) - latest > 60000:
-            failures.append("market collector not advancing")
+    market, market_stale = market_window_with_retry(agg, now_ms)
+    if market_stale:
+        failures.append("market collector not advancing")
     # Market, queue and reference evidence use the identical completed window.
     # The separate freshness checks above still reject a stopped collector.
     start, end = market['window_start_ms'], market['window_end_ms']

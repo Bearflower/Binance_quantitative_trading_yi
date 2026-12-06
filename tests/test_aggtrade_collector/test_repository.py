@@ -205,3 +205,31 @@ def test_append_closed_without_anchor_drops_point():
 def test_insert_samples_empty_returns_zero(conn):
     """空样本列表不执行写库（防御分支）。"""
     assert repo._insert_samples(conn, SYMBOL, NOW, []) == 0
+
+
+def test_hot_path_extrema_do_not_scan_retained_history(conn):
+    """Bound SQLite VM work independently of the retained raw history size."""
+    with conn:
+        repo.upsert_agg_trades(conn, [make_trade(i, i * 10, "1")
+                                     for i in range(1, 10001)])
+    steps = 0
+    def budget():
+        nonlocal steps
+        steps += 100
+        return int(steps > 1000)
+    conn.set_progress_handler(budget, 100)
+    try:
+        assert repo.get_latest_agg_trade_id(conn, SYMBOL) == 10000
+        assert repo.get_trade_time_bounds(conn, SYMBOL) == (10, 100000)
+    finally:
+        conn.set_progress_handler(None, 0)
+
+
+def test_latest_id_preserves_symbol_filter_when_global_tail_is_another_symbol(conn):
+    with conn:
+        repo.upsert_agg_trades(conn, [make_trade(10, 1000, "1"),
+                                     dict(make_trade(11, 1100, "2"), symbol="OTHER")])
+    assert repo.get_latest_agg_trade_id(conn, SYMBOL) == 10
+    assert repo.get_latest_agg_trade_id(conn, "OTHER") == 11
+    assert repo.get_latest_agg_trade_id(conn, "MISSING") is None
+    assert repo.get_trade_time_bounds(conn, "MISSING") == (None, None)

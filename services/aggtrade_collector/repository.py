@@ -60,6 +60,15 @@ def upsert_agg_trades(conn: sqlite3.Connection, trades: Sequence[Dict]) -> int:
 
 def get_latest_agg_trade_id(conn: sqlite3.Connection, symbol: str) -> "Optional[int]":
     """库内该品种最大 agg_trade_id，空表返回 None（续传定位，§1.4）。"""
+    # 单品种库的主键尾部可直接定位；带 symbol 的 MAX 会扫描整个时间索引。
+    # 仍校验品种，其他品种的尾行不能成为本品种续传游标。
+    tail = conn.execute(
+        "SELECT agg_trade_id, symbol FROM agg_trades ORDER BY agg_trade_id DESC LIMIT 1"
+    ).fetchone()
+    if tail is None:
+        return None
+    if tail[1] == symbol:
+        return tail[0]
     row = conn.execute(
         "SELECT MAX(agg_trade_id) FROM agg_trades WHERE symbol = ?", (symbol,)
     ).fetchone()
@@ -68,9 +77,13 @@ def get_latest_agg_trade_id(conn: sqlite3.Connection, symbol: str) -> "Optional[
 
 def get_trade_time_bounds(conn: sqlite3.Connection, symbol: str):
     """返回该品种逐笔的 (min_trade_time_ms, max_trade_time_ms)，空表返回 (None, None)。"""
+    # 分别定位联合索引的两端，避免合并 MIN/MAX 导致全量历史扫描。
     row = conn.execute(
-        "SELECT MIN(trade_time_ms), MAX(trade_time_ms) FROM agg_trades WHERE symbol = ?",
-        (symbol,),
+        "SELECT (SELECT trade_time_ms FROM agg_trades WHERE symbol=? "
+        "ORDER BY trade_time_ms LIMIT 1), "
+        "(SELECT trade_time_ms FROM agg_trades WHERE symbol=? "
+        "ORDER BY trade_time_ms DESC LIMIT 1)",
+        (symbol, symbol),
     ).fetchone()
     return row[0], row[1]
 
