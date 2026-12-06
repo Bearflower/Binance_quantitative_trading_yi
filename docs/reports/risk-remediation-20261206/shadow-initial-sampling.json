@@ -1,0 +1,51 @@
+{
+  "account_identities": [
+    [
+      "default",
+      "84233b39ff2a954c317969484a2aade2920deeab4567c82ca21c751f4601d0d3"
+    ]
+  ],
+  "distinct_observation_times": 5,
+  "duplicate_count": 0,
+  "end_ms": 1796517960000,
+  "failure_reasons": [],
+  "financial_evidence_verified": false,
+  "gaps_over_300_seconds": [],
+  "generated_at_ms": 1796517970219,
+  "insufficient_reasons": [
+    "requested_window_too_short",
+    "observed_span_too_short"
+  ],
+  "intervals": {
+    "count": 6,
+    "maximum_seconds": 62.962,
+    "observed_p99_seconds": 62.962,
+    "p99_seconds": 62.962,
+    "percentile_method": "nearest_rank_including_boundaries"
+  },
+  "invalid_sample_count": 0,
+  "invalid_samples": [],
+  "limitations": [
+    "raw_facts_pending_financial_verification",
+    "sparse_risk_health_cannot_prove_attribution_availability",
+    "latest_only_observation_health_may_omit_prior_failures"
+  ],
+  "minimum_hours": 24,
+  "observed_span_hours": 0.06661194444444445,
+  "requested_duration_hours": 0.08149555555555556,
+  "risk_health": {
+    "complete_success_telemetry": false,
+    "record_count": 0,
+    "records": [],
+    "statuses": {},
+    "transport_failure_count": 0,
+    "transport_failures": [],
+    "unreadable_records": []
+  },
+  "schema_version": 1,
+  "scope": "raw_classic_observation_sampling_only",
+  "start_ms": 1796517666616,
+  "status": "insufficient",
+  "timestamp_comparison": "no_cross_timestamp_balance_equality_claim",
+  "valid_sample_count": 5
+}

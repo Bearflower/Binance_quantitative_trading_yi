@@ -1,6 +1,6 @@
 """Append-only raw algo-history capture, deliberately NOT a reusable cache.
 
-An allAlgoOrders creation-time window can contain live orders whose actual order
+An allAlgoOrders history query window can contain live orders whose actual order
 ID appears later. Terminal returned rows (or an empty list) do not establish that
 all relevant orders were observed. Until those exchange semantics are proven,
 these records never grant coverage, cache reuse, or attribution cursor progress.
