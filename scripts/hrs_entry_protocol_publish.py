@@ -63,6 +63,38 @@ def _snapshot(session, account):
             ('events','runtime_event','t.id'), ('transports','transport_receipt','t.receipt_id'))) + '))')
 
 
+def _observation_snapshot(session, account):
+    """Only observer inputs; certificate prefixes are read separately under Tx2."""
+    account = quote(account)
+    def rows(table, extra=''):
+        return ("(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.id),'[]'::jsonb) "
+                'FROM trading.' + table + ' t WHERE account_id=' + account + extra + ')')
+    return session.query_json("/* hrs:observation-snapshot */ SELECT jsonb_build_object("
+        "'observed_at',clock_timestamp(),'facts'," + rows('entry_activity_source_fact', " AND kind='capture_boundary'") +
+        ",'runtime',jsonb_build_object('admissions'," + rows('entry_protocol_runtime_admission') +
+        ",'events'," + rows('entry_protocol_runtime_event') + '))')
+
+
+def _same_terminal_stop(admission, events, descriptor, *, account, cutoff_ms):
+    """Deduplicate a current stop only after validating the full raw history."""
+    stop = validated_terminal_stop(admission, events, account_id=account, cutoff_ms=cutoff_ms)
+    if stop is None or stop != _ms(descriptor['finished_at']):
+        return False
+    # Reobserving the same Docker state changes only the observation timestamp.
+    # Every other descriptor field, including restart/start/finish, must agree.
+    def fingerprint(actual):
+        return digest({k:v for k,v in actual.items() if k != 'observed_at'})
+    expected = fingerprint(descriptor)
+    for event in events:
+        if event.get('kind') != 'stopped' or _ms(event['observed_at']) > cutoff_ms:
+            continue
+        payload = event.get('payload')
+        actual = payload.get('runtime_metadata') if isinstance(payload, dict) else None
+        if isinstance(actual, dict) and fingerprint(actual) == expected:
+            return True
+    return False
+
+
 def _profile(facts, account, boundary_id):
     candidates = [f for f in facts if f['account_id'] == account and f['kind'] == 'capture_boundary'
                   and f['payload'].get('source_version') == VERSION]
@@ -112,8 +144,15 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
     p, runtime = boundary['payload'], snapshot['runtime']
     now = snapshot['observed_at']
     admissions = runtime['admissions']
+    # Group rather than repeatedly scanning the full history. Every raw row is
+    # retained for strict stop validation and contrary live evidence checks.
+    by_runtime = {}
+    for event in runtime['events']:
+        by_runtime.setdefault((str(event.get('slot_id')), event.get('generation')), []).append(event)
+    def events_for(a):
+        return by_runtime.get((str(a['slot_id']), a['generation']), [])
     def last_seen(a):
-        times = [_ms(a['admitted_at'])] + [_ms(e['event_time']) for e in runtime['events']
+        times = [_ms(a['admitted_at'])] + [_ms(e['event_time']) for e in events_for(a)
             if e['slot_id'] == a['slot_id'] and e['generation'] == a['generation'] and e['kind'] == 'observed']
         return max(times)
     try:
@@ -129,13 +168,15 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
     for a in admissions:
         d = by_id.get(a['container_id'])
         prior_negative = any(e['slot_id'] == a['slot_id'] and e['generation'] == a['generation']
-            and e['kind'] in ('missing','source_denied','continuity_gap') for e in runtime['events'])
+            and e['kind'] in ('missing','source_denied','continuity_gap') for e in events_for(a))
         if d is None:
-            if validated_terminal_stop(a, runtime['events'], account_id=account, cutoff_ms=_ms(now)) is not None:
+            if validated_terminal_stop(a, events_for(a), account_id=account, cutoff_ms=_ms(now)) is not None:
                 continue
             _event(session, account, a, 'missing', now, start_ms=last_seen(a)); denied=True;continue
         if not d['running']:
             if d['restart_disabled']:
+                if _same_terminal_stop(a, events_for(a), d, account=account, cutoff_ms=_ms(now)):
+                    continue
                 _event(session, account, a, 'stopped', now, runtime=d)
             else:
                 _event(session, account, a, 'continuity_gap', now, start_ms=last_seen(a), runtime=d);denied=True
@@ -163,7 +204,7 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
         if previous:
             stopped = by_id.get(previous['container_id'])
             if stopped is None:
-                finish = validated_terminal_stop(previous, runtime['events'], account_id=account, cutoff_ms=_ms(now))
+                finish = validated_terminal_stop(previous, events_for(previous), account_id=account, cutoff_ms=_ms(now))
                 if finish is None or finish > _ms(d['started_at']):
                     denied=True;continue
             elif (stopped['running'] or not stopped['restart_disabled']
@@ -214,7 +255,7 @@ def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False
         if invalid_interval or type(max_observation_gap_ms) is not int or max_observation_gap_ms <= 0:
             return blocked('invalid_or_unsettled_horizon')
         with session.transaction(account_id):
-            first = _snapshot(session, account_id)
+            first = _observation_snapshot(session, account_id)
             boundary = _profile(first['facts'], account_id, boundary_id)
             denied = _observe(session, host, first, boundary, account_id, max_observation_gap_ms)
         if denied:

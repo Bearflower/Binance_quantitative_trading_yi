@@ -39,7 +39,7 @@ class DB:
     def query_json(self,sql):
         self.calls.append(('query',sql))
         if 'hrs:runtime-audit' in sql or 'hrs:capture-audit' in sql:return {'healthy':self.audit}
-        if 'hrs:snapshot' in sql:return dict(facts=copy.deepcopy(self.facts),runtime=copy.deepcopy(self.runtime),observed_at=self.now)
+        if 'hrs:snapshot' in sql or 'hrs:observation-snapshot' in sql:return dict(facts=copy.deepcopy(self.facts),runtime=copy.deepcopy(self.runtime),observed_at=self.now)
         if 'hrs:existing-certificate' in sql:return self.existing
         raise AssertionError(sql)
     def execute(self,sql):self.calls.append(('execute',sql))
@@ -295,3 +295,54 @@ def test_missing_retired_container_with_later_live_negative_cannot_reuse_stop():
     db=DB(f,r)
     assert m._observe(db,Host([d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000)=='runtime_continuity_unproven'
     assert any("E'missing'" in sql for kind,sql in db.calls if kind=='execute')
+
+
+def test_observation_fence_does_not_load_unrelated_intents_or_certificate_prefix():
+    m=module();f,r,d=fixture();db=DB(f,r)
+    assert run(m,db,d)['status']=='PUBLISHED'
+    queries=[sql for kind,sql in db.calls if kind=='query']
+    observation=[sql for sql in queries if 'hrs:observation-snapshot' in sql]
+    assert len(observation)==1
+    assert "kind='capture_boundary'" in observation[0]
+    for unused in ("'intent'","'legacy_intent'","'intent_state'","'protocol_window'",'entry_protocol_boot_claim','entry_protocol_transport_receipt'):
+        assert unused not in observation[0]
+    # Observation still receives ALL immutable lifecycle rows, not a latest-row
+    # summary that could hide a forged stop or later contrary live evidence.
+    assert 'entry_protocol_runtime_event' in observation[0]
+    assert 'LIMIT' not in observation[0] and 'DISTINCT' not in observation[0]
+    assert len([sql for sql in queries if '/* hrs:snapshot */' in sql])==1
+
+
+def test_repeated_identical_validated_stopped_descriptor_does_not_append_again():
+    m=module();f,r,d=stopped_predecessor_fixture();db=DB(f,r)
+    old=copy.deepcopy(r['events'][0]['payload']['runtime_metadata'])
+    old['observed_at']=db.now
+    original=copy.deepcopy(r['events'])
+    assert m._observe(db,Host([old,d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000) is None
+    assert not any("E'stopped'" in sql for k,sql in db.calls if k=='execute')
+    assert r['events']==original
+
+
+@pytest.mark.parametrize('change',['restart_count','started_at','finished_at','host_boot_id','daemon_epoch'])
+def test_changed_stopped_descriptor_is_never_deduplicated(change):
+    m=module();f,r,d=stopped_predecessor_fixture();db=DB(f,r)
+    old=copy.deepcopy(r['events'][0]['payload']['runtime_metadata']);old['observed_at']=db.now
+    if change=='restart_count':old[change]=1
+    if change=='started_at':old[change]='2026-01-01T00:00:00.5Z'
+    if change=='finished_at':old[change]='2026-01-01T00:00:02Z'
+    if change=='host_boot_id':old[change]=str(UUID(int=99))
+    if change=='daemon_epoch':old[change]='a'*64
+    m._observe(db,Host([old,d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000)
+    assert any("E'stopped'" in sql for k,sql in db.calls if k=='execute')
+
+
+def test_stopped_dedupe_preserves_later_contrary_live_proof_denial():
+    m=module();f,r,d=stopped_predecessor_fixture();stop=r['events'][0];a=r['admissions'][0];db=DB(f,r)
+    old=copy.deepcopy(stop['payload']['runtime_metadata']);old['observed_at']=db.now
+    r['events'].append(dict(stop,id=3,kind='continuity_gap',event_time='2026-01-01T00:00:02Z',
+        observed_at='2026-01-01T00:00:02Z',event_key='e'*64,payload=dict(container_id=a['container_id'],
+        runtime_metadata=dict(a['runtime_metadata'],running=True,restart_disabled=False))))
+    assert m.validated_terminal_stop(a,r['events'],account_id='default',cutoff_ms=m._ms(db.now)) is None
+    m._observe(db,Host([old,d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000)
+    assert any("E'stopped'" in sql for k,sql in db.calls if k=='execute')
+    assert m.validated_terminal_stop(a,r['events'],account_id='default',cutoff_ms=m._ms(db.now)) is None
