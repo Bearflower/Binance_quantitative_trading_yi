@@ -1,0 +1,20 @@
+{
+  "checked_ms": 1796516297965,
+  "gap": {
+    "start_ms": 1796362197231,
+    "end_ms": 1796362630769,
+    "duration_seconds": 433.538,
+    "consecutive_timeouts": 6
+  },
+  "deployed_source": "fb0007e6c1b7a1452278dd7a63c3c3de7d3ddcfa",
+  "observed_policy_transition": "2 -> 3; not written by this task",
+  "latest": {
+    "as_of_ms": 1796516287520,
+    "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+    "revision": 3,
+    "reasons": [],
+    "unresolved_gap": null,
+    "risk_and_attribution_receipts_match": true
+  },
+  "scope": "read-only diagnosis and implementation plan; no production mutation"
+}

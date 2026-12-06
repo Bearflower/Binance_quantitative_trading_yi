@@ -12,7 +12,7 @@ from ai_tuner.monitor.reduced_trial import BEIJING, assess_snapshot
 
 
 def config():
-    return {'account_risk': {'budget': {'account_id':'default','budget_id':'budget','max_snapshot_age_ms':120000}},
+    return {'account_risk': {'event_notifications_v2': True, 'budget': {'account_id':'default','budget_id':'budget','max_snapshot_age_ms':120000}},
             'capital_allocation': {'participating_strategies':['hrs'],'reserve_ratio':0.15,'rank_ratios':[0.85]}}
 
 
@@ -436,3 +436,145 @@ async def test_history_gap_and_stale_watermark_do_not_alternate_notifications(tm
     collect.return_value=dict(base,unresolved_sampling_gap_through_ms=1796462630769)
     clock[0]+=60
     await obj.sample_risk();obj.messenger.send_alert.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_policy_race_restarts_whole_capture_once(tmp_path,monkeypatch):
+    import shared.accounting.classic_attribution as a
+    from ai_tuner.monitor.classic_account_risk import ClassicPolicyChanged
+    obj=job(tmp_path);obj.classic=True
+    old=SimpleNamespace(receipt_sha256='a'*64,revision=2)
+    new=SimpleNamespace(receipt_sha256='b'*64,revision=3)
+    monkeypatch.setattr(m,'read_history_acceptance',AsyncMock(side_effect=[old,new]))
+    reconcile=AsyncMock(side_effect=[{'receipt_sha256':old.receipt_sha256},{'receipt_sha256':new.receipt_sha256}])
+    monkeypatch.setattr(a,'reconcile_classic_attribution',reconcile)
+    collect=AsyncMock(side_effect=[ClassicPolicyChanged(),{'status':'VERIFIED_WITH_ACCEPTED_HISTORY','reasons':[]}])
+    monkeypatch.setattr(m,'collect_classic_risk',collect)
+    r=await obj._capture_classic_risk(obj.budget)
+    assert r['status']=='VERIFIED_WITH_ACCEPTED_HISTORY'
+    assert collect.await_count==2 and reconcile.await_count==2
+    assert collect.await_args_list[1].kwargs['expected_receipt_sha256']==new.receipt_sha256
+
+
+def test_classic_observation_shadow_is_independent_minute_job(tmp_path):
+    obj=job(tmp_path);obj.classic=True
+    calls=[]
+    m.register_evidence_jobs(SimpleNamespace(add_job=lambda *a,**kw:calls.append((a,kw))),obj)
+    shadow=[(a,k) for a,k in calls if k['id']=='classic_observation_shadow']
+    assert len(shadow)==1 and shadow[0][1]['minutes']==1
+    assert shadow[0][1]['max_instances']==1
+
+
+@pytest.mark.asyncio
+async def test_event_collection_restarts_retries_failed_new_issue_and_preserves_gap(tmp_path, monkeypatch):
+    clock=[1000.0]
+    monkeypatch.setattr(m.time,'time',lambda:clock[0])
+    gap=dict(status='BLOCKED_DATA',reasons=['classic_sampling_gap'],unresolved_sampling_gap_through_ms=1234)
+    obj=job(tmp_path)
+    await obj._notify_risk(gap)
+    checkpoint=json.loads((tmp_path/'account-risk-incident.json').read_text())
+    assert checkpoint['version']==2
+    assert '事件编号' in obj.messenger.send_alert.await_args.args[1]
+    clock[0]+=60
+    await obj._notify_risk(dict(status='BLOCKED_DATA',reasons=['classic_risk_collection_failed:TimeoutError']))
+    obj=job(tmp_path)
+    mixed=dict(gap,reasons=['classic_sampling_gap','account_identity_mismatch'])
+    obj.messenger.send_alert.return_value=False
+    await obj._notify_risk(mixed)
+    obj.messenger.send_alert.return_value=True
+    await obj._notify_risk(mixed)
+    assert obj.messenger.send_alert.await_count==2
+    assert obj.messenger.send_alert.await_args_list[0].args==obj.messenger.send_alert.await_args_list[1].args
+    await obj._notify_risk(gap)
+    assert obj.messenger.send_alert.await_count==2
+
+
+@pytest.mark.asyncio
+async def test_notice_lock_skips_competing_sender_without_blocking_event_loop(tmp_path):
+    import asyncio
+    obj=job(tmp_path);other=job(tmp_path)
+    entered=asyncio.Event();release=asyncio.Event()
+    async def send(*args,**kwargs):
+        entered.set()
+        await release.wait()
+        return True
+    obj.messenger.send_alert.side_effect=send
+    risk=dict(status='BLOCKED_DATA',reasons=['account_identity_mismatch'])
+    first=asyncio.create_task(obj._notify_risk(risk))
+    await entered.wait()
+    try:
+        await asyncio.wait_for(other._notify_risk(risk),.2)
+        other.messenger.send_alert.assert_not_awaited()
+    finally:
+        release.set()
+        await first
+    await other._notify_risk(risk)
+    other.messenger.send_alert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_many_recovered_issues_send_one_account_recovery(tmp_path,monkeypatch):
+    clock=[1000.0]
+    monkeypatch.setattr(m.time,'time',lambda:clock[0])
+    obj=job(tmp_path)
+    await obj._notify_risk(dict(status='BLOCKED_DATA',reasons=['account_identity_mismatch','owner_conflict']))
+    assert obj.messenger.send_alert.await_count==2
+    for _ in range(2):
+        clock[0]+=60
+        await obj._notify_risk(dict(status='VERIFIED',reasons=[]))
+    assert obj.messenger.send_alert.await_count==3
+    checkpoint=json.loads((tmp_path/'account-risk-incident.json').read_text())
+    assert all(row['recovery_delivered'] for row in checkpoint['incidents'].values())
+
+
+@pytest.mark.asyncio
+async def test_send_exception_preserves_pending_receipt_and_releases_lock(tmp_path):
+    obj=job(tmp_path)
+    obj.messenger.send_alert.side_effect=RuntimeError('transport')
+    risk=dict(status='BLOCKED_DATA',reasons=['account_identity_mismatch'])
+    with pytest.raises(RuntimeError,match='transport'):
+        await obj._notify_risk(risk)
+    checkpoint=json.loads((tmp_path/'account-risk-incident.json').read_text())
+    assert not next(iter(checkpoint['incidents'].values()))['fault_delivered']
+    other=job(tmp_path)
+    await other._notify_risk(risk)
+    other.messenger.send_alert.assert_awaited_once()
+    health=[json.loads(path.read_text()) for path in (tmp_path/'risk-health').rglob('*.json')]
+    assert any(not row['notice_delivered'] for row in health)
+
+
+@pytest.mark.asyncio
+async def test_v1_checkpoint_migrates_in_place_without_resending_gap(tmp_path):
+    from ai_tuner.monitor.risk_incidents import notification_signature
+    risk=dict(status='BLOCKED_DATA',reasons=['classic_sampling_gap'],unresolved_sampling_gap_through_ms=1234)
+    (tmp_path/'account-risk-incident.json').write_text(json.dumps(dict(version=1,active_alert=True,
+        alert_signature=notification_signature(risk),last_delivered_ms=1000)))
+    obj=job(tmp_path)
+    await obj._notify_risk(risk)
+    obj.messenger.send_alert.assert_not_awaited()
+    checkpoint=json.loads((tmp_path/'account-risk-incident.json').read_text())
+    assert checkpoint['version']==2 and checkpoint['migrated_from_version']==1
+
+
+@pytest.mark.asyncio
+async def test_shadow_rollout_defaults_to_current_notification_path(tmp_path,monkeypatch):
+    obj=job(tmp_path);obj.config['account_risk'].pop('event_notifications_v2')
+    legacy=AsyncMock();candidate=AsyncMock()
+    monkeypatch.setattr(obj,'_notify_risk_v1',legacy);monkeypatch.setattr(obj,'_notify_risk_v2',candidate)
+    await obj._notify_risk({'status':'BLOCKED_DATA'})
+    legacy.assert_awaited_once();candidate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_attribution_policy_change_restarts_pinned_capture_once(tmp_path,monkeypatch):
+    import shared.accounting.classic_attribution as a
+    obj=job(tmp_path);obj.classic=True
+    policy=SimpleNamespace(receipt_sha256='b'*64,revision=3)
+    monkeypatch.setattr(m,'read_history_acceptance',AsyncMock(return_value=policy))
+    reconcile=AsyncMock(side_effect=[a.ClassicAttributionBlocked('classic_acceptance_changed'),{}])
+    monkeypatch.setattr(a,'reconcile_classic_attribution',reconcile)
+    collect=AsyncMock(return_value={'status':'VERIFIED_WITH_ACCEPTED_HISTORY'})
+    monkeypatch.setattr(m,'collect_classic_risk',collect)
+    result=await obj._capture_classic_risk(obj.budget)
+    assert result['status']=='VERIFIED_WITH_ACCEPTED_HISTORY' and reconcile.await_count==2
+    collect.assert_awaited_once()

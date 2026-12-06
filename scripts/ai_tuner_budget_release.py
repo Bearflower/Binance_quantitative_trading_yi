@@ -108,6 +108,40 @@ def use_risk_evidence_plan():
                    'scripts/deploy_full_regression.py','scripts/full_regression_build.py')
 
 
+RISK_OBSERVATION_PLAN = Path('deployment/risk-observation-shadow/plan.json')
+RISK_OBSERVATION_NEW_FILE = 'ai_tuner/monitor/classic_observation.py'
+
+
+def use_risk_observation_shadow_plan():
+    global TARGETS, PLAN_PATH, BUNDLE_FILES
+    use_risk_evidence_plan()  # retain durable HRS generation and rollback guards
+    paths = ('ai_tuner/monitor/evidence_jobs.py', 'ai_tuner/monitor/risk_incidents.py',
+             'ai_tuner/monitor/classic_account_risk.py', RISK_OBSERVATION_NEW_FILE,
+             'ai_tuner/engine/request_budget.py')
+    TARGETS = {name: (container, paths, repo) for name, (container, _, repo) in TARGETS.items()}
+    PLAN_PATH = RISK_OBSERVATION_PLAN
+    BUNDLE_FILES = (str(PLAN_PATH), 'scripts/ai_tuner_budget_release.py', *paths, *AUDIT_FILES,
+                   'deployment/daily-dec5/activate.py', 'deployment/ai-tuner-risk-alerts/activate.py',
+                   'scripts/deploy_full_regression.py', 'scripts/full_regression_build.py')
+
+
+def allowed_absent_predecessor(path, expected):
+    return (PLAN_PATH == RISK_OBSERVATION_PLAN and path == RISK_OBSERVATION_NEW_FILE
+            and expected is None)
+
+
+def verify_previous_sources(row):
+    for path, expected in row['previous_hashes'].items():
+        if allowed_absent_predecessor(path, expected):
+            # Both predicates are required: a dangling symlink is not absence.
+            run('docker', 'exec', row['container'], 'sh', '-c',
+                'test ! -e /app/'+path+' && test ! -L /app/'+path)
+        else:
+            require(valid_sha(expected), 'diagnostic predecessor hashes missing')
+            actual = run('docker', 'exec', row['container'], 'sha256sum', '/app/'+path).split()[0]
+            require(actual == expected, 'diagnostic source drift')
+
+
 UID_PROFILE = False
 UID_CONTAINERS = {
     'ai-tuner': 'ai-tuner',
@@ -300,7 +334,7 @@ def validate_plan(doc):
         expected = {}
         require(row.get('environment') == expected, 'environment scope mismatch')
         modules = [path[:-3].replace('/', '.') for path in paths if path.endswith('.py')]
-        if row['name'] == 'hrs' and PLAN_PATH == Path('deployment/risk-evidence-notices/plan.json'):
+        if row['name'] == 'hrs' and PLAN_PATH in (Path('deployment/risk-evidence-notices/plan.json'), RISK_OBSERVATION_PLAN):
             # This service carries monitor sources, but does not run the AI scheduler.
             # Compile both; import the dependency-free notification module.
             modules = ['ai_tuner.monitor.risk_incidents']
@@ -316,7 +350,8 @@ def validate_plan(doc):
                     'unapproved code mount override')
         if DIAGNOSTIC_PROFILE:
             require(set(row.get('previous_hashes', {})) == set(paths)
-                    and all(valid_sha(v) for v in row['previous_hashes'].values()), 'diagnostic predecessor hashes missing')
+                    and all(valid_sha(v) or allowed_absent_predecessor(p, v)
+                            for p, v in row['previous_hashes'].items()), 'diagnostic predecessor hashes missing')
         if UID_PROFILE:
             require(valid_sha(row.get('previous_sha256')) and valid_sha(row.get('expected_sha256')), 'UID source pins missing')
     return doc
@@ -528,7 +563,8 @@ def prepare(name, output, source, deploy_id):
     (output / 'app/VERSION').write_text(f'GIT_SHA={source}\nDEPLOY_ID={deploy_id}\nBUILD_RUN_ID={os.environ["GITHUB_RUN_ID"]}\n')
     checks = ''
     if DIAGNOSTIC_PROFILE:
-        checks = ''.join('RUN test "$(sha256sum /app/'+path+' | cut -d\' \' -f1)" = '+sha+'\n'
+        checks = ''.join(('RUN test ! -e /app/'+path+' && test ! -L /app/'+path+'\n'
+                          if allowed_absent_predecessor(path, sha) else 'RUN test "$(sha256sum /app/'+path+' | cut -d\' \' -f1)" = '+sha+'\n')
                          for path, sha in target['previous_hashes'].items())
     (output / 'Dockerfile').write_text(f'FROM {target["base"]}\n'+checks+f'COPY app/ /app/\nLABEL org.opencontainers.image.revision={source}\n')
     private_write(output / 'receipt.json', dict(target, source=source, deploy_id=deploy_id, hashes=hashes))
@@ -719,9 +755,7 @@ class Release:
             require(old['Id'] == row['old_id'] and old['Image'] == row['old_image'] and old['State']['Running'], 'predecessor changed')
             if DIAGNOSTIC_PROFILE:
                 require(old['State'].get('Health', {}).get('Status') == 'healthy', 'predecessor unhealthy')
-                for path, expected in row['previous_hashes'].items():
-                    actual = run('docker', 'exec', row['container'], 'sha256sum', '/app/'+path).split()[0]
-                    require(actual == expected, 'diagnostic source drift')
+                verify_previous_sources(row)
             if UID_PROFILE:
                 actual = run('docker', 'exec', row['container'], 'sha256sum', '/app/'+UID_FILE).split()[0]
                 require(actual == row['previous_sha256'], 'live UID source drift')
@@ -1038,9 +1072,12 @@ def main():
     profiles.add_argument('--uid-prewarm', action='store_true')
     profiles.add_argument('--collector-diagnostics', action='store_true')
     profiles.add_argument('--risk-evidence-notices', action='store_true')
+    profiles.add_argument('--risk-observation-shadow', action='store_true')
     args = parser.parse_args()
     if args.uid_prewarm:
         use_uid_prewarm_plan()
+    elif args.risk_observation_shadow:
+        use_risk_observation_shadow_plan()
     elif args.risk_evidence_notices:
         use_risk_evidence_plan()
     elif args.collector_diagnostics:

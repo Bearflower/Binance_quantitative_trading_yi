@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "inventory_sha256": "e504e349b87fd81ffec4d76fe05accf3cdaf2369c00129f44265d81a2455a0e2",
+  "targets": [
+    {
+      "name": "ai-tuner",
+      "container": "ai-tuner",
+      "old_id": "942418621fee7c5455f1d27c3a268eae67b0e75f91f94bd00f516443539f782c",
+      "old_image": "sha256:1bd9268fa2f0c5a0f00a356027b77fe01d98b8207681d1cf3f315914df8ea1ed",
+      "base": "ghcr.io/bearflower/trading-ai-tuner@sha256:1bd9268fa2f0c5a0f00a356027b77fe01d98b8207681d1cf3f315914df8ea1ed",
+      "repository": "ghcr.io/bearflower/trading-ai-tuner",
+      "files": [
+        "ai_tuner/monitor/evidence_jobs.py",
+        "ai_tuner/monitor/risk_incidents.py",
+        "ai_tuner/monitor/classic_account_risk.py",
+        "ai_tuner/monitor/classic_observation.py",
+        "ai_tuner/engine/request_budget.py"
+      ],
+      "previous_hashes": {
+        "ai_tuner/monitor/evidence_jobs.py": "9d31c01274a9ddf425663d2f664002c5b7097c5cebe8a4b2f0e8551f6d1f63ec",
+        "ai_tuner/monitor/risk_incidents.py": "0737fe684dcab37481e88f495511c3c0a946489cffafab1ea82e53ca6bbee827",
+        "ai_tuner/monitor/classic_account_risk.py": "2045eb7d2d68510efce54ed18d97cbc05f3415be980f05849b0ca46966224afc",
+        "ai_tuner/monitor/classic_observation.py": null,
+        "ai_tuner/engine/request_budget.py": "65e69bd8457af3dd1f493fee7e0c084923b372a8ebd1460c8450fab5600275f9"
+      },
+      "modules": [
+        "ai_tuner.monitor.evidence_jobs",
+        "ai_tuner.monitor.risk_incidents",
+        "ai_tuner.monitor.classic_account_risk",
+        "ai_tuner.monitor.classic_observation",
+        "ai_tuner.engine.request_budget"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "hrs",
+      "container": "trading_system-hrs",
+      "old_id": "54de7087735a30a29d3fea4a84adb6f7dbe9092bd89002273225a83eff7d2ef3",
+      "old_image": "sha256:a47f263d472d3f5b8d46a7a80e70539a00fc3d3838c7b09652df094c6c52744e",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:a47f263d472d3f5b8d46a7a80e70539a00fc3d3838c7b09652df094c6c52744e",
+      "repository": "ghcr.io/bearflower/trading-hrs",
+      "files": [
+        "ai_tuner/monitor/evidence_jobs.py",
+        "ai_tuner/monitor/risk_incidents.py",
+        "ai_tuner/monitor/classic_account_risk.py",
+        "ai_tuner/monitor/classic_observation.py",
+        "ai_tuner/engine/request_budget.py"
+      ],
+      "previous_hashes": {
+        "ai_tuner/monitor/evidence_jobs.py": "9d31c01274a9ddf425663d2f664002c5b7097c5cebe8a4b2f0e8551f6d1f63ec",
+        "ai_tuner/monitor/risk_incidents.py": "0737fe684dcab37481e88f495511c3c0a946489cffafab1ea82e53ca6bbee827",
+        "ai_tuner/monitor/classic_account_risk.py": "2045eb7d2d68510efce54ed18d97cbc05f3415be980f05849b0ca46966224afc",
+        "ai_tuner/monitor/classic_observation.py": null,
+        "ai_tuner/engine/request_budget.py": "65e69bd8457af3dd1f493fee7e0c084923b372a8ebd1460c8450fab5600275f9"
+      },
+      "modules": [
+        "ai_tuner.monitor.risk_incidents"
+      ],
+      "environment": {}
+    }
+  ]
+}

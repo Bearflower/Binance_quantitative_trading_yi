@@ -201,6 +201,11 @@ def apply_attribution_gate(result, attribution):
             and result['as_of_ms'] - attribution['coverage_end_ms'] > MAX_AGE_MS):
         attribution = dict(attribution, ready=False,
             reason='classic_native_watermark_stale', pending=['classic_native_watermark_stale'])
+    if (isinstance(attribution, dict)
+            and attribution.get('account_id') == result['account_id']
+            and isinstance(attribution.get('receipt_sha256'), str)
+            and attribution['receipt_sha256'] != result['acceptance_sha256']):
+        result['reasons'] = [*result.get('reasons', []), 'classic_policy_revision_changed']
     result['income_attribution'] = attribution
     end = attribution.get('coverage_end_ms') if isinstance(attribution, dict) else None
     if (not isinstance(attribution, dict) or attribution.get('ready') is not True
@@ -233,13 +238,19 @@ async def restore_sampling_gap_boundary(conn, prior):
     return dict(prior, unresolved_sampling_gap_through_ms=actual)
 
 
-async def collect_classic_risk(db, client, account='default', *, attribution=None):
+class ClassicPolicyChanged(ValueError):
+    """A pinned approval changed before the observation could commit."""
+
+
+async def collect_classic_risk(db, client, account='default', *, attribution=None, expected_receipt_sha256=None):
     """Collect only GET facts; append risk state atomically, preserving PM storage."""
     from shared.accounting.history_tolerance import read_history_acceptance
     from ai_tuner.monitor.account_risk import classic_budget_block
     policy = await read_history_acceptance(db, account)
     if policy is None:
         return classic_budget_block(account)
+    if expected_receipt_sha256 is not None and policy.receipt_sha256 != expected_receipt_sha256:
+        raise ClassicPolicyChanged('classic_policy_revision_changed')
     if (not isinstance(client, ReadOnlyBinanceClient) or client.use_unified_account or client.testnet
             or client.base_url.rstrip('/') != 'https://fapi.binance.com'):
         raise ValueError('classic_readonly_production_client_required')
@@ -257,7 +268,7 @@ async def collect_classic_risk(db, client, account='default', *, attribution=Non
             breaches = [payload(row) for row in await conn.fetch('SELECT payload FROM trading.account_risk_breach WHERE account_id=$1', account)]
             now_policy = await read_history_acceptance(conn, account)
             if now_policy is None or now_policy.receipt_sha256 != policy.receipt_sha256:
-                raise ValueError('classic_policy_changed_during_capture')
+                raise ClassicPolicyChanged('classic_policy_revision_changed')
             start_ms = int(policy.classic_flat_at.timestamp()*1000)
             cursor = prior['as_of_ms'] if prior else start_ms
             if int(time.time()*1000)-cursor > 89*86400000:
@@ -291,6 +302,9 @@ async def collect_classic_risk(db, client, account='default', *, attribution=Non
                 exchange_account_initial_margin_usd=str(second.get('totalInitialMargin', '0')))
             result = apply_attribution_gate(assess_classic_risk(policy, observation, prior, breaches), attribution)
             result['exchange_account_initial_margin_usd'] = observation['exchange_account_initial_margin_usd']
+            final_policy = await read_history_acceptance(conn, account)
+            if final_policy is None or final_policy.receipt_sha256 != policy.receipt_sha256:
+                raise ClassicPolicyChanged('classic_policy_revision_changed')
             if result['financial_evidence_verified']:
                 await conn.execute('INSERT INTO trading.classic_account_risk_point (account_id,policy_revision,sample_time_ms,payload) VALUES ($1,$2,$3,$4::jsonb)', account, policy.revision, as_of, canonical(result))
             return result

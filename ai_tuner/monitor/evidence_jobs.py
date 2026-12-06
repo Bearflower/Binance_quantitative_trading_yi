@@ -61,11 +61,13 @@ class EvidenceJobs:
             raise ValueError('reviewed budget covers only default PM')
 
     def latest_risk(self):
-        if self.classic and self._classic_policy is None:
-            return classic_budget_block(self.budget['account_id'])
         risk = {}
         try:
             risk = json.loads((self.state_dir / 'account-risk-latest.json').read_text())
+            # A cold start may lack policy but must retain an account-matching
+            # safety latch. Never restore readiness without the active approval.
+            if self.classic and self._classic_policy is None:
+                raise ValueError('classic acceptance unavailable')
             if (not isinstance(risk, dict) or risk.get('account_id') != self.budget['account_id']
                     or risk.get('budget_id') != (f"{self.budget['account_id']}-classic-{self._classic_policy.revision}" if self.classic else self.budget['budget_id'])):
                 raise ValueError('risk identity mismatch')
@@ -79,6 +81,8 @@ class EvidenceJobs:
             latched = (isinstance(risk, dict) and risk.get('account_id') == self.budget['account_id']
                        and (self.classic or risk.get('budget_id') == self.budget['budget_id'])
                        and (risk.get('known_breach') or risk.get('status') == 'SAFETY_REVIEW'))
+            if self.classic and self._classic_policy is None and not latched:
+                return classic_budget_block(self.budget['account_id'])
             return {'status': 'SAFETY_REVIEW' if latched else 'BLOCKED_DATA',
                     'known_breach': risk.get('known_breach') if latched else None, 'account_id': self.budget['account_id'],
                     'budget_id': self.budget['budget_id'], 'limit_ratio': '0.05',
@@ -131,14 +135,37 @@ class EvidenceJobs:
         return summary
 
     async def _capture_classic_risk(self, budget):
-        self._classic_policy = await read_history_acceptance(self.db, budget['account_id'])
-        attribution = None
-        if self._classic_policy is not None:
-            from shared.accounting.classic_attribution import reconcile_classic_attribution
-            attribution = await reconcile_classic_attribution(self.db, self.pm, acceptance=self._classic_policy)
-        return await collect_classic_risk(self.db, self.pm, budget['account_id'], attribution=attribution)
+        from ai_tuner.monitor.classic_account_risk import ClassicPolicyChanged
+        from shared.accounting.classic_attribution import ClassicAttributionBlocked, reconcile_classic_attribution
+        from ai_tuner.engine.request_budget import request_priority, BACKGROUND_PRIORITY
+        for attempt in range(2):
+            try:
+                self._classic_policy = await read_history_acceptance(self.db, budget['account_id'])
+                attribution = None
+                if self._classic_policy is not None:
+                    with request_priority(BACKGROUND_PRIORITY):
+                        attribution = await reconcile_classic_attribution(self.db, self.pm, acceptance=self._classic_policy)
+                return await collect_classic_risk(self.db, self.pm, budget['account_id'], attribution=attribution,
+                    expected_receipt_sha256=getattr(self._classic_policy, 'receipt_sha256', None))
+            except ClassicAttributionBlocked as exc:
+                # Only this exact internal code is a policy race; ownership or
+                # integrity failures must never be retried as revision changes.
+                if exc.args != ('classic_acceptance_changed',):
+                    raise
+                if attempt:
+                    raise ClassicPolicyChanged('classic_policy_revision_changed') from exc
+            except ClassicPolicyChanged:
+                if attempt:
+                    raise
 
     async def _notify_risk(self, summary):
+        # Shadow rollout keeps current production notices until structured
+        # attribution conflict identities and v2 migration pass review.
+        if self.config.get('account_risk', {}).get('event_notifications_v2') is True:
+            return await self._notify_risk_v2(summary)
+        return await self._notify_risk_v1(summary)
+
+    async def _notify_risk_v1(self, summary):
         """Financial gates consume the immediate snapshot, not this notice state."""
         attribution = summary.get('income_attribution') or {}
         details = sorted({str(r).split(':')[0] for r in attribution.get('pending', [])
@@ -207,6 +234,157 @@ class EvidenceJobs:
             digest = hashlib.sha256(json.dumps(health, sort_keys=True).encode()).hexdigest()[:12]
             day = datetime.fromtimestamp(now_ms/1000, BEIJING).date().isoformat()
             atomic_report(self.state_dir / 'risk-health' / day / f'{now_ms}-{digest}.json', health)
+
+    async def _notify_risk_v2(self, summary):
+        """Serialize local senders; financial gates still consume the snapshot.
+
+        The lock covers read/send/ack on the shared state mount. A remote webhook
+        may accept a send before a process dies: deterministic IDs allow auditing
+        such retries, but cannot provide remote exactly-once delivery.
+        """
+        import fcntl
+        from ai_tuner.monitor.risk_incidents import advance_events, delivered_event
+
+        attribution = summary.get('income_attribution') or {}
+        pending = list(attribution.get('pending') or []) + list(attribution.get('rejected') or [])
+        details = sorted({str(r).split(':')[0] for r in pending if isinstance(r, str)}
+                         | {str(r['reason']) for r in pending if isinstance(r, dict) and r.get('reason')}
+                         | ({str(attribution['reason'])} if attribution.get('reason') else set()))
+        symbols = sorted({str(r['symbol']) for r in pending if isinstance(r, dict) and r.get('symbol')}
+                         | ({str(attribution['symbol'])} if attribution.get('symbol') else set()))
+        checkpoint_path = self.state_dir / 'account-risk-incident.json'
+        lock_path = self.state_dir / 'account-risk-incident.lock'
+        if checkpoint_path.is_symlink() or checkpoint_path.parent.is_symlink() or lock_path.is_symlink():
+            raise ValueError('unsafe risk incident state path')
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        acquired = False
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+            except BlockingIOError:
+                return  # another sender owns the checkpoint; never block the loop
+            now_ms = int(time.time()*1000)
+            try:
+                checkpoint = json.loads(checkpoint_path.read_text())
+                if not isinstance(checkpoint, dict) or checkpoint.get('version') not in (1, 2):
+                    raise ValueError('invalid risk incident state')
+            except FileNotFoundError:
+                checkpoint = {}
+                previous = NotificationState(self.state_dir / 'account-risk-notified.json')._read()
+                if previous.get('signature'):
+                    old_signature = previous['signature']
+                    if json.loads(old_signature)[0] not in HEALTHY:
+                        stamp = int(datetime.fromisoformat(previous['delivered_at']).timestamp()*1000)
+                        checkpoint = dict(version=1, active_alert=True, alert_signature=old_signature,
+                                          last_delivered_ms=stamp, last_data_alert_ms=stamp)
+            checkpoint, events = advance_events(checkpoint, summary, now_ms)
+            # Persist observations before the first network await, even if send raises.
+            atomic_report(checkpoint_path, checkpoint)
+            sent_ids = []
+            try:
+                for event in (e for e in events if e['kind'] == 'fault'):
+                    event_id = f"{event['incident_id']}:{event['first_seen_ms']}:fault"
+                    first = datetime.fromtimestamp(event['first_seen_ms']/1000, BEIJING).isoformat()
+                    last = datetime.fromtimestamp(event['last_seen_ms']/1000, BEIJING).isoformat()
+                    duration = max(0, now_ms-event['first_seen_ms']) // 1000
+                    detail_text = (f"归因明细: {', '.join(details)}；交易对: {', '.join(symbols) or '未指定'}\n"
+                                   if details else '')
+                    if event['issue_type'] == 'classic_sampling_gap':
+                        followup = ('历史采样缺口仍未解决，需要证据补齐或按审批流程复审；新采样正常不能补回历史缺口。'
+                                    f"缺口范围: {json.dumps(event.get('detail'), ensure_ascii=False)}")
+                    elif event.get('transient'):
+                        followup = ('截止水位后出现新成交，本轮证据待追平；下次采样自动重验，持续阻断需复审。'
+                                    if details == ['post_cutoff_fill'] else '自动重试采集与归因；持续阻断需复审。')
+                    else:
+                        followup = '完整性或风险问题需复审；持续采样不代表问题已解除。'
+                    api_detail = (f"API 错误码: {summary['collection_error_code']}\n"
+                                  if 'collection_error_code' in summary else '')
+                    sent = await self.messenger.send_alert(
+                        '【AI Tuner 主账户回撤预算】',
+                        f"账户模式 {'经典合约' if self.classic else 'PM'}，网格另评\n结论: {summary['status']}\n"
+                        f"最大采样回撤: {summary.get('max_drawdown_ratio')}；预算: {summary.get('limit_ratio')}\n"
+                        f"证据问题: {event['issue_type']}\n事件编号: {event_id}\n"
+                        f"首次发现: {first}；最近观测: {last}；已持续: {duration} 秒\n"
+                        f'{detail_text}{api_detail}{followup}\n'
+                        '只读考核；本次通知不改变自动分配审批或其他门禁。',
+                        level='warning' if event.get('transient') else 'error')
+                    if sent:
+                        checkpoint = delivered_event(checkpoint, event, now_ms)
+                        atomic_report(checkpoint_path, checkpoint)
+                        sent_ids.append(event_id)
+                recoveries = [event for event in events if event['kind'] == 'recovery']
+                if recoveries:
+                    ids = [f"{event['incident_id']}:{event['first_seen_ms']}:recovery" for event in recoveries]
+                    sent = await self.messenger.send_alert(
+                        '【AI Tuner 主账户回撤预算恢复】',
+                        f"结论: {summary['status']}；连续两轮证据正常，此前阻断已解除\n"
+                        f"事件编号: {', '.join(ids)}\n"
+                        f"最大采样回撤: {summary.get('max_drawdown_ratio')}；预算: {summary.get('limit_ratio')}\n"
+                        '只读考核；不改变自动分配审批或其他门禁。', level='info')
+                    if sent:
+                        for event in recoveries:
+                            checkpoint = delivered_event(checkpoint, event, now_ms)
+                        atomic_report(checkpoint_path, checkpoint)
+                        sent_ids.extend(ids)
+            finally:
+                if summary['status'] not in HEALTHY or events:
+                    end = attribution.get('coverage_end_ms')
+                    kinds = sorted({event['kind'] for event in events})
+                    health = dict(observed_ms=now_ms, financial_as_of_ms=summary.get('as_of_ms'),
+                        status=summary['status'], reasons=summary.get('reasons', []),
+                        attribution_reasons=details, symbols=symbols,
+                        collection_error_code=summary.get('collection_error_code'), coverage_end_ms=end,
+                        watermark_age_ms=now_ms-end if type(end) is int else None,
+                        notice_event=kinds[0] if len(kinds) == 1 else (kinds or None),
+                        notice_delivered=bool(events) and len(sent_ids) == len(events),
+                        notice_event_ids=[f"{e['incident_id']}:{e['first_seen_ms']}:{e['kind']}" for e in events],
+                        notice_delivered_ids=sent_ids)
+                    digest = hashlib.sha256(json.dumps(health, sort_keys=True).encode()).hexdigest()[:12]
+                    day = datetime.fromtimestamp(now_ms/1000, BEIJING).date().isoformat()
+                    atomic_report(self.state_dir / 'risk-health' / day / f'{now_ms}-{digest}.json', health)
+        finally:
+            if acquired:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            os.close(descriptor)
+
+    async def sample_classic_observation(self):
+        """Shadow raw facts continue independently of attribution/risk timeouts."""
+        from ai_tuner.monitor.classic_observation import capture_classic_observation
+        from uuid import uuid4
+        started = int(time.time()*1000)
+        account = self.budget['account_id']
+        try:
+            binding = getattr(self, '_classic_observation_uid', None)
+            if binding is None:
+                policy = await asyncio.wait_for(
+                    read_history_acceptance(self.db, account), timeout=2)
+                if policy is None:
+                    raise ValueError('classic_history_acceptance_missing')
+                # Activation preserves the account UID across revisions. Cache only
+                # that immutable identity, never financial approval/readiness, so
+                # DB pool/lock failures cannot suppress subsequent raw facts.
+                binding = (account, policy.exchange_uid_sha256)
+                self._classic_observation_uid = binding
+            if binding[0] != account:
+                raise ValueError('classic_observation_account_binding_changed')
+            from ai_tuner.engine.request_budget import request_priority, OBSERVATION_PRIORITY
+            with request_priority(OBSERVATION_PRIORITY, deadline=time.monotonic() + 40):
+                return await asyncio.wait_for(capture_classic_observation(
+                    self.pm, self.state_dir, account_id=self.budget['account_id'],
+                    expected_uid_sha256=binding[1]), timeout=40)
+        except Exception as exc:
+            finished = int(time.time()*1000)
+            report = dict(status='BLOCKED_DATA', account_id=account,
+                          request_started_at_ms=started, observed_at_ms=finished,
+                          observed_ms=finished,
+                          reasons=['classic_observation_failed:' + type(exc).__name__])
+            day = datetime.fromtimestamp(finished/1000, BEIJING).date().isoformat()
+            atomic_report(self.state_dir / 'classic-observation-health' / day /
+                          f'{finished}-{uuid4().hex}.json', report)
+            atomic_report(self.state_dir / 'classic-observation-health.json', report)
+            return report
 
     async def sample_equity_valuation(self):
         sampled_at = datetime.now(BEIJING)
@@ -425,6 +603,11 @@ class EvidenceJobs:
 
 
 def register_evidence_jobs(scheduler, jobs):
+    if jobs.classic:
+        scheduler.add_job(jobs.sample_classic_observation, 'interval', minutes=1,
+                          id='classic_observation_shadow', max_instances=1,
+                          replace_existing=True, coalesce=True, misfire_grace_time=15,
+                          next_run_time=datetime.now(BEIJING))
     for name, callback in (('account_risk', jobs.sample_risk),
                            ('entry_activity', jobs.sample_activity)):
         scheduler.add_job(callback, 'interval', minutes=1, id=name, max_instances=1,

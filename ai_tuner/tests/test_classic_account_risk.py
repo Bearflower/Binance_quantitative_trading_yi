@@ -143,3 +143,13 @@ def test_stale_classification_never_hides_identity_or_future_time(field,value):
     proof[field]=value
     r=apply_attribution_gate(assess_classic_risk(policy(),observation()),proof)
     assert not transient_failure(r)
+
+
+def test_revision_mismatch_is_explicit_and_keeps_other_gate_failures():
+    from ai_tuner.monitor.classic_account_risk import assess_classic_risk, apply_attribution_gate
+    r=assess_classic_risk(policy(),observation())
+    proof=dict(ready=True,account_id='default',receipt_sha256='e'*64,coverage_end_ms=T,pending=[])
+    r=apply_attribution_gate(r,proof)
+    assert r['status']=='BLOCKED_DATA'
+    assert 'classic_policy_revision_changed' in r['reasons']
+    assert r['income_attribution']==proof
