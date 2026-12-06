@@ -7,3 +7,11 @@ Keep current income/fill collection first. Bound historicalcatch-up to2windows/r
 HRS equity capture can take92seconds before publication. A reader may fix its repeatable-read snapshot just before the newer state commits, correctly rejecting the previous source at141seconds under the120second rule. Split stale from noncausal diagnostics. Retry only exactstale in at most3 NEW snapshots (5/20second waits); durable failures remain blocked and no stalepassing result is reused. Preserve the existing short income-writer retry separately. Never widen the120second freshness threshold or postdate old account evidence. Include calculationtime in the900second cadence rather than adding900seconds after completion.
 
 HRS boot claims belong to a process. After a terminated producer rollback, restore its exact original image in a fresh container identity and require independent host admission/own boot/natural observations. Preserve a still-running original process after partial activation. Unused never-started HRS staging objects require exactzero lifecycle proof and private inspection evidence before targeted no-volume removal, otherwise they poison raw producer inventory. Keep started candidates/predecessors and their real history.
+
+## 2026-12-06 修订：先检查来源，再等待发布
+
+12月5日的3次快照与5/20秒等待保留为当日实现历史，不再作为当前恢复方案。12月6日07:26再次出现 exact stale；运行代码要先完成数分钟技术证据读取才检查来源，重试不能快速等待真实提交。真实归档还观察到125.411秒的发布间隔和93.507秒的采集延迟，25秒总等待不能稳定覆盖边界。
+
+修复 `e3ef985f`：`strategies/hrs/acceptance_report.py::build_report` 在技术扫描前校验同一RR快照的来源；`build_report_after_ingestion` 默认有限等待120秒、每10秒重读新事务，可通过 `HRS_ACCEPTANCE_SOURCE_RETRY_SECONDS/INTERVAL` 配置。仅 exact stale 重试，不放宽来源120秒门槛，不复用旧通过报告。收入完整性仍单独短重试，非因果、哈希、未知失败不等待。新失败测试覆盖早判顺序、40秒后真实发布模型和预算耗尽。
+
+验证：本次相关本机整套789 passed、10 skipped，含真实PostgreSQL；Python3.10时间格式及源文件编译通过。生产部署验收仍在进行，不能把本机通过当作生产完成。来源：`/Users/yl/.codex/outputs/daily-remediation-20261206/{freshness.jsonl,full-final-tests.log}`。审查状态：运行修复独立复审通过，部署证据待补。

@@ -23,8 +23,9 @@ def main():
  d.verify_predecessor=verify
  def business(row,state):
   name=row['spec']['name'];started=datetime.fromisoformat(d.inspect(row['new_id'])['State']['StartedAt'].replace('Z','+00:00'))
+  if row['spec'].get('guard_files'):
+   d.require(d.sources(row['new_id'],row['spec']['guard_files'])==row['spec']['guard_files'],'preserved runtime guard drift')
   if name=='hrs':
-   d.require(d.sources(row['new_id'],row['spec']['guard_files'])==row['spec']['guard_files'],'new HRS guard drift')
    day5.generation(d,row['new_id'],state)
   elif name=='hrs-acceptance':
    deadline=time.monotonic()+600
