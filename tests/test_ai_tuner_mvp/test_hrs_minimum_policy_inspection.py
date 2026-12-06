@@ -256,3 +256,26 @@ def test_journal_chunks_do_not_overlap(monkeypatch):
     boundary = int((start + timedelta(hours=2)).timestamp())
     assert commands[0][5] == f"@{boundary-1}.999999"
     assert commands[1][3] == f"@{boundary}"
+
+
+def test_journal_subsecond_tail_never_inverts_bounds(monkeypatch):
+    from decimal import Decimal
+    start = datetime(2026, 12, 5, 10, 30, 0, 123456, tzinfo=inspector.BEIJING)
+    end = start + timedelta(hours=24, microseconds=20)
+    commands = []
+    def run(command, **options):
+        lower, upper = [Decimal(command[i][1:]) for i in (3, 5)]
+        assert lower <= upper, 'journalctl rejects an inverted subsecond tail'
+        commands.append((lower, upper))
+        return SimpleNamespace(stdout="{}\n")
+    monkeypatch.setattr(inspector.subprocess, 'run', run)
+    assert len(list(inspector.journal_lines('hrs', start, end))) == 13
+    assert all(b[0] - a[1] == Decimal('.000001') for a, b in zip(commands, commands[1:]))
+    assert commands[0][0] == Decimal(str(int(start.timestamp()))) + Decimal('.123456')
+    assert commands[-1][1] == Decimal(str(int(end.timestamp()))) + Decimal('.123475')
+
+
+def test_journal_empty_interval_does_not_query(monkeypatch):
+    start = datetime(2026, 12, 5, tzinfo=inspector.BEIJING)
+    monkeypatch.setattr(inspector.subprocess, 'run', lambda *a, **k: pytest.fail('empty query'))
+    assert list(inspector.journal_lines('hrs', start, start)) == []
