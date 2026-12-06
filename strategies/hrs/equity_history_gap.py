@@ -139,8 +139,13 @@ def _inventory_at(replay, account, ledger, at, fills, orders, opening):
 
 
 def plan_constant_gaps(account, ledger, checkpoints, fills, orders, opening, *, inception_only=True, replay=None):
-    """Bound automatic repairs to original, constant-economic occupied paths."""
+    """Validate the full source once, then enter the synchronous pure graph."""
     _bound_replay(replay,account,ledger,fills,orders,opening)
+    return _plan_constant_gaps(account,ledger,checkpoints,fills,orders,opening,inception_only=inception_only,replay=replay)
+
+
+def _plan_constant_gaps(account, ledger, checkpoints, fills, orders, opening, *, inception_only=True, replay=None):
+    """Bound automatic repairs to original, constant-economic occupied paths."""
     _require(not inception_only or ledger.as_of-ledger.inception<timedelta(days=30),'automatic_inception_only')
     owners=replay.owner_map if replay is not None else order_owners(account,orders);plan=[];total=0
     for left,right in zip(checkpoints,checkpoints[1:]):
@@ -171,7 +176,6 @@ def _event_path(account, ledger, left, right, fills, orders, opening, *, replay=
     Completeness of the independent fill/income inventory is certified by the
     caller's immutable source parent. Never infer realized income from a fill.
     """
-    _bound_replay(replay,account,ledger,fills,orders,opening)
     inventory=_inventory_at(replay,account,ledger,left,fills,orders,opening)
     held={symbol:value for (owner,symbol),value in inventory.items() if owner=='hrs' and value[0]}
     _inventory_at(replay,account,ledger,right,fills,orders,opening)
@@ -199,8 +203,13 @@ def _event_path(account, ledger, left, right, fills, orders, opening, *, replay=
 
 
 def plan_event_gaps(account,ledger,checkpoints,fills,orders,opening,*,inception_only=True,replay=None):
-    """Bound event-aware repair collection to 8 gaps and 128 actual returned bars."""
+    """Validate the full source once, then enter the synchronous pure graph."""
     _bound_replay(replay,account,ledger,fills,orders,opening)
+    return _plan_event_gaps(account,ledger,checkpoints,fills,orders,opening,inception_only=inception_only,replay=replay)
+
+
+def _plan_event_gaps(account,ledger,checkpoints,fills,orders,opening,*,inception_only=True,replay=None):
+    """Bound event-aware repair collection to 8 gaps and 128 actual returned bars."""
     _require(not inception_only or ledger.as_of-ledger.inception<timedelta(days=30),'automatic_inception_only')
     plan=[];total=0
     for left,right in zip(checkpoints,checkpoints[1:]):
@@ -225,7 +234,6 @@ def _event_gap_envelopes(manifest,ledger,samples,fills,orders,opening,*,replay=N
     cover only the clipped half-open gap interval. The 1us endpoint quantum keeps
     a pre-midnight low on its actual economic day and never puts a tail in future.
     """
-    _bound_replay(replay,manifest['account'],ledger,fills,orders,opening)
     by_time={point.as_of:point for point in samples};bounds=[]
     for item in manifest['gaps']:
         left,right=(datetime.fromisoformat(item[key]) for key in ('left','right'))
@@ -296,8 +304,13 @@ def _event_gap_envelopes(manifest,ledger,samples,fills,orders,opening,*,replay=N
 
 
 def gap_nav_envelopes(manifest, ledger, samples, fills, orders, opening, *, replay=None):
-    """Genuine bar-derived portfolio bounds, distinct from observed checkpoints."""
+    """Validate the full source once, then enter the synchronous pure graph."""
     _bound_replay(replay,manifest['account'],ledger,fills,orders,opening)
+    return _gap_nav_envelopes(manifest,ledger,samples,fills,orders,opening,replay=replay)
+
+
+def _gap_nav_envelopes(manifest, ledger, samples, fills, orders, opening, *, replay=None):
+    """Genuine bar-derived portfolio bounds, distinct from observed checkpoints."""
     if manifest.get('profile')==EVENT_GAP_KIND:
         return _event_gap_envelopes(manifest,ledger,samples,fills,orders,opening,replay=replay)
     by_time={point.as_of:point for point in samples};bounds=[]
@@ -415,18 +428,18 @@ def revalue_gap_bounds(receipt,ledger,samples,fills,orders,opening,*,match_trade
             units=ledger.units-sum((flow.amount/flow.nav_before for flow in later),Decimal(0))
             _require(by_time[at].units==units,'automatic_valuation_units')
         if receipt.get('kind')=='accepted_live_mark_gap_v1':
-            from .accepted_live_gap import plan_live_gap
-            expected=plan_live_gap(receipt['account_id'],ledger,by_time[left],by_time[right],fills,orders,opening,replay=replay)
+            from .accepted_live_gap import _plan_live_gap
+            expected=_plan_live_gap(receipt['account_id'],ledger,by_time[left],by_time[right],fills,orders,opening,replay=replay)
             _require(expected=={key:gap[key] for key in ('left','right','symbols')},
                      'automatic_valuation_path')
         else:
-            planner=plan_event_gaps if receipt.get('kind')==EVENT_GAP_KIND else plan_constant_gaps
+            planner=_plan_event_gaps if receipt.get('kind')==EVENT_GAP_KIND else _plan_constant_gaps
             expected=planner(receipt['account_id'],ledger,(by_time[left],by_time[right]),fills,orders,opening,inception_only=False,replay=replay)
             _require(expected==[dict(left=gap['left'],right=gap['right'],symbols=sorted(gap['bars']))],
                 'automatic_valuation_path')
     if receipt.get('kind')=='accepted_live_mark_gap_v1':
-        from .accepted_live_gap import live_gap_envelopes
-        return [bound for gap in receipt['mark_gaps'] for bound in live_gap_envelopes(
+        from .accepted_live_gap import _live_gap_envelopes
+        return [bound for gap in receipt['mark_gaps'] for bound in _live_gap_envelopes(
             receipt['account_id'],ledger,gap,fills,orders,opening,
             by_time[datetime.fromisoformat(gap['left'])].units,match_trade_cash=match_trade_cash,replay=replay)]
-    return gap_nav_envelopes(dict(account=receipt['account_id'],gaps=receipt['mark_gaps'],profile=receipt.get('kind')),ledger,samples,fills,orders,opening,replay=replay)
+    return _gap_nav_envelopes(dict(account=receipt['account_id'],gaps=receipt['mark_gaps'],profile=receipt.get('kind')),ledger,samples,fills,orders,opening,replay=replay)

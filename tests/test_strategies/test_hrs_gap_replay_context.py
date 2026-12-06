@@ -133,3 +133,142 @@ async def test_account_lock_timeout_retains_type_and_static_diagnostic_phase(mon
     fields=logger.warning.call_args.kwargs
     assert fields['reason']=='LockNotAvailableError' and fields['phase']=='account_policy_session_lock'
     assert 'private query information' not in str(fields)
+
+
+@pytest.mark.parametrize('original,replacement',[
+    ('decimal_one',True),('decimal_one',1),('decimal_one',1.0),
+    ('int_one',True),('float_one','decimal_one'),
+    ('binary_decimal',0.1),('decimal_one','decimal_quantum'),
+])
+def test_source_binding_preserves_numeric_types_and_decimal_representation(original,replacement):
+    from decimal import Decimal
+    from strategies.hrs.equity_evidence import OwnedFillReplay
+    values={'decimal_one':Decimal(1),'int_one':1,'float_one':1.0,
+            'binary_decimal':Decimal.from_float(.1),'decimal_quantum':Decimal('1.0')}
+    fills,orders,opening=source();fills[0]['qty']=values[original]
+    replay=OwnedFillReplay('default',fills,orders,after=START,opening_inventory=opening)
+    replay.positions(through=END)
+    fills[0]['qty']=values[replacement] if isinstance(replacement,str) else replacement
+    with pytest.raises(EvidenceBlocked,match='inventory_replay_source_changed'):
+        replay.assert_inputs('default',fills,orders,after=START,opening_inventory=opening)
+
+
+@pytest.mark.parametrize('changed',['precision','rounding','trap','exponent','clamp','capitals'])
+def test_cached_prefix_cannot_reuse_under_a_changed_decimal_context(changed):
+    from decimal import localcontext,ROUND_DOWN,Inexact
+    from strategies.hrs.equity_evidence import OwnedFillReplay
+    fills,orders,opening=source();fills[0]['price']='1.23456789'
+    with localcontext() as context:
+        replay=OwnedFillReplay('default',fills,orders,after=START,opening_inventory=opening)
+        replay.positions(through=END)
+        if changed=='precision':context.prec=3
+        elif changed=='rounding':context.rounding=ROUND_DOWN
+        elif changed=='trap':context.traps[Inexact]=not context.traps[Inexact]
+        elif changed=='exponent':context.Emax-=1
+        elif changed=='clamp':context.clamp=1-context.clamp
+        else:context.capitals=1-context.capitals
+        with pytest.raises(EvidenceBlocked,match='inventory_replay_decimal_context_changed'):
+            replay.positions(through=END)
+
+
+def test_decimal_sticky_flags_from_own_replay_do_not_invalidate_context():
+    from decimal import localcontext,Inexact
+    from strategies.hrs.equity_evidence import OwnedFillReplay
+    fills,orders,opening=source()
+    fills[0]['price']='1';fills.append(dict(fills[0],trade_id=2,qty='2',price='2'))
+    with localcontext() as context:
+        context.clear_flags()
+        replay=OwnedFillReplay('default',fills,orders,after=START,opening_inventory=opening)
+        expected=replay.positions(through=END)
+        assert context.flags[Inexact]
+        assert replay.positions(through=END)==expected
+        replay.assert_inputs('default',fills,orders,after=START,opening_inventory=opening)
+
+
+def test_timestamp_binding_does_not_conflate_equal_instants_with_changed_source_timezone():
+    from datetime import timezone
+    from strategies.hrs.equity_evidence import OwnedFillReplay
+    fills,orders,opening=source();replay=OwnedFillReplay('default',fills,orders,after=START,opening_inventory=opening)
+    fills[0]['trade_time_utc']=fills[0]['trade_time_utc'].astimezone(timezone(timedelta(hours=8)))
+    with pytest.raises(EvidenceBlocked,match='inventory_replay_source_changed'):
+        replay.assert_inputs('default',fills,orders,after=START,opening_inventory=opening)
+
+
+@pytest.mark.parametrize('entry',['revalue_event','revalue_live','event_plan','constant_plan','gap_envelope','live_plan','live_envelope'])
+def test_each_public_gap_entry_binds_full_source_once_before_private_pure_graph(entry,monkeypatch):
+    from dataclasses import replace
+    from strategies.hrs import equity_history_gap as gap,accepted_live_gap as live
+    from strategies.hrs.equity_evidence import OwnedFillReplay
+    manifest,state,points,opening,_=inputs();fills=[];orders=[]
+    if entry=='constant_plan':state=replace(state,incomes=())
+    context=OwnedFillReplay('default',fills,orders,after=state.inception,opening_inventory=opening)
+    live_item=dict(live.plan_live_gap('default',state,*points,fills,orders,opening),bars=manifest['gaps'][0]['bars'])
+    calls=[];original=gap._bound_replay
+    def counted(replay,*args):
+        if replay is not None:calls.append(True)
+        return original(replay,*args)
+    monkeypatch.setattr(gap,'_bound_replay',counted);monkeypatch.setattr(live,'_bound_replay',counted)
+    if entry.startswith('revalue'):
+        is_live=entry=='revalue_live'
+        receipt=dict(kind=live.KIND if is_live else gap.EVENT_GAP_KIND,account_id='default',mark_gaps=[live_item if is_live else manifest['gaps'][0]])
+        gap.revalue_gap_bounds(receipt,state,points,fills,orders,opening,replay=context)
+    elif entry=='event_plan':gap.plan_event_gaps('default',state,points,fills,orders,opening,replay=context)
+    elif entry=='constant_plan':gap.plan_constant_gaps('default',state,points,fills,orders,opening,replay=context)
+    elif entry=='gap_envelope':gap.gap_nav_envelopes(dict(manifest,profile=gap.EVENT_GAP_KIND),state,points,fills,orders,opening,replay=context)
+    elif entry=='live_plan':live.plan_live_gap('default',state,*points,fills,orders,opening,replay=context)
+    else:live.live_gap_envelopes('default',state,live_item,fills,orders,opening,points[0].units,replay=context)
+    assert calls==[True]
+
+
+@pytest.mark.parametrize('entry',['revalue_event','revalue_live','event_plan','constant_plan','gap_envelope','live_plan','live_envelope'])
+@pytest.mark.parametrize('damage',['numeric_type','decimal_context'])
+def test_all_public_gap_boundaries_reject_changed_source_or_decimal_context(entry,damage):
+    from dataclasses import replace
+    from decimal import Decimal,localcontext
+    from strategies.hrs import equity_history_gap as gap,accepted_live_gap as live
+    from strategies.hrs.equity_evidence import OwnedFillReplay
+    manifest,state,points,opening,_=inputs();fills=[];orders=[]
+    if entry=='constant_plan':state=replace(state,incomes=())
+    opening[0]['quantity']=Decimal(1)
+    live_item=dict(live.plan_live_gap('default',state,*points,fills,orders,opening),bars=manifest['gaps'][0]['bars'])
+    with localcontext() as arithmetic:
+        context=OwnedFillReplay('default',fills,orders,after=state.inception,opening_inventory=opening)
+        if damage=='numeric_type':opening[0]['quantity']=True
+        else:arithmetic.prec-=1
+        expected='inventory_replay_source_changed' if damage=='numeric_type' else 'inventory_replay_decimal_context_changed'
+        with pytest.raises(EvidenceBlocked,match=expected):
+            if entry.startswith('revalue'):
+                is_live=entry=='revalue_live'
+                receipt=dict(kind=live.KIND if is_live else gap.EVENT_GAP_KIND,account_id='default',mark_gaps=[live_item if is_live else manifest['gaps'][0]])
+                gap.revalue_gap_bounds(receipt,state,points,fills,orders,opening,replay=context)
+            elif entry=='event_plan':gap.plan_event_gaps('default',state,points,fills,orders,opening,replay=context)
+            elif entry=='constant_plan':gap.plan_constant_gaps('default',state,points,fills,orders,opening,replay=context)
+            elif entry=='gap_envelope':gap.gap_nav_envelopes(dict(manifest,profile=gap.EVENT_GAP_KIND),state,points,fills,orders,opening,replay=context)
+            elif entry=='live_plan':live.plan_live_gap('default',state,*points,fills,orders,opening,replay=context)
+            else:live.live_gap_envelopes('default',state,live_item,fills,orders,opening,points[0].units,replay=context)
+
+
+def test_typed_binding_recurses_into_nested_metadata_and_dictionary_keys():
+    from decimal import Decimal
+    from strategies.hrs.equity_evidence import OwnedFillReplay
+    for before,after in [({'proof':[Decimal(1)]},{'proof':[True]}),({1:'proof'},{True:'proof'})]:
+        fills,orders,opening=source();orders[0]['metadata']=before
+        replay=OwnedFillReplay('default',fills,orders,after=START,opening_inventory=opening)
+        orders[0]['metadata']=after
+        with pytest.raises(EvidenceBlocked,match='inventory_replay_source_changed'):
+            replay.assert_inputs('default',fills,orders,after=START,opening_inventory=opening)
+
+
+def test_prefix_cache_distinguishes_dst_fold_instants_like_fresh_strict_replay():
+    from datetime import datetime,timezone
+    from zoneinfo import ZoneInfo
+    from strategies.hrs.equity_evidence import OwnedFillReplay,owned_fill_positions
+    fills,orders,opening=source();fills[0]['trade_time_utc']=datetime(2026,11,1,5,45,tzinfo=timezone.utc)
+    after=datetime(2026,10,31,tzinfo=timezone.utc)
+    first=datetime(2026,11,1,1,30,tzinfo=ZoneInfo('America/New_York'),fold=0)
+    second=first.replace(fold=1)
+    assert first==second  # Python dictionary keys alias these distinct instants.
+    replay=OwnedFillReplay('default',fills,orders,after=after,opening_inventory=opening)
+    for through in (first,second):
+        assert replay.positions(through=through)==owned_fill_positions('default',fills,orders,
+            through=through,after=after,opening_inventory=opening)

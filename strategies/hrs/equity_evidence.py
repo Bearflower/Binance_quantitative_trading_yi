@@ -6,14 +6,15 @@ accepts only fully attributed reports and proves positions independently from
 signed exchange fills and durable order owners. Unsupported evidence stays blocked.
 """
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from decimal import Context, Decimal, DecimalException, ROUND_HALF_UP, localcontext
+from datetime import datetime, timedelta, timezone, date, time
+from decimal import Context, Decimal, DecimalException, ROUND_HALF_UP, localcontext, getcontext
 from shared.accounting.economic_ledger import FUNDING_TYPES, INCOME_COMPONENTS, INCOME_EVENT_KINDS
 import hashlib
 import json
 import copy
 import os
 from types import MappingProxyType
+from uuid import UUID
 
 from shared.accounting.account_cutover import account_cutover_ms, order_epoch
 from .loss_gate import SHANGHAI
@@ -217,10 +218,91 @@ def _owned_fill_positions(account, fills, owners, *, through=None, after=None, o
 
 
 
+
+_SOURCE_SCALARS = (type(None), bool, int, str, bytes)
+
+
+def _source_clock(value):
+    tz = getattr(value, 'tzinfo', None)
+    return (value.isoformat(), getattr(value, 'fold', 0), type(tz),
+            getattr(tz, 'key', None), value.utcoffset() if tz is not None else None,
+            value.dst() if tz is not None else None, value.tzname() if tz is not None else None)
+
+
+def _typed_source(value):
+    """Freeze source representation without Python's cross-type numeric equality."""
+    kind = type(value)
+    if kind in _SOURCE_SCALARS:
+        return kind, value
+    if isinstance(value, Decimal):
+        return kind, value.as_tuple()
+    if kind is float:
+        return kind, value.hex()
+    if isinstance(value, (datetime, time)):
+        return kind, _source_clock(value)
+    if isinstance(value, date):
+        return kind, value.isoformat()
+    if isinstance(value, UUID):
+        return kind, value.int
+    if isinstance(value, dict):
+        return kind, {_typed_source(k):_typed_source(v) for k,v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return kind, tuple(_typed_source(v) for v in value)
+    if isinstance(value, (set, frozenset)):
+        return kind, frozenset(_typed_source(v) for v in value)
+    raise EvidenceBlocked('inventory_replay_source_type')
+
+
+def _source_matches(value, saved):
+    kind, expected = saved
+    if type(value) is not kind:
+        return False
+    if kind in _SOURCE_SCALARS:
+        return value == expected
+    if isinstance(value, Decimal):
+        return value.as_tuple() == expected
+    if kind is float:
+        return value.hex() == expected
+    if isinstance(value, (datetime, time)):
+        return _source_clock(value) == expected
+    if isinstance(value, date):
+        return value.isoformat() == expected
+    if isinstance(value, UUID):
+        return value.int == expected
+    if isinstance(value, dict):
+        if len(value) != len(expected):
+            return False
+        for key, item in value.items():
+            key_shape = (type(key), key) if type(key) in _SOURCE_SCALARS else _typed_source(key)
+            child = expected.get(key_shape)
+            if child is None or type(item) is not child[0]:
+                return False
+            if child[0] in _SOURCE_SCALARS:
+                if item != child[1]:
+                    return False
+            elif not _source_matches(item, child):
+                return False
+        return True
+    if isinstance(value, (list, tuple)):
+        return len(value) == len(expected) and all(_source_matches(v, s) for v,s in zip(value,expected))
+    if isinstance(value, (set, frozenset)):
+        return _typed_source(value)[1] == expected
+    return False
+
+
+def _decimal_settings():
+    context = getcontext()
+    # Sticky flags are outputs of our own arithmetic, not semantic settings.
+    return (context.prec, context.rounding, context.Emin, context.Emax,
+            context.capitals, context.clamp, frozenset(context.traps.items()))
+
+
 class OwnedFillReplay:
     """One invocation's immutable source snapshot, never a NAV/freshness cache."""
     def __init__(self, account, fills, orders, *, after=None, opening_inventory=()):
         self.account, self.after = account, after
+        self._bindings = tuple(_typed_source(v) for v in (account,fills,orders,after,opening_inventory))
+        self._decimal_context = _decimal_settings()
         self._fills = tuple(copy.deepcopy(list(fills)))
         self._orders = tuple(copy.deepcopy(list(orders)))
         self._opening = tuple(copy.deepcopy(list(opening_inventory)))
@@ -238,19 +320,25 @@ class OwnedFillReplay:
         return os.getenv('BINANCE_CLASSIC_CUTOVER_MS'), os.getenv('TRADE_ACCOUNT_ID')
 
     def assert_inputs(self, account, fills, orders, *, after=None, opening_inventory=()):
-        if (account != self.account or after != self.after
-                or self._epoch_config() != self._config
-                or tuple(fills) != self._fills or tuple(orders) != self._orders
-                or tuple(opening_inventory) != self._opening):
+        self._check_decimal_context()
+        if (self._epoch_config() != self._config
+                or not all(_source_matches(v, saved) for v,saved in
+                    zip((account,fills,orders,after,opening_inventory),self._bindings))):
             raise EvidenceBlocked('inventory_replay_source_changed')
 
+    def _check_decimal_context(self):
+        if _decimal_settings() != self._decimal_context:
+            raise EvidenceBlocked('inventory_replay_decimal_context_changed')
+
     def positions(self, *, through=None):
+        self._check_decimal_context()
         if self._epoch_config() != self._config:
             raise EvidenceBlocked('inventory_replay_source_changed')
-        if through not in self._positions:
-            self._positions[through] = _owned_fill_positions(self.account, self._fills,
+        key = _typed_source(through)
+        if key not in self._positions:
+            self._positions[key] = _owned_fill_positions(self.account, self._fills,
                 self.owner_map, through=through, after=self.after, opening_inventory=self._opening)
-        return dict(self._positions[through])
+        return dict(self._positions[key])
 
 
 def _inventory(rows,*,basis_required=True):

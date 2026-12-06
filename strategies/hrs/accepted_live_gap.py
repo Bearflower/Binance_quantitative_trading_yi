@@ -24,8 +24,13 @@ def _held(account, ledger, at, fills, orders, opening, *, replay=None):
 
 
 def plan_live_gap(account, ledger, left, right, fills, orders, opening, *, replay=None):
-    """Identify every possibly occupied symbol and reject unproved economics."""
+    """Validate the full source once, then enter the synchronous pure graph."""
     _bound_replay(replay,account,ledger,fills,orders,opening)
+    return _plan_live_gap(account,ledger,left,right,fills,orders,opening,replay=replay)
+
+
+def _plan_live_gap(account, ledger, left, right, fills, orders, opening, *, replay=None):
+    """Identify every possibly occupied symbol and reject unproved economics."""
     _require(left.segment_id == right.segment_id == ledger.segment_id
              and ledger.inception <= left.as_of < right.as_of <= ledger.as_of
              and right.as_of-left.as_of > 2*MINUTE, 'live_checkpoint_identity')
@@ -140,8 +145,13 @@ def _matched_trade_cash(account, ledger, left, right, fills, owners):
 
 
 def live_gap_envelopes(account, ledger, item, fills, orders, opening, units, *, match_trade_cash=True, replay=None):
-    """Overapproximate every intraminute portfolio state, including entries."""
+    """Validate the full source once, then enter the synchronous pure graph."""
     _bound_replay(replay,account,ledger,fills,orders,opening)
+    return _live_gap_envelopes(account,ledger,item,fills,orders,opening,units,match_trade_cash=match_trade_cash,replay=replay)
+
+
+def _live_gap_envelopes(account, ledger, item, fills, orders, opening, units, *, match_trade_cash=True, replay=None):
+    """Overapproximate every intraminute portfolio state, including entries."""
     left, right, bars = _checked_bars(item)
     owners = replay.owner_map if replay is not None else order_owners(account, orders)
     first, end = mark_scope(left, right)
