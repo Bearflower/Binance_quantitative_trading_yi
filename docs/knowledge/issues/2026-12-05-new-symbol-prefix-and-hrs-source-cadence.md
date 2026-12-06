@@ -15,3 +15,5 @@ HRS boot claims belong to a process. After a terminated producer rollback, resto
 修复 `e3ef985f`：`strategies/hrs/acceptance_report.py::build_report` 在技术扫描前校验同一RR快照的来源；`build_report_after_ingestion` 默认有限等待120秒、每10秒重读新事务，可通过 `HRS_ACCEPTANCE_SOURCE_RETRY_SECONDS/INTERVAL` 配置。仅 exact stale 重试，不放宽来源120秒门槛，不复用旧通过报告。收入完整性仍单独短重试，非因果、哈希、未知失败不等待。新失败测试覆盖早判顺序、40秒后真实发布模型和预算耗尽。
 
 验证：本次相关本机整套789 passed、10 skipped，含真实PostgreSQL；Python3.10时间格式及源文件编译通过。生产部署验收仍在进行，不能把本机通过当作生产完成。来源：`/Users/yl/.codex/outputs/daily-remediation-20261206/{freshness.jsonl,full-final-tests.log}`。审查状态：运行修复独立复审通过，部署证据待补。
+
+12月6日生产续证：源2a349e03、CI47590283671通过五层；后继b1a8b799保持本修复相同字节。01:06:32、01:21:32、01:31:54、01:46:45、02:01:45 UTC五份自然报告来源一致且financial READY，无source_error。中间存在已核验发布切换，不把跨进程间隔声称同进程15分钟。真实技术门槛仍0/24，历史扫描和SL/TP确认失败不篡改。

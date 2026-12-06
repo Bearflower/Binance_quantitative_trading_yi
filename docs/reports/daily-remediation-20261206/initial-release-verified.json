@@ -1,0 +1,62 @@
+{
+  "source": "2a349e03495fc88c76774fb3f2a9e353b781cebe",
+  "deploy_id": "00000101",
+  "run_id": "47590283671",
+  "preexisting_health": {},
+  "services": [
+    {
+      "name": "trading_system-hrs",
+      "image": "ghcr.io/bearflower/trading-hrs@sha256:411091f77dfe279165b08e1c5f9fa700ace4b93c8ec8f2377abe70377eabf052",
+      "new_id": "74f10f0bd71dde29a90a873dbbc1b87a3e4aa6a2737e088322b744fc7d1b6a59",
+      "started_at": "2026-12-06T01:04:42.149152229Z",
+      "files": {
+        "strategies/hrs/acceptance_report.py": "a19e3e526d224be7d3f6fbdb98c4bb14e41fdea4f8b5aa1d1c258ed72c64967b",
+        "strategies/grid/realtime/main.py": "e36134be7ab1f5d96651f523d34f9e83b35dbcce08e90eb5cbf12acae1b7c71b",
+        "ai_tuner/monitor/xau_runtime.py": "95da7e6582917a14c87ad82cee2e72bea8e17d69c41caab0a66bffb48d86f626",
+        "ai_tuner/monitor/xau_shadow_patrol.py": "3a078e38933b50a425811d5029c1597ac62ca792cc1a75cd30addc2ad45155b2",
+        "ai_tuner/ops/btc_xau_inspection.py": "4f7626047ba067e05ca3c2d5893123a88de456bda30594fc0c35beaa3a4b11cd",
+        "scripts/capture_xau_runtime.py": "ca781881ff70f306284ebc21338603a204bac88544c094e750dbe2bfb429b76b"
+      },
+      "md5": "6dd139f1461f655fcd783866cd81d543  /app/strategies/hrs/acceptance_report.py\n18dd121456e8508a4f2824c7fd364cc3  /app/strategies/grid/realtime/main.py\n05f881bc39af9b44eb10ef79b6e1a6de  /app/ai_tuner/monitor/xau_runtime.py\nc6eb8bada439a7ba1bac557d6d705653  /app/ai_tuner/monitor/xau_shadow_patrol.py\n489322c352f1c5e6098e94b8612b74c5  /app/ai_tuner/ops/btc_xau_inspection.py\nbf70e734cee792934ba78a22a89fc2ef  /app/scripts/capture_xau_runtime.py",
+      "version": "GIT_SHA=2a349e03495fc88c76774fb3f2a9e353b781cebe\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47590283671\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-06T00:56:01.380833668Z"
+    },
+    {
+      "name": "trading_system-hrs-acceptance",
+      "image": "ghcr.io/bearflower/trading-hrs-acceptance@sha256:a50044f78da7001d9302ef1e2fff878f2dd16d233fd7c0d6014c9145b2f22323",
+      "new_id": "4aeae5f6c5aa988861c259c780cb1130a5b2f9c4fb3dfdbe50a54d433efb0264",
+      "started_at": "2026-12-06T01:06:29.155816276Z",
+      "files": {
+        "strategies/hrs/acceptance_report.py": "a19e3e526d224be7d3f6fbdb98c4bb14e41fdea4f8b5aa1d1c258ed72c64967b"
+      },
+      "md5": "6dd139f1461f655fcd783866cd81d543  /app/strategies/hrs/acceptance_report.py",
+      "version": "GIT_SHA=2a349e03495fc88c76774fb3f2a9e353b781cebe\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47590283671\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-06T00:55:55.424542481Z"
+    },
+    {
+      "name": "trading_system-grid-realtime",
+      "image": "ghcr.io/bearflower/trading-grid-realtime@sha256:4a40c3a58c7413b8d46d6489ed998f3e3266aae6d94cde2483ad6e7a3a87864f",
+      "new_id": "72817b80d81bc3bec47756020626f98ad309114fe9cc6cc20d9f8bd2feb9b6e0",
+      "started_at": "2026-12-06T01:11:41.500780959Z",
+      "files": {
+        "strategies/grid/realtime/main.py": "e36134be7ab1f5d96651f523d34f9e83b35dbcce08e90eb5cbf12acae1b7c71b"
+      },
+      "md5": "18dd121456e8508a4f2824c7fd364cc3  /app/strategies/grid/realtime/main.py",
+      "version": "GIT_SHA=2a349e03495fc88c76774fb3f2a9e353b781cebe\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47590283671\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-06T00:55:58.673153838Z"
+    },
+    {
+      "name": "ai-tuner",
+      "image": "ghcr.io/bearflower/trading-ai-tuner@sha256:ce83467e452a0a46980fe011fb339a95d3f74d28b990a9a81408f10f0d76c6a5",
+      "new_id": "d1d189355f83f9a9e8474e2d66010b8882e26167aa36f6f14e586f9484278198",
+      "started_at": "2026-12-06T01:11:50.694651431Z",
+      "files": {
+        "ai_tuner/monitor/xau_runtime.py": "95da7e6582917a14c87ad82cee2e72bea8e17d69c41caab0a66bffb48d86f626",
+        "ai_tuner/monitor/xau_shadow_patrol.py": "3a078e38933b50a425811d5029c1597ac62ca792cc1a75cd30addc2ad45155b2"
+      },
+      "md5": "05f881bc39af9b44eb10ef79b6e1a6de  /app/ai_tuner/monitor/xau_runtime.py\nc6eb8bada439a7ba1bac557d6d705653  /app/ai_tuner/monitor/xau_shadow_patrol.py",
+      "version": "GIT_SHA=2a349e03495fc88c76774fb3f2a9e353b781cebe\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47590283671\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-06T00:55:59.283788535Z"
+    }
+  ]
+}

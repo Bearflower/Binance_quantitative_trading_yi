@@ -1,6 +1,6 @@
 # Binance_quantitative_trading 知识库索引
 
-2026-12-06 每日巡检增量：修订[HRS来源恢复](issues/2026-12-05-new-symbol-prefix-and-hrs-source-cadence.md)，新增1条[SIGTERM队列审计](issues/Binance_quantitative_trading-20261206-sigterm-queue-audit.md)，记录[当日变更](changelog/2026-12-06.md)。仅核对本轮来源；生产验收待补，未重跑全库巡检。
+2026-12-06 每日巡检增量：修订[HRS来源恢复](issues/2026-12-05-new-symbol-prefix-and-hrs-source-cadence.md)，新增1条[SIGTERM队列审计](issues/Binance_quantitative_trading-20261206-sigterm-queue-audit.md)，记录[当日变更](changelog/2026-12-06.md)。仅核对本轮来源；原巡检修复生产验收已补，追加[行情热查询/重试](issues/2026-12-06-grid-collector-hot-queries.md)发布验收已补，未重跑全库巡检。
 
 > 2026-11-28 本任务增量复核：[统一修复归档边界](./decisions/Binance_quantitative_trading-20261128-release-acceptance-archive-boundary.md)／[最新报告](../reports/unified-production-archive-readiness-2026-11-28.md)。原工程交付完成，后继组合及历史／自然周期验收保留；不把旧时点通过报告当作当前全量验收。
 
@@ -217,3 +217,5 @@
 
 - 新增已解决、待审查问题。[段级临时授权拦住普通拒绝投影落库](issues/Binance_quantitative_trading-20261202-gap-waiver-blocks-denial-publication.md)
 - [本次验收](../reports/patrol-errors-2026-12-02.md)确认稳定巡检 0 异常。晨间 CPU 降峰效果仍待次日采样。
+
+2026-12-06 final follow-up: [journal subsecond tail](issues/2026-12-06-journal-subsecond-tail.md), reproduced against real journals; code/review and production five-layer verification passed.

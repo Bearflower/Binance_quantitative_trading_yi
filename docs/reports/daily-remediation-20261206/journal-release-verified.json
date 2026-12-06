@@ -1,0 +1,20 @@
+{
+  "source": "5b25a048955b53cb9f8d24eb45c526922e237ff0",
+  "deploy_id": "00000101",
+  "run_id": "47599942460",
+  "preexisting_health": {},
+  "services": [
+    {
+      "name": "trading_system-hrs",
+      "image": "ghcr.io/bearflower/trading-hrs@sha256:bacd5f746af3145a26aa0eea897d39171f5f5cda4c42fc07ccd55f781cf6e675",
+      "new_id": "373c9b984dc8efbcf8d33f82b30731c317e11fc5dcfa4416e9c73890d483faf8",
+      "started_at": "2026-12-06T02:50:09.520668168Z",
+      "files": {
+        "ai_tuner/ops/hrs_acceptance.py": "24e96d7bef760fd778b8a033ba022e484101852c64b42d45f31789cfe7facd4c"
+      },
+      "md5": "3a9d7b302faab90ca7b10c3b45514759  /app/ai_tuner/ops/hrs_acceptance.py",
+      "version": "GIT_SHA=5b25a048955b53cb9f8d24eb45c526922e237ff0\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47599942460\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-06T02:48:03.251449655Z"
+    }
+  ]
+}

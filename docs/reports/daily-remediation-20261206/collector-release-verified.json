@@ -1,0 +1,33 @@
+{
+  "source": "c6a4d72592c18ed583b0a58a760c849c2f8541f0",
+  "deploy_id": "00000101",
+  "run_id": "47598164391",
+  "preexisting_health": {},
+  "services": [
+    {
+      "name": "trading_system-aggtrade-collector",
+      "image": "ghcr.io/bearflower/trading-aggtrade-collector@sha256:c4bdde676e87a3ed09097f2fc89a4b1ee84cce3458185b20c26aa17658dfeef8",
+      "new_id": "c917824d5e8db7fa1948f2ef8fc44b5c02e5da85c3beda3a808b6a0e0c5948a8",
+      "started_at": "2026-12-06T02:30:22.796896019Z",
+      "files": {
+        "services/aggtrade_collector/repository.py": "38728646f442f8b7b24bd79a057b08855517e9cd54115075dd8dae101c3c99a4"
+      },
+      "md5": "19144a4165cecda89291d293f0b4d422  /app/services/aggtrade_collector/repository.py",
+      "version": "GIT_SHA=c6a4d72592c18ed583b0a58a760c849c2f8541f0\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47598164391\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-06T02:26:50.765600947Z"
+    },
+    {
+      "name": "trading_system-hrs",
+      "image": "ghcr.io/bearflower/trading-hrs@sha256:b383c499cadc14ddec810f7d2e37d266385c2387730c00530a85e0fccf590b62",
+      "new_id": "f60154d2bcd0b8b6eda0765ec8f5ec47c4a134d126411b0fe14cdb115aeadb40",
+      "started_at": "2026-12-06T02:31:03.28150952Z",
+      "files": {
+        "services/aggtrade_collector/repository.py": "38728646f442f8b7b24bd79a057b08855517e9cd54115075dd8dae101c3c99a4",
+        "ai_tuner/ops/grid_shadow_check.py": "e3f74ef2020ff53367b5acc0e99ebcf246013b6522323b96217f02ebc548604a"
+      },
+      "md5": "19144a4165cecda89291d293f0b4d422  /app/services/aggtrade_collector/repository.py\nf3126b2c8f162e138de2460f6bb5db60  /app/ai_tuner/ops/grid_shadow_check.py",
+      "version": "GIT_SHA=c6a4d72592c18ed583b0a58a760c849c2f8541f0\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47598164391\nBUILD_RUN_ATTEMPT=1",
+      "image_created": "2026-12-06T02:27:23.181300187Z"
+    }
+  ]
+}

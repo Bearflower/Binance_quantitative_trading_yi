@@ -1,0 +1,13 @@
+{
+  "status": "verified",
+  "verified_at": "2026-12-06T02:10:48.825678+00:00",
+  "container_id": "923e27d278dfc3e0892b12f4c875133d6c2cd6ae0e1f5ee330ae78322972ee14",
+  "image_unchanged": true,
+  "profile_sha256": "a382eb47464010662ef0b2b0bf8ecf020ea48dbafb3d4b26068287bb3491358d",
+  "previous_hour": "2026-12-06T01:00:00",
+  "new_natural_hour": "2026-12-06T02:00:00",
+  "observations": 10,
+  "journal_messages": 1,
+  "journal_recorded_us": "1796523022684067",
+  "manual_replay_run": false
+}

@@ -1,0 +1,52 @@
+{
+  "completed_at": "2026-12-06T10:55:16+08:00",
+  "software_remediation_complete": true,
+  "all_acceptance_passed": false,
+  "runtime_sources": [
+    "2a349e03495fc88c76774fb3f2a9e353b781cebe",
+    "b1a8b799e46e4c874d2971fb694a8fae2f2990b6",
+    "c6a4d72592c18ed583b0a58a760c849c2f8541f0",
+    "5b25a048955b53cb9f8d24eb45c526922e237ff0"
+  ],
+  "ci_runs": [
+    47590283671,
+    47593077098,
+    47598164391,
+    47599942460
+  ],
+  "permission_objects": 1371,
+  "permission_issues": 0,
+  "hrs_generation": {
+    "generation": 17,
+    "profile_hash": "b3df4b6baef75389cf00593ca8bf63bd34d7cf80d82299d774b44e59c82add7e",
+    "boots": 1,
+    "observed": 2,
+    "negative": 0
+  },
+  "collector_max_lag_ms": 7040,
+  "collector_observations": 12,
+  "grid_runtime_failures": [],
+  "grid_recent_hour_queue_eligible": true,
+  "xau_current_quality": "normal",
+  "principal_preserved": 500,
+  "original_high_water_preserved": "666.77223791",
+  "profit_suggestion": 0,
+  "policy_revision": 3,
+  "additional_exception_scope_ms": 433538,
+  "hrs_inception_lock_preserved": true,
+  "external_test_messages_sent": false,
+  "browser_used": false,
+  "remaining": [
+    "HRS inception 6% risk lock",
+    "HRS consecutive eligible hours 0/24",
+    "historical fixed cohort engineering 4/5 and Dec1 first scan missing",
+    "November four-strategy capital/activity evidence missing",
+    "grid historical queue failures must roll out of72h, earliest Dec9 09:11:39 CST then recheck",
+    "3 services journal history below14days; all earliest Dec20 10:10 CST",
+    "research sample and holdout gates retained"
+  ],
+  "journal_boundary_source": "5b25a048955b53cb9f8d24eb45c526922e237ff0",
+  "journal_boundary_run": "47599942460",
+  "final_collector_lag_ms": 8648,
+  "journal_sources_verified": 5
+}
