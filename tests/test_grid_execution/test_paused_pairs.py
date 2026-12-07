@@ -214,3 +214,11 @@ def test_paused_pair_semantics_in_projection_snapshot(tmp_path):
     projected = next(o for o in orders if o['client_order_id'] == pair.client_order_id)
     assert projected['pause_pair_source'] == 'eg-source'
     store.close()
+
+
+def test_pause_pair_interval_configuration():
+    from strategies.grid.execution.paused_pairs import pause_pair_interval
+    assert pause_pair_interval({'GRID_PAUSED_PAIR_INTERVAL_SECONDS': '15'}) == 15
+    for invalid in ('0', '-1', 'nan', 'inf', 'bad'):
+        with pytest.raises(ValueError):
+            pause_pair_interval({'GRID_PAUSED_PAIR_INTERVAL_SECONDS': invalid})

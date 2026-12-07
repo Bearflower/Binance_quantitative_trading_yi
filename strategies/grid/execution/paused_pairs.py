@@ -1,5 +1,6 @@
-"""Keep only exchange-enforced reducing obligations during strategy warnings."""
+"""提前预警期间仅保留由交易所强制只减仓的配对委托。"""
 import json
+import math
 import logging
 from decimal import Decimal
 
@@ -10,6 +11,13 @@ from .read_recovery import QuotaDeferred
 from .request_budget import admit_work
 
 logger = logging.getLogger(__name__)
+
+
+def pause_pair_interval(env):
+    value = float(env.get('GRID_PAUSED_PAIR_INTERVAL_SECONDS', '60'))
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError('GRID_PAUSED_PAIR_INTERVAL_SECONDS 必须为有限正数')
+    return value
 
 
 class PausedPairs:
@@ -29,7 +37,7 @@ class PausedPairs:
         return self.store.engine_state()['state'] == 'PAUSED' and row is not None and row[0] in {'signal_pause:' + state for state in PAUSE_EXPOSURE_STATES}
 
     async def retained(self, epoch):
-        """Only verified owned reducing orders within the current net position."""
+        """只保留身份核验通过且剩余数量不超过当前净仓的减仓单。"""
         positions = await self.exchange.position()
         if len(positions) != 1 or positions[0].get('positionSide') != 'BOTH':
             raise ValueError('paused pair position unavailable')
@@ -71,8 +79,7 @@ class PausedPairs:
         if not await self.engine.reconcile() or not self.enabled(epoch):
             return False
         keep, amount, capacity = await self.retained(epoch)
-        # Any non-reducing/unconfirmed live intent must finish its cancel sweep
-        # before new protective pairs can be admitted.
+        # 非减仓或未核实委托必须先完成撤单，再恢复保护性配对。
         if any(o['client_order_id'] not in keep for o in self.store.active_orders()):
             context = self.store.epoch(epoch)
             trigger = self.store.conn.execute('SELECT value FROM schema_meta WHERE key=?',
@@ -105,10 +112,9 @@ class PausedPairs:
                                                          pair.client_order_id, reduce_only=True)
             except (MakerOrderRejected, ReduceOnlyOrderRejected):
                 self.store.discard_prepared_reverse(pair.client_order_id)
-                return True  # Keep the original obligation, never force a taker.
+                return True  # 保留原配对义务，不强制以市价成交。
             except UnknownOrderResultError:
-                # Preserve the durable intent for query/reconciliation; never
-                # resubmit or let the periodic worker crash on an unknown write.
+                # 保留未知写入意图供查询对账，禁止重复提交或令定时任务崩溃。
                 return self.engine._lock("pause pair submission uncertain")
             except QuotaDeferred as exc:
                 if exc.before_transport and exc.method == 'POST':
@@ -120,7 +126,7 @@ class PausedPairs:
                 return self.engine._lock('pause pair submission uncertain')
             self.store.record_order(pair.client_order_id, str(result['orderId']), result['status'],
                                     Decimal(str(result['executedQty'])))
-            logger.info('grid pause reducing pair placed: epoch=%s source=%s client_order_id=%s price=%s quantity=%s',
+            logger.info('网格暂停减仓配对单已提交: epoch=%s source=%s client_order_id=%s price=%s quantity=%s',
                         epoch, client_id, pair.client_order_id, pair.price, pair.quantity)
-            return True  # One write per job; the next job refreshes net capacity.
+            return True  # 每次任务只写一单，下次重新核验净仓容量。
         return True

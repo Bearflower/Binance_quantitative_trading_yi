@@ -389,8 +389,7 @@ class DecisionStore:
         return dict(row) if row else None
 
     def adjacent_level(self, source, levels):
-        # A protective pause close never creates a new opposite exposure,
-        # including after restart or a subsequent tradable signal.
+        # 暂停减仓单不再产生反向敞口；重启或信号恢复后仍沿用此持久约束。
         if self.conn.execute("SELECT 1 FROM schema_meta WHERE key=?",
                              ("grid_paused_pair:" + source["client_order_id"],)).fetchone():
             return None

@@ -28,7 +28,7 @@ class MakerOrderRejected(RuntimeError):
 
 
 class ReduceOnlyOrderRejected(RuntimeError):
-    """The venue explicitly refused a reducing LIMIT without creating it."""
+    """交易所明确拒绝创建只减仓限价单。"""
 
 
 class StopCancellationUncertain(RuntimeError):
