@@ -489,6 +489,7 @@ services:
       - GRID_CLASSIC_RISK_CONTINUITY_SHA256=${GRID_CLASSIC_RISK_CONTINUITY_SHA256:-}
       - GRID_EXECUTION_LOCK=/app/data/grid_execution.lock
       - GRID_EXECUTION_HEARTBEAT=/app/data/grid_execution_heartbeat.json
+      - GRID_ACCOUNT_ID=${GRID_ACCOUNT_ID:-grid_pm_ethusdt_01}
       - TZ=Asia/Shanghai
     volumes:
       - ./data/grid:/app/data

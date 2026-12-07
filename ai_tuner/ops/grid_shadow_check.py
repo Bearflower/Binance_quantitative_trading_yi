@@ -13,9 +13,10 @@ import time
 import urllib.request
 
 try:
-    from ai_tuner.ops import digest_outbox
+    from ai_tuner.ops import digest_outbox, grid_execution_check
 except ImportError:  # 以脚本方式直接运行时，当前目录即 ai_tuner/ops
     import digest_outbox
+    import grid_execution_check
 
 ROOT = Path(os.environ.get("TRADING_ROOT", "/root/trading_system"))
 TZ = dt.timezone(dt.timedelta(hours=8))
@@ -103,7 +104,8 @@ def collect(now_ms):
              "trading_system-grid-notifier", "trading_system-grid-pg-projector",
              "trading_system-grid-dashboard-exporter"]
     containers = json.loads(command("docker", "inspect", *names))
-    failures = []
+    execution = grid_execution_check.collect_execution(containers, now_ms)
+    failures = list(execution["failures"])
     identities = {}
     agg_path = None
     for row in containers:
@@ -202,7 +204,7 @@ def collect(now_ms):
                              "direction": event["direction"], "directional_return_5m": signed})
     agg.close()
     grid.close()
-    return {"observed_ms": now_ms, "failures": sorted(failures), "reference": reference,
+    return {"observed_ms": now_ms, "execution": execution, "failures": sorted(failures), "reference": reference,
             "containers": identities, "checkpoint": checkpoint, "session": session,
             "outbox": statuses, "queue_72h": queue, "queue_recent": recent,
             "queue_diagnostics": diagnostics, "shadow_72h": shadow,
@@ -253,6 +255,7 @@ def render(report):
     recent = report.get('queue_recent', {}).get('queue_window_eligible')
     return ("网格实盘与实时行情巡检\n" + time_text + "\n"
             + "异常：" + ("；".join(report["failures"]) or "无") + "\n"
+            + grid_execution_check.render_execution(report.get("execution", {}))
             + "实时参考：" + report["reference"] + "\n"
             + "72小时秒样本：" + str(report["market"]["samples_72h"]) + "/259200\n"
             + '统计截止已落库秒：' + end_text + '\n'
@@ -281,12 +284,11 @@ def main():
                 "containers": report["containers"]}
     should_send = previous.get("identity") != identity or previous.get("sent_day") != date
     payload = json.dumps(report, ensure_ascii=False).replace("'", "''")
-    sql = ("CREATE TABLE IF NOT EXISTS trading.grid_shadow_audit "
-           "(observed_ms bigint PRIMARY KEY, report jsonb NOT NULL);"
-           "INSERT INTO trading.grid_shadow_audit VALUES (" + str(report["observed_ms"])
+    sql = ("INSERT INTO trading.grid_shadow_audit VALUES (" + str(report["observed_ms"])
            + ",'" + payload + "'::jsonb) ON CONFLICT DO NOTHING;")
-    command("docker", "exec", "-i", "trading_system-postgres", "psql", "-v", "ON_ERROR_STOP=1",
-            "-U", "trading_user", "-d", "trading_platform", input_text=sql)
+    if not args.dry_run:
+        command("docker", "exec", "-i", "trading_system-postgres", "psql", "-v", "ON_ERROR_STOP=1",
+                "-U", "trading_user", "-d", "trading_platform", input_text=sql)
     message = render(report)
     if args.dry_run:
         print(message)
