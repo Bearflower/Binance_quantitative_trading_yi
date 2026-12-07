@@ -32,19 +32,26 @@ from shared.binance_account_mode import verify_trading_mode
 _CURSOR_SQL = '''SELECT source,account_id,income_type,symbol,window_start_ms,
     covered_until_ms,page_complete,request_status FROM trading.execution_fact_cursor
     WHERE account_id=$1 AND covered_until_ms >= $2'''
-_SYMBOL_SQL = '''SELECT symbol FROM trading.execution_fact_income
-    WHERE account_id=$1 AND event_time_utc >= $2 AND event_time_utc <= $3
-    UNION SELECT symbol FROM trading.execution_fact_fill
-    WHERE account_id=$1 AND trade_time_utc >= $2 AND trade_time_utc <= $3
-    UNION SELECT symbol FROM trading.trade_records
-    WHERE (account_id=$1 OR account_id IS NULL) AND executed_at >= $4 AND executed_at <= $5'''
+_INCOME_SYMBOL_SQL = """SELECT DISTINCT symbol FROM trading.execution_fact_income
+    WHERE account_id=$1 AND event_time_utc >= $2 AND event_time_utc <= $3"""
+_FILL_SYMBOL_SQL = """SELECT DISTINCT symbol FROM trading.execution_fact_fill
+    WHERE account_id=$1 AND trade_time_utc >= $2 AND trade_time_utc <= $3"""
+_TRADE_SYMBOL_SQL = """SELECT DISTINCT symbol FROM trading.trade_records
+    WHERE (account_id=$1 OR account_id IS NULL) AND executed_at >= $2 AND executed_at <= $3"""
 
 
 async def _symbols(db, account, start, target):
     left, right = (datetime.fromtimestamp(t/1000, timezone.utc) for t in (start, target))
-    rows = await db.fetch_all(_SYMBOL_SQL, account, left, right,
-        left.astimezone(BEIJING).replace(tzinfo=None), right.astimezone(BEIJING).replace(tzinfo=None))
-    return sorted({str(row['symbol']) for row in rows if row.get('symbol')})
+    # DatabaseManager deliberately rejects SQL UNION. Keep all source scopes,
+    # pass each parameterized read through its real guard, then merge in Python.
+    symbols = set()
+    queries = ((_INCOME_SYMBOL_SQL, left, right), (_FILL_SYMBOL_SQL, left, right),
+               (_TRADE_SYMBOL_SQL, left.astimezone(BEIJING).replace(tzinfo=None),
+                right.astimezone(BEIJING).replace(tzinfo=None)))
+    for sql, lower, upper in queries:
+        rows = await db.fetch_all(sql, account, lower, upper)
+        symbols.update(str(row['symbol']) for row in rows if row.get('symbol'))
+    return sorted(symbols)
 
 
 def _streams(cutover, target, symbols):

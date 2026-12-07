@@ -327,3 +327,37 @@ def test_healthcheck_cli_never_mutates_report(tmp_path,monkeypatch):
     with pytest.raises(SystemExit) as result:m.main()
     assert result.value.code==0
     assert path.read_bytes()==before and path.stat().st_mtime_ns==mtime
+
+
+@pytest.mark.asyncio
+async def test_symbol_discovery_uses_real_database_guard_and_all_native_sources():
+    from shared.database import DatabaseManager
+    m=module();queries=[]
+    class Conn:
+        async def fetch(self,sql,*args,**kwargs):
+            queries.append((sql,args))
+            if 'execution_fact_income' in sql:
+                return [{'symbol':'INCOMEONLY'},{'symbol':'COMMON'},{'symbol':''}]
+            if 'execution_fact_fill' in sql:
+                return [{'symbol':'DORMANTFILL'},{'symbol':'COMMON'}]
+            if 'trade_records' in sql:
+                return [{'symbol':'ORDERONLY'},{'symbol':None}]
+            return []
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):yield Conn()
+    # Real fetch_all and _validate_sql; only PostgreSQL transport is offline.
+    db=object.__new__(DatabaseManager);db.pool=Pool()
+    result=await m._symbols(db,'default',1000,100000)
+    assert result==['COMMON','DORMANTFILL','INCOMEONLY','ORDERONLY']
+    assert len(queries)==3
+    for sql,args in queries:
+        assert len(args)==3 and args[0]=='default'
+        assert 'SELECT DISTINCT symbol' in sql
+        if 'trade_records' in sql:
+            assert args[1].tzinfo is None and args[2].tzinfo is None
+            assert (args[1].hour,args[1].minute,args[1].second)==(8,0,1)
+        else:
+            assert args[1].utcoffset().total_seconds()==0
+        assert args[2]>args[1]
+    assert await db.fetch_all(m._CURSOR_SQL,'default',1000)==[]
