@@ -240,7 +240,7 @@ class ProductionOps:
             live=inspect(name);require(live['State']['Running'] and live['State'].get('Health',{}).get('Status')=='healthy','kline unhealthy')
 
     def compose_config(self,files):
-        command=['docker','compose','--project-directory',str(self.project),'--env-file',str(self.project/'.env')]
+        command=['docker','compose','--profile','*','--project-directory',str(self.project),'--env-file',str(self.project/'.env')]
         for path in files:command+=['-f',path]
         return json.loads(run(*command,'config','--format','json'))
 
@@ -363,7 +363,7 @@ class ProductionOps:
         for stack in self.consumer_compose_stacks.values():validate_stack_sources(stack.get('hashes',{}))
         proof=dict(source_sha=self.source,status='active',state=str(self.state),containers=[r['new_id'] for r in rows],protocol=self.successor_result,
             compose_files=self.compose_files+[str(self.overlay_path)],overlay=str(self.overlay_path),overlay_sha256=hashlib.sha256(self.overlay_path.read_bytes()).hexdigest(),
-            supersedes_compose_images=True,prior_pin_hashes=self.pin_hashes,
+            supersedes_compose_images=True,compose_validation_only=True,prior_pin_hashes=self.pin_hashes,
             consumer_compose_stacks={name:dict(stack,successor_overlay=str(self.overlay_path)) for name,stack in self.consumer_compose_stacks.items()},
             actual_runtime_preserved_by='exact predecessor Config/HostConfig/network clone; root compose files are semantic baseline only')
         write_private(self.state/'verified.json',proof)
