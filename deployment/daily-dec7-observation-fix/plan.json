@@ -253,9 +253,9 @@
     {
       "name": "hrs",
       "container": "trading_system-hrs",
-      "id": "28f586942209daaa784858ee5adf433b3fe19c8607359bbf471ea36c9fcb554a",
-      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:585c8ac7f62fd1c3858a6d518d66f9f455ea575400f6c73bb8f065139e52cc03",
-      "runtime_fingerprint": "5782ce07b90b4bfa71232677d40a67eb2c85f42c3888a1b7e227bfddd18df667",
+      "id": "7467d0572a99ff8d361435145c5bf344a25d2b7f080a24c7f886a83fe673429b",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:e9ac520c72e456c6e1ee0bba8f19900e8d528ce135f96a51f78809b320822367",
+      "runtime_fingerprint": "b82c1dbb53442ea99be20f0172779fbed256a61e6ab2fcff9707542b7a913671",
       "files": {
         "scripts/hrs_entry_protocol_host.py": "7542297f4c565dd7f3870917bd35e645894bd435cf5bd0f3b466aab68bab11d1",
         "ai_tuner/ops/hrs_observation.py": "7e1843f50512b2a127cf3bfd6452684f282913c8cfa01bf5064fb02a748fa2a8",
@@ -266,8 +266,8 @@
         "ai_tuner/engine/request_budget.py": "63329cfc2c2da95b2ffb9fceffa282585ad1878624483cfd3379c38ce52c87d5",
         "ai_tuner/monitor/classic_account_risk.py": "9246a77441e063ac6a800cc9def422760f576797c27a9bee04e0c8f577cefab2",
         "ai_tuner/monitor/classic_observation.py": "457eaffb3da535f0a4cc20a24067fea83973d8ed846be1225f5ccf7bb04511fe",
-        "ai_tuner/monitor/evidence_jobs.py": "81388039b2cd8a23b43ee9a9e505d25bc979be5f6e975bfefe71aff4957700d9",
-        "ai_tuner/monitor/risk_incidents.py": "ea0162bf8944c89417adf76be96da8e03385e1ac6c7af4e89490b41d3749fe79",
+        "ai_tuner/monitor/evidence_jobs.py": "ea29efd7bb1d21c9b30f4f5391559a224b33e43b9b6c4e9479e6beacf7847308",
+        "ai_tuner/monitor/risk_incidents.py": "a2b64b3763bbf952464dfaca050bc8e7132fe1d76251ef4e0761bb1d84b151e9",
         "ai_tuner/ops/grid_shadow_check.py": "83f0600b54499c11c206b917eb968313e23adf69701a61757179ef2d6f979de6",
         "ai_tuner/ops/hrs_acceptance.py": "24e96d7bef760fd778b8a033ba022e484101852c64b42d45f31789cfe7facd4c",
         "scripts/hrs_entry_protocol_publish.py": "96c78a31f2ea91437eeb3d638dee624a1e38a15dea68c28b73f9ad3f0d048ccc",
@@ -293,12 +293,14 @@
         "strategies/hrs/executor.py": "985337a28b7d36aafc382ab34f9b9e5c8e6d2e11b380957f817d2ed8cae685fc",
         "strategies/hrs/main.py": "db0b979610297d2e6fadbb0aafd70990f4621b83de4d21862c72f237132c4078",
         "strategies/hrs/risk_budget.py": "762811c0feb758cfeabfc54acf6cdd7b52c40be78d0f8507c6694f66798e074e",
-        "strategies/hrs/strategy.py": "9894efd681d3c82700bf8c890e90d09812931707d35e5248386ff58ad98801dc"
+        "strategies/hrs/strategy.py": "9894efd681d3c82700bf8c890e90d09812931707d35e5248386ff58ad98801dc",
+        "scripts/collect_execution_facts.py": "e75f4e084df28fd758d840ae6998827ad62ff179d362720e2e453ab254354537",
+        "scripts/continuous_execution_facts.py": "8fb515bcdbd6fbbd9e65481b6b3e32be8c1d31e1ccfe0c9f19765a4fe1d8e31d"
       },
       "readonly_files_sha256": {
         "/root/trading_system/.releases/ai-tuner-full-review/c0ad0c99-retry3/configs/hrs/config.yaml": "80c3cdfe3181a32493722cd282ed24a9a3e7c13b1e2e86fc8ed53c74f61b33d5"
       },
-      "started_at": "2026-12-07T09:53:39.466620068Z"
+      "started_at": "2026-12-07T13:38:35.614003356Z"
     }
   ],
   "host_diagnostics": {
@@ -399,7 +401,7 @@
       "strategies/hrs/entry_protocol_contract.py": "9dd655150c0934e0cb65093b69878daba1874745f08a018cd02afedb49c12b38"
     },
     "slot": "a5af8994-9a12-5d87-bbd8-4b1963a8a5df",
-    "predecessor_generation": 24
+    "predecessor_generation": 25
   },
   "risk_state": {
     "allowed": false,
@@ -434,5 +436,69 @@
         "strategies/grid/realtime/main.py": "1f75e83d3b120e2d8db286c51e38f1f7c62c49d2208e37d5e4c602974f79717c"
       }
     }
+  },
+  "watermark_changed_files": {
+    "ai_tuner/monitor/evidence_jobs.py": "ea29efd7bb1d21c9b30f4f5391559a224b33e43b9b6c4e9479e6beacf7847308",
+    "ai_tuner/monitor/risk_incidents.py": "a2b64b3763bbf952464dfaca050bc8e7132fe1d76251ef4e0761bb1d84b151e9",
+    "scripts/collect_execution_facts.py": "e75f4e084df28fd758d840ae6998827ad62ff179d362720e2e453ab254354537",
+    "scripts/continuous_execution_facts.py": "8fb515bcdbd6fbbd9e65481b6b3e32be8c1d31e1ccfe0c9f19765a4fe1d8e31d"
+  },
+  "watermark_successor": {
+    "source": "d12753c21828c5c45aa52f69fbf59639dae6c283",
+    "activation_path": ".releases/server-inspection/d12753c21828c5c45aa52f69fbf59639dae6c283/activation.json",
+    "activation_sha256": "d363b59d1affea4ee195a899ba7f3dea973b01be9a1364e9b85c03f9bae5c79b",
+    "release_path": ".deploy_tmp/risk-watermark-d12753c2/release.json",
+    "release_sha256": "4cb28e19ca887a81097e7fa810831de681ac9332ed889cfb7d557b23ceecce94",
+    "ci": {
+      "GIT_SHA": "d12753c21828c5c45aa52f69fbf59639dae6c283",
+      "DEPLOY_ID": "00000701",
+      "BUILD_RUN_ID": "47830805133"
+    },
+    "targets": [
+      {
+        "name": "ai-tuner",
+        "container": "ai-tuner",
+        "old_id": "18d2ee2c1d3afff73c7f407a472af30145502a169c735cc5b5b377eca3a8fb8d",
+        "id": "0b7709eaf199aac9ece9400c03c2ae259ec1d47066051e355be8d39920338b42",
+        "image": "ghcr.io/bearflower/trading-ai-tuner@sha256:4ec88375362129bd20e233c49fb57fa2c4e73f4b1a9b4d0b8e0ff8850ee64814",
+        "image_id": "sha256:4ec88375362129bd20e233c49fb57fa2c4e73f4b1a9b4d0b8e0ff8850ee64814",
+        "started_at": "2026-12-07T13:39:51.797955138Z",
+        "hashes": {
+          "ai_tuner/monitor/evidence_jobs.py": "ea29efd7bb1d21c9b30f4f5391559a224b33e43b9b6c4e9479e6beacf7847308",
+          "ai_tuner/monitor/risk_incidents.py": "a2b64b3763bbf952464dfaca050bc8e7132fe1d76251ef4e0761bb1d84b151e9"
+        },
+        "runtime_fingerprint": "2c8343ecb819b0a9ab61b937c3daace72758931981c4668629cf2009eeb3192e"
+      },
+      {
+        "name": "execution-facts",
+        "container": "trading_system-execution-facts",
+        "old_id": "76a421acb30f038ec7ec01ea5717934815c430dd0966ad9eb42676c415bf8baf",
+        "id": "7374e7c1fceab4b1ef3005ba3222006e8ae97a43b5bb4a5cc5895794c8137f8d",
+        "image": "ghcr.io/bearflower/trading-hrs@sha256:adb4800603a527812fb94bad31ae6dc85a74b645659b85681f8a5310a1178312",
+        "image_id": "sha256:adb4800603a527812fb94bad31ae6dc85a74b645659b85681f8a5310a1178312",
+        "started_at": "2026-12-07T13:37:27.129234075Z",
+        "hashes": {
+          "scripts/collect_execution_facts.py": "e75f4e084df28fd758d840ae6998827ad62ff179d362720e2e453ab254354537",
+          "scripts/continuous_execution_facts.py": "8fb515bcdbd6fbbd9e65481b6b3e32be8c1d31e1ccfe0c9f19765a4fe1d8e31d"
+        },
+        "runtime_fingerprint": "9d1c89bad8f352cdc3dc6286df1f6cd6a4cce4dc2f2f932b836f7b724ef95160"
+      },
+      {
+        "name": "hrs",
+        "container": "trading_system-hrs",
+        "old_id": "28f586942209daaa784858ee5adf433b3fe19c8607359bbf471ea36c9fcb554a",
+        "id": "7467d0572a99ff8d361435145c5bf344a25d2b7f080a24c7f886a83fe673429b",
+        "image": "ghcr.io/bearflower/trading-hrs@sha256:e9ac520c72e456c6e1ee0bba8f19900e8d528ce135f96a51f78809b320822367",
+        "image_id": "sha256:e9ac520c72e456c6e1ee0bba8f19900e8d528ce135f96a51f78809b320822367",
+        "started_at": "2026-12-07T13:38:35.614003356Z",
+        "hashes": {
+          "ai_tuner/monitor/evidence_jobs.py": "ea29efd7bb1d21c9b30f4f5391559a224b33e43b9b6c4e9479e6beacf7847308",
+          "ai_tuner/monitor/risk_incidents.py": "a2b64b3763bbf952464dfaca050bc8e7132fe1d76251ef4e0761bb1d84b151e9",
+          "scripts/collect_execution_facts.py": "e75f4e084df28fd758d840ae6998827ad62ff179d362720e2e453ab254354537",
+          "scripts/continuous_execution_facts.py": "8fb515bcdbd6fbbd9e65481b6b3e32be8c1d31e1ccfe0c9f19765a4fe1d8e31d"
+        },
+        "runtime_fingerprint": "b82c1dbb53442ea99be20f0172779fbed256a61e6ab2fcff9707542b7a913671"
+      }
+    ]
   }
 }

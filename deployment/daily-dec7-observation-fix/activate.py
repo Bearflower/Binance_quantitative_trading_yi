@@ -45,9 +45,54 @@ def verify_receipt(root, plan):
             and {r['id'] for r in actual} == set(receipt['containers']), 'complete foreign consumer identities changed')
     spec, = plan['services']
     row = next(r for r in actual if r['name'] == spec['container'])
-    require((row['id'],row['image'],row['started_at']) == (spec['id'],spec['base_image'],spec['started_at']), 'HRS target is not the verified foreign predecessor')
     require(row['files'] == plan['foreign_changed_files'] and all(spec['guard_files'].get(p) == h for p,h in row['files'].items()), 'foreign HRS risk source preservation changed')
+    verify_watermark_receipt(root, plan, row)
     return receipt
+
+
+def verify_watermark_receipt(root, plan, predecessor):
+    """旧二十服务收据不变，新三目标完整收据证明真实接替链。"""
+    contract = plan['watermark_successor']
+    documents = {}
+    for name in ('activation', 'release'):
+        path = root/contract[name+'_path']
+        require(path.is_file() and not path.is_symlink(), 'watermark receipt type drift')
+        raw = path.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == contract[name+'_sha256'], 'watermark receipt digest drift')
+        documents[name] = json.loads(raw)
+    activation, release = documents['activation'], documents['release']
+    require(activation['source'] == release['source'] == contract['source']
+            and activation['status'] == 'complete' and release['deploy_id'] == contract['ci']['DEPLOY_ID'], 'watermark successor did not complete')
+    require(len(activation['targets']) == len(release['targets']) == len(contract['targets']) == 3
+            and {r['name'] for r in activation['targets']} == {r['name'] for r in release['targets']} == {'hrs','ai-tuner','execution-facts'}, 'complete three-target watermark receipt required')
+    for target in contract['targets']:
+        actual = next(r for r in activation['targets'] if r['name'] == target['name'])
+        built = next(r for r in release['targets'] if r['name'] == target['name'])
+        require(actual == dict(name=target['name'],new_id=target['id'],old_id=target['old_id'],image=target['image_id'],started=target['started_at'],phase='healthy'), 'watermark activated identity drift')
+        require(built['container'] == target['container'] and built['image'] == target['image']
+                and built['old_id'] == target['old_id'] and built['hashes'] == target['hashes']
+                and built['source'] == contract['source'] and built['deploy_id'] == contract['ci']['DEPLOY_ID'], 'watermark build identity drift')
+    spec, = plan['services']
+    target = next(r for r in contract['targets'] if r['name'] == 'hrs')
+    built = next(r for r in release['targets'] if r['name'] == 'hrs')
+    require((target['old_id'],built['base']) == (predecessor['id'],predecessor['image'])
+            and (target['id'],target['image'],target['started_at']) == (spec['id'],spec['base_image'],spec['started_at'])
+            and target['hashes'] == plan['watermark_changed_files']
+            and all(spec['guard_files'].get(p) == h for p,h in target['hashes'].items()), 'verified drawdown to watermark source chain drift')
+    return activation
+
+
+def verify_successor_runtimes(driver, plan):
+    from scripts.deploy_full_regression import runtime_fingerprint
+    for target in plan['watermark_successor']['targets']:
+        current = driver.inspect(target['container'])
+        require(current['Id'] == target['id'] and current['Image'] == target['image_id']
+                and current['State']['StartedAt'] == target['started_at'] and current['State']['Running']
+                and current['RestartCount'] == 0 and current['State']['Health']['Status'] == 'healthy'
+                and runtime_fingerprint(current) == target['runtime_fingerprint'], 'watermark successor runtime drift')
+        require(driver.sources(target['id'],target['hashes']) == target['hashes'], 'watermark successor source drift')
+        version = dict(line.split('=',1) for line in driver.run('docker','exec',target['id'],'cat','/app/VERSION').splitlines())
+        require(version == plan['watermark_successor']['ci'], 'watermark successor CI identity drift')
 
 
 def run_observation(driver, state, index):
@@ -224,9 +269,10 @@ def configure_driver(driver, day5, plan, source, image, ci_version):
     original = driver.verify_predecessor
 
     def verify(old, spec):
-        # 在三把部署锁内复核完整 f7 发布凭据，再允许停止唯一 HRS 目标。
+        # 在三把部署锁内复核完整历史 drawdown 与 watermark 接替凭据，再允许停止唯一 HRS 目标。
         pin_rules.freeze(driver.ROOT, plan['active_pin_contract'])
         verify_receipt(driver.ROOT, plan)
+        verify_successor_runtimes(driver, plan)
         driver.write_private(state/'flatten-verification.json', verify_flat_image(driver, plan, source, image, ci_version))
         for name, prior in plan.get('protected_predecessors', {}).items():
             current = driver.inspect(name)

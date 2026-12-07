@@ -574,7 +574,7 @@ def validate_image_volumes(*images):
 def validate_observation_receipt(receipt):
     require(receipt.get('profile') == OBSERVATION_PROFILE, 'explicit observation build profile required')
     guards = receipt.get('guards', {})
-    require(isinstance(guards, dict) and len(guards) == 32 and not set(guards) & set(PROFILES[OBSERVATION_PROFILE])
+    require(isinstance(guards, dict) and len(guards) == 34 and not set(guards) & set(PROFILES[OBSERVATION_PROFILE])
             and all(isinstance(p, str) and normalized_path(p) == p and valid_sha(h) for p,h in guards.items()),
             'exact preserved observation guard receipt required')
     version = receipt.get('ci_version', {})

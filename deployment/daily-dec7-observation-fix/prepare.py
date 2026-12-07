@@ -1,4 +1,4 @@
-"""仅以实际已验收 drawdown HRS 镜像覆盖三份本任务源码，继承全部风险保护。"""
+"""仅以实际已验收 watermark successor HRS 镜像覆盖三份本任务源码，继承全部风险保护。"""
 import hashlib
 import json
 import os
@@ -12,6 +12,9 @@ SHIM = 'deployment/daily-dec7-observation-fix/legacy_report_entry.py'
 FILES = {'scripts/hrs_entry_protocol_host.py', 'ai_tuner/ops/hrs_observation.py', SHIM}
 PREDECESSOR = 'cd34e3cb82b752a4acfc8dac76966fc508d0cf6f'
 PREDECESSOR_STATE = 'hrs-drawdown-budget-' + PREDECESSOR + '-forward-3'
+WATERMARK_SOURCE = 'd12753c21828c5c45aa52f69fbf59639dae6c283'
+WATERMARK_FILES = {'ai_tuner/monitor/evidence_jobs.py','ai_tuner/monitor/risk_incidents.py',
+                   'scripts/collect_execution_facts.py','scripts/continuous_execution_facts.py'}
 HOST_TARGET = '/root/trading_system/.deploy_tmp/diagnostics-f7e3196cc31a79341f06b7f55a6f2e621c1618cd'
 FOREIGN_FILES = {'shared/entry_risk_policy.py','strategies/hrs/drawdown_budget.py','strategies/hrs/drawdown_entry_budget.py',
                  'strategies/hrs/equity_service.py','strategies/hrs/risk_budget.py','strategies/hrs/strategy.py'}
@@ -32,7 +35,22 @@ def validate_plan(plan):
                 'scripts/hrs_entry_protocol_publish.py':'96c78a31f2ea91437eeb3d638dee624a1e38a15dea68c28b73f9ad3f0d048ccc'}
     require(set(plan['foreign_changed_files']) == FOREIGN_FILES and all(re.fullmatch('[a-f0-9]{64}', v) for v in plan['foreign_changed_files'].values()), 'exact reviewed drawdown source scope required')
     expected.update(plan['foreign_changed_files'])
-    require(spec['guard_files'] == expected and len(expected) == 32, 'exact inherited HRS 32-guard union changed')
+    require(set(plan['watermark_changed_files']) == WATERMARK_FILES and all(re.fullmatch('[a-f0-9]{64}', v) for v in plan['watermark_changed_files'].values()), 'exact reviewed watermark source scope required')
+    expected.update(plan['watermark_changed_files'])
+    require(spec['guard_files'] == expected and len(expected) == 34, 'exact inherited HRS 34-guard union changed')
+    successor = plan['watermark_successor']
+    require(successor['source'] == WATERMARK_SOURCE
+            and successor['activation_path'] == '.releases/server-inspection/'+WATERMARK_SOURCE+'/activation.json'
+            and successor['activation_sha256'] == 'd363b59d1affea4ee195a899ba7f3dea973b01be9a1364e9b85c03f9bae5c79b'
+            and successor['release_path'] == '.deploy_tmp/risk-watermark-d12753c2/release.json'
+            and successor['release_sha256'] == '4cb28e19ca887a81097e7fa810831de681ac9332ed889cfb7d557b23ceecce94'
+            and successor['ci'] == dict(GIT_SHA=WATERMARK_SOURCE,DEPLOY_ID='00000701',BUILD_RUN_ID='47830805133'), 'actual completed watermark successor required')
+    require(len(successor['targets']) == 3 and {r['name'] for r in successor['targets']} == {'hrs','ai-tuner','execution-facts'}, 'complete three-target watermark successor required')
+    prior = next(r for r in plan['predecessor_services'] if r['name'] == spec['container'])
+    current = next(r for r in successor['targets'] if r['name'] == 'hrs')
+    require(current['old_id'] == prior['id'] and current['id'] == spec['id'] and current['image'] == spec['base_image']
+            and current['started_at'] == spec['started_at'] and current['runtime_fingerprint'] == spec['runtime_fingerprint']
+            and current['hashes'] == plan['watermark_changed_files'], 'verified drawdown to watermark HRS chain changed')
     require(spec['readonly_files_sha256'] == baseline['readonly_files_sha256'], 'readonly HRS profile changed')
     require(plan['predecessor_release'] == PREDECESSOR and plan['predecessor_state'] == PREDECESSOR_STATE
             and re.fullmatch('[a-f0-9]{64}', plan['predecessor_receipt_sha256']), 'actual verified drawdown predecessor required')

@@ -29,7 +29,7 @@ def fixture_module():
 def build_receipt():
     digest=hashlib.sha256(b'# source\n').hexdigest()
     return dict(profile=PROFILE,name='hrs',repository=REPO,base=BASE,source=SOURCE,deploy_id='00000101',
-        hashes={p:digest for p in FILES},guards={f'protected/{i}.py':digest for i in range(32)},
+        hashes={p:digest for p in FILES},guards={f'protected/{i}.py':digest for i in range(34)},
         ci_version=dict(GIT_SHA=SOURCE,DEPLOY_ID='00000101',BUILD_RUN_ID='123',BUILD_RUN_ATTEMPT='1'))
 
 
@@ -108,7 +108,7 @@ class Docker:
         return ''
 
 
-def test_explicit_observation_profile_flattens_three_files_and_binds_32_guards(tmp_path):
+def test_explicit_observation_profile_flattens_three_files_and_binds_34_guards(tmp_path):
     docker=Docker(tmp_path);receipt=build_receipt()
     proof=flatten.flatten_hrs_image(PARENT,BASE,SOURCE,TAG,tmp_path/'out',build_receipt=receipt,runner=docker,profile=PROFILE,raw_reader=docker.raw)
     assert proof['profile']==PROFILE and proof['source_hashes']==receipt['hashes']
@@ -269,3 +269,13 @@ def test_observation_server_rejects_broadened_scaffold_mtime_policy(tmp_path,mon
     with pytest.raises(RuntimeError,match='filesystem evidence incomplete'):
         module.verify_flat_image(SimpleNamespace(run=docker),plan,SOURCE,proof['flat_repo_digest'],receipt['ci_version'])
     assert not any(c[1]in('run','start','exec','create','export')for c in docker.calls)
+
+
+@pytest.mark.parametrize('count',[32,33,35])
+def test_observation_receipt_cannot_drop_watermark_files_or_expand_guard_set(tmp_path,count):
+    receipt=build_receipt();h=next(iter(receipt['guards'].values()))
+    receipt['guards']={f'protected/{i}.py':h for i in range(count)}
+    docker=Docker(tmp_path)
+    with pytest.raises(flatten.FlattenError,match='exact preserved observation guard receipt required'):
+        flatten.flatten_hrs_image(PARENT,BASE,SOURCE,TAG,tmp_path/'out',build_receipt=receipt,runner=docker,profile=PROFILE,raw_reader=docker.raw)
+    assert docker.calls==[]

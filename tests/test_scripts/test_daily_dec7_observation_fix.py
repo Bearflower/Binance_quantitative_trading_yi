@@ -26,11 +26,11 @@ def plan():
     return json.loads((RELEASE/'plan.json').read_text())
 
 
-def test_exact_single_hrs_overlay_and_32_preservation_guards(tmp_path):
+def test_exact_single_hrs_overlay_and_34_preservation_guards(tmp_path):
     p = plan(); prepare = load('prepare');prepare.validate_plan(p)
     assert [s['name'] for s in p['services']] == ['hrs']
     spec = p['services'][0]
-    assert set(spec['files']) == FILES and len(spec['guard_files']) == 32
+    assert set(spec['files']) == FILES and len(spec['guard_files']) == 34
     for path in FILES:
         target=tmp_path/path;target.parent.mkdir(parents=True,exist_ok=True);target.write_text('pass\n')
     prepare.prepare(tmp_path,tmp_path/'build',p,dict(GITHUB_SHA='a'*40,GITHUB_RUN_ID='1',GITHUB_RUN_NUMBER='1',GITHUB_RUN_ATTEMPT='1'))
@@ -66,6 +66,7 @@ def test_full_foreign_receipt_is_required_and_blocked_predecessor_forbidden(tmp_
     p['predecessor_consumer_receipts']=receipts
     raw=json.dumps(dict(source_sha=p['predecessor_release'],status='active',state=str(folder),containers=[r['id'] for r in p['predecessor_services']])).encode()
     (folder/'verified.json').write_bytes(raw);p['predecessor_receipt_sha256']=hashlib.sha256(raw).hexdigest()
+    write_watermark_receipts(tmp_path,p)
     load('activate').verify_receipt(tmp_path,p)
     for key,value in (('id','b'*64),('base_image','ghcr.io/bearflower/trading-hrs@sha256:'+'b'*64),('started_at','different')):
         drift=copy.deepcopy(p);drift['services'][0][key]=value
@@ -244,3 +245,86 @@ def test_prepare_direct_ci_script_resolves_repository_contract(tmp_path):
                             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert (tmp_path/'.daily-dec7-observation-fix-build/hrs/Dockerfile').is_file()
+
+
+def test_completed_watermark_successor_is_current_hrs_base_and_preserves_34_guards():
+    p=plan();s=p['services'][0]
+    assert s['id']=='7467d0572a99ff8d361435145c5bf344a25d2b7f080a24c7f886a83fe673429b'
+    assert len(s['guard_files'])==34
+    assert p['watermark_successor']['source']=='d12753c21828c5c45aa52f69fbf59639dae6c283'
+    assert set(p['watermark_changed_files'])=={'ai_tuner/monitor/evidence_jobs.py','ai_tuner/monitor/risk_incidents.py','scripts/collect_execution_facts.py','scripts/continuous_execution_facts.py'}
+    assert len(p['predecessor_services'])==20 and p['protocol']['predecessor_generation']==25
+
+
+def write_watermark_receipts(root,p,mutate=None):
+    contract=p['watermark_successor']
+    prior=next(r for r in p['predecessor_services']if r['name']=='trading_system-hrs')
+    activation=dict(source=contract['source'],status='complete',targets=[])
+    release=dict(source=contract['source'],deploy_id=contract['ci']['DEPLOY_ID'],targets=[])
+    for row in contract['targets']:
+        activation['targets'].append(dict(name=row['name'],new_id=row['id'],old_id=row['old_id'],image=row['image_id'],started=row['started_at'],phase='healthy'))
+        release['targets'].append(dict(name=row['name'],container=row['container'],image=row['image'],old_id=row['old_id'],hashes=copy.deepcopy(row['hashes']),source=contract['source'],deploy_id=contract['ci']['DEPLOY_ID'],base=prior['image']if row['name']=='hrs'else 'unused'))
+    if mutate:mutate(activation,release)
+    for name,value in [('activation',activation),('release',release)]:
+        path=root/contract[name+'_path'];path.parent.mkdir(parents=True,exist_ok=True);raw=json.dumps(value).encode();path.write_bytes(raw)
+        contract[name+'_sha256']=hashlib.sha256(raw).hexdigest()
+    return prior
+
+
+@pytest.mark.parametrize('fault',['incomplete','phase','old_id','source','missing_target','file','base','image','digest','symlink'])
+def test_watermark_successor_cannot_waive_historical_or_actual_identity(tmp_path,fault):
+    p=plan()
+    def mutate(a,r):
+        if fault=='incomplete':a['status']='activating'
+        elif fault=='phase':a['targets'][0]['phase']='stopped'
+        elif fault=='old_id':a['targets'][0]['old_id']='f'*64
+        elif fault=='source':r['source']='f'*40
+        elif fault=='missing_target':a['targets'].pop()
+        elif fault=='file':next(t for t in r['targets']if t['name']=='hrs')['hashes']['scripts/continuous_execution_facts.py']='f'*64
+        elif fault=='base':next(t for t in r['targets']if t['name']=='hrs')['base']='wrong'
+        elif fault=='image':next(t for t in r['targets']if t['name']=='hrs')['image']='wrong'
+    prior=write_watermark_receipts(tmp_path,p,mutate)
+    if fault=='digest':(tmp_path/p['watermark_successor']['activation_path']).write_text('{}')
+    if fault=='symlink':
+        path=tmp_path/p['watermark_successor']['activation_path'];original=path.with_suffix('.saved');path.rename(original);path.symlink_to(original)
+    with pytest.raises(RuntimeError):load('activate').verify_watermark_receipt(tmp_path,p,prior)
+
+
+@pytest.mark.parametrize('fault',['old_base','old_runtime','missing_file','extra_file','old_ci'])
+def test_prepare_rejects_stale_watermark_successor_contract(fault):
+    p=plan();s=p['services'][0]
+    if fault=='old_base':s['base_image']=next(r['image']for r in p['predecessor_services']if r['name']=='trading_system-hrs')
+    elif fault=='old_runtime':s['id']=next(r['id']for r in p['predecessor_services']if r['name']=='trading_system-hrs')
+    elif fault=='missing_file':p['watermark_changed_files'].pop('scripts/continuous_execution_facts.py')
+    elif fault=='extra_file':p['watermark_changed_files']['strategies/grid/realtime/main.py']='f'*64
+    else:p['watermark_successor']['ci']=p['predecessor_ci']
+    with pytest.raises(ValueError):load('prepare').validate_plan(p)
+
+
+@pytest.mark.parametrize('fault',[None,'id','image','started','restart','health','fingerprint','files','version'])
+def test_all_three_successor_runtimes_must_match_before_host_or_stop(monkeypatch,fault):
+    from scripts import deploy_full_regression as runtime
+    p=plan();targets=p['watermark_successor']['targets'];rows={}
+    for t in targets:
+        rows[t['container']]=dict(Id=t['id'],Image=t['image_id'],fingerprint=t['runtime_fingerprint'],RestartCount=0,
+            State=dict(StartedAt=t['started_at'],Running=True,Health=dict(Status='healthy')))
+    row=rows[targets[0]['container']]
+    if fault=='id':row['Id']='f'*64
+    elif fault=='image':row['Image']='sha256:'+'f'*64
+    elif fault=='started':row['State']['StartedAt']='changed'
+    elif fault=='restart':row['RestartCount']=1
+    elif fault=='health':row['State']['Health']['Status']='unhealthy'
+    elif fault=='fingerprint':row['fingerprint']='f'*64
+    monkeypatch.setattr(runtime,'runtime_fingerprint',lambda r:r['fingerprint'])
+    calls=[]
+    def sources(ident,hashes):
+        calls.append(ident)
+        return {}if fault=='files'else hashes
+    version=copy.deepcopy(p['watermark_successor']['ci'])
+    if fault=='version':version['DEPLOY_ID']='wrong'
+    driver=SimpleNamespace(inspect=lambda name:rows[name],sources=sources,run=lambda *a:'\n'.join(k+'='+v for k,v in version.items()))
+    if fault:
+        with pytest.raises(RuntimeError):load('activate').verify_successor_runtimes(driver,p)
+    else:
+        load('activate').verify_successor_runtimes(driver,p)
+        assert set(calls)=={t['id']for t in targets}
