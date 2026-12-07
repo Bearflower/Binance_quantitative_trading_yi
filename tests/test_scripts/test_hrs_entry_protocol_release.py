@@ -50,8 +50,8 @@ def test_only_exact_immutable_three_production_bases_are_overlaid(tmp_path):
             assert (f'RUN test ! -e /app/{path}' if before is None else before) in docker
             assert (folder/path).read_bytes()==(ROOT/path).read_bytes()
         assert 'DEPLOY_ID=00000301' in (folder/'VERSION').read_text()
-    assert p['services'][0]['base_image'].endswith('411091f77dfe279165b08e1c5f9fa700ace4b93c8ec8f2377abe70377eabf052')
-    assert p['services'][1]['base_image'].endswith('ce83467e452a0a46980fe011fb339a95d3f74d28b990a9a81408f10f0d76c6a5')
+    assert p['services'][0]['base_image'].endswith('bacd5f746af3145a26aa0eea897d39171f5f5cda4c42fc07ccd55f781cf6e675')
+    assert p['services'][1]['base_image'].endswith('0dd664a220dff979b21d7e82bbb7b44f71528258021067423464cfc15abfeb7d')
 
 
 @pytest.mark.parametrize('bad',['scope','hash','env','slot','container','base'])
@@ -154,26 +154,26 @@ def test_uid_repair_bases_pin_deployed_sources_independently_of_candidate_edits(
          'shared/entry_risk_policy.py': '37ac36fe8fd78cd64fdcc8077a7acd6b4020b9dfb780527c904ff8090d4e3c23',
          'shared/order_submission_authorization.py': '8746b9d74fb5bec3538b2a8730b008d757895fa3fc115ce0c32fd13330050dad',
          'strategies/hrs/acceptance_report.py': 'a19e3e526d224be7d3f6fbdb98c4bb14e41fdea4f8b5aa1d1c258ed72c64967b',
-         'strategies/hrs/accepted_live_gap.py': 'ce782546ae6c42b14fa8e3a5e54881646467503d31cf607555fc14e3b51ebb6d',
+         'strategies/hrs/accepted_live_gap.py': '4624ac88fadc4fd262476f000292d24a43c63b0cd54f23f03557d9dfaf145e53',
          'strategies/hrs/api_client.py': '9719489295ff9e6ece12cdf0e35dbdd012a161f9831ebadc6acf6f354c272382',
          'strategies/hrs/decision_capture.py': '7f7fec668f6e97a080a3f713b3f21347e933402712f9bfa0d053329c793c0919',
          'strategies/hrs/entry_capture.py': '37f62b2159d57d7f96d9b7f9d3965f1273ec547e59b67088a4a9e686337fcb58',
          'strategies/hrs/entry_protocol_contract.py': '9dd655150c0934e0cb65093b69878daba1874745f08a018cd02afedb49c12b38',
          'strategies/hrs/entry_protocol_runtime.py': '105f3e32cb13a81127a927952410aae75e3234dc04a74d70c48e5c229f6330bd',
-         'strategies/hrs/equity_evidence.py': '5162772310c847f3e1b589dab94f2038daef495f705664f622d66585c34009b2',
-         'strategies/hrs/equity_history_gap.py': '5b9d078a43ebb4b009e825e0656afa907d34e73c466bafbba4741d518952d145',
-         'strategies/hrs/equity_service.py': '1329a867a9a7636e9b1fb22dcbdd0c971d58a64f2965bc9c99208182d8b89c1d',
+         'strategies/hrs/equity_evidence.py': '830ebc01ed0c9b43a5ff46d3a45e495611d8c6716b9accacec85173a0e366017',
+         'strategies/hrs/equity_history_gap.py': '480f01519348773bff444749a66ad243d4344a52209629a0b51c939091335ef9',
+         'strategies/hrs/equity_service.py': 'c5febbe37659c5d227af5cf256fef2235d6946f6c5110d233b5e126a402e3ca7',
          'strategies/hrs/executor.py': '985337a28b7d36aafc382ab34f9b9e5c8e6d2e11b380957f817d2ed8cae685fc',
          'strategies/hrs/historical_read_budget.py': 'a62ade5b8f2af89fbefc9cbeb9888137b45579660997ba8164334af2871dbd54',
          'strategies/hrs/main.py': 'db0b979610297d2e6fadbb0aafd70990f4621b83de4d21862c72f237132c4078',
          'strategies/hrs/strategy.py': '1a8ef89a79b30d71c41add4f75d1d82a505720d008d77754add302089285f4cb'},
  'hrs-acceptance': {'strategies/hrs/acceptance_report.py': 'a19e3e526d224be7d3f6fbdb98c4bb14e41fdea4f8b5aa1d1c258ed72c64967b',
                     'strategies/hrs/accepted_live_gap.py': '543839673a25a8f00a3f5c4d2f2e7f66eba71f32c28c020d73239961413013df',
-                    'strategies/hrs/equity_evidence.py': '5162772310c847f3e1b589dab94f2038daef495f705664f622d66585c34009b2',
+                    'strategies/hrs/equity_evidence.py': '830ebc01ed0c9b43a5ff46d3a45e495611d8c6716b9accacec85173a0e366017',
                     'strategies/hrs/equity_history_gap.py': '4619a1fe71be2628248995ddc38b473debaadbda0e310e3c50cbdf8742b30b4e'}}
-    ids={'ai-tuner': 'd1d189355f83f9a9e8474e2d66010b8882e26167aa36f6f14e586f9484278198',
- 'hrs': '74f10f0bd71dde29a90a873dbbc1b87a3e4aa6a2737e088322b744fc7d1b6a59',
- 'hrs-acceptance': '4aeae5f6c5aa988861c259c780cb1130a5b2f9c4fb3dfdbe50a54d433efb0264'}
+    ids={'ai-tuner': 'ce65d482712af2c880974184e942e88b94535810b3015bebb03cb35738d16cb7',
+ 'hrs': '373c9b984dc8efbcf8d33f82b30731c317e11fc5dcfa4416e9c73890d483faf8',
+ 'hrs-acceptance': 'a20eb21d013d945432cd0c07b08cc81327cb370bee63245f7c6b2c641fc7b85f'}
     for spec in plan()["services"]:
         assert spec["container_id"]==ids[spec["name"]]
         for path,before in spec["files"].items():
