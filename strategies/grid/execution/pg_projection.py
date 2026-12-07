@@ -41,7 +41,11 @@ def _read(path, queries):
 def read_snapshot(path):
     """An atomic read snapshot of owned ordinary orders, stops and fills."""
     return _read(path, (
-        "SELECT * FROM order_intent ORDER BY created_at_ms,client_order_id",
+        """SELECT o.*, CASE WHEN m.value='reduce_only' THEN p.source_client_order_id
+            ELSE NULL END AS pause_pair_source FROM order_intent o
+            LEFT JOIN pair p ON p.reverse_client_order_id=o.client_order_id
+            LEFT JOIN schema_meta m ON m.key='grid_paused_pair:'||o.client_order_id
+            ORDER BY o.created_at_ms,o.client_order_id""",
         "SELECT * FROM protection ORDER BY epoch_id,client_algo_id",
         "SELECT * FROM fill ORDER BY created_at_ms,exchange_order_id,trade_id",
     ))
@@ -213,7 +217,8 @@ class GridPgProjector:
                                            for f in own_facts), default=order["created_at_ms"])),
                     sum((_decimal(f["realized_pnl"], "realized pnl") for f in own_facts), Decimal(0))
                     if own_facts else None, self.trade_source if own_facts else None,
-                    None)
+                    ("grid_pause_reduce_only;source=" + order["pause_pair_source"])
+                    if order.get("pause_pair_source") else None)
                 if command not in ("INSERT 0 1", "UPDATE 1"):
                     raise ValueError("grid order attribution collision")
                 count += 1

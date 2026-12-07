@@ -365,6 +365,7 @@ class DecisionStore:
                     or order["status"] != "PREPARED" or order["exchange_order_id"] is not None
                     or Decimal(order["executed_qty"]) != 0):
                 raise ValueError("reverse draft cannot be discarded")
+            self.conn.execute("DELETE FROM schema_meta WHERE key=?", ("grid_paused_pair:" + client_id,))
             self.conn.execute("DELETE FROM pair WHERE reverse_client_order_id=?", (client_id,))
             self.conn.execute("DELETE FROM order_intent WHERE client_order_id=?", (client_id,))
             self.conn.execute("COMMIT")
@@ -388,6 +389,10 @@ class DecisionStore:
         return dict(row) if row else None
 
     def adjacent_level(self, source, levels):
+        # 暂停减仓单不再产生反向敞口；重启或信号恢复后仍沿用此持久约束。
+        if self.conn.execute("SELECT 1 FROM schema_meta WHERE key=?",
+                             ("grid_paused_pair:" + source["client_order_id"],)).fetchone():
+            return None
         target = source['level_index'] + (1 if source['side'] == 'BUY' else -1)
         exists = self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='grid_trailing'").fetchone()
         window = (self.conn.execute('SELECT * FROM grid_trailing WHERE epoch_id=?',

@@ -1,0 +1,98 @@
+{
+  "inventory_sha256": "e504e349b87fd81ffec4d76fe05accf3cdaf2369c00129f44265d81a2455a0e2",
+  "targets": [
+    {
+      "container": "ai-tuner",
+      "id": "18d2ee2c1d3afff73c7f407a472af30145502a169c735cc5b5b377eca3a8fb8d",
+      "image": "sha256:8136b3f82be96466f2d82af61a5a3374ca648f5cff9464c319cd6b203b8619e5",
+      "image_reference": "sha256:8136b3f82be96466f2d82af61a5a3374ca648f5cff9464c319cd6b203b8619e5",
+      "state": "running",
+      "health": "healthy",
+      "started": "2026-12-07T09:56:35.834762258Z",
+      "command": [
+        "python",
+        "/app/ai_tuner/main.py"
+      ],
+      "healthcheck": {
+        "Test": [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8777/api/v1/health')\" || exit 1"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 10000000000,
+        "StartPeriod": 30000000000,
+        "Retries": 3
+      },
+      "hashes": {
+        "ai_tuner/monitor/evidence_jobs.py": "81388039b2cd8a23b43ee9a9e505d25bc979be5f6e975bfefe71aff4957700d9",
+        "ai_tuner/monitor/risk_incidents.py": "ea0162bf8944c89417adf76be96da8e03385e1ac6c7af4e89490b41d3749fe79",
+        "scripts/collect_execution_facts.py": null,
+        "scripts/continuous_execution_facts.py": null
+      }
+    },
+    {
+      "container": "trading_system-execution-facts",
+      "id": "76a421acb30f038ec7ec01ea5717934815c430dd0966ad9eb42676c415bf8baf",
+      "image": "sha256:42eeaa586d5b5ef602f96051166f45ecefbaf7963fbb08dbbe06651cad18eb51",
+      "image_reference": "sha256:42eeaa586d5b5ef602f96051166f45ecefbaf7963fbb08dbbe06651cad18eb51",
+      "state": "running",
+      "health": "healthy",
+      "started": "2026-12-07T10:07:05.708804787Z",
+      "command": [
+        "/bin/sh",
+        "-c",
+        "rm -f /tmp/execution-facts-last-success; while python -m scripts.collect_execution_facts --days 2; do touch /tmp/execution-facts-last-success; sleep 3600; done; exit 1"
+      ],
+      "healthcheck": {
+        "Test": [
+          "CMD",
+          "python",
+          "-c",
+          "import os,time,sys; p='/tmp/execution-facts-last-success'; age=time.time()-os.path.getmtime(p) if os.path.isfile(p) else float('inf'); sys.exit(0 if 0 <= age < 5400 else 1)"
+        ],
+        "Interval": 60000000000,
+        "Timeout": 5000000000,
+        "StartPeriod": 180000000000,
+        "Retries": 2
+      },
+      "hashes": {
+        "ai_tuner/monitor/evidence_jobs.py": "57507b67e0caaa4f1c3ec4eccfa471888bba469e3432294a067f6a61012f48f6",
+        "ai_tuner/monitor/risk_incidents.py": null,
+        "scripts/collect_execution_facts.py": "4c6f0296ff1efc3d0eb07824c0444a188a1ffcfc6920b6181d419dfcef8ba678",
+        "scripts/continuous_execution_facts.py": null
+      }
+    },
+    {
+      "container": "trading_system-hrs",
+      "id": "28f586942209daaa784858ee5adf433b3fe19c8607359bbf471ea36c9fcb554a",
+      "image": "sha256:585c8ac7f62fd1c3858a6d518d66f9f455ea575400f6c73bb8f065139e52cc03",
+      "image_reference": "sha256:585c8ac7f62fd1c3858a6d518d66f9f455ea575400f6c73bb8f065139e52cc03",
+      "state": "running",
+      "health": "healthy",
+      "started": "2026-12-07T09:53:39.466620068Z",
+      "command": [
+        "python",
+        "-m",
+        "strategies.hrs.main"
+      ],
+      "healthcheck": {
+        "Test": [
+          "CMD",
+          "python",
+          "-c",
+          "import sys; sys.exit(0)"
+        ],
+        "Interval": 30000000000,
+        "Timeout": 10000000000,
+        "StartPeriod": 40000000000,
+        "Retries": 3
+      },
+      "hashes": {
+        "ai_tuner/monitor/evidence_jobs.py": "81388039b2cd8a23b43ee9a9e505d25bc979be5f6e975bfefe71aff4957700d9",
+        "ai_tuner/monitor/risk_incidents.py": "ea0162bf8944c89417adf76be96da8e03385e1ac6c7af4e89490b41d3749fe79",
+        "scripts/collect_execution_facts.py": "4c6f0296ff1efc3d0eb07824c0444a188a1ffcfc6920b6181d419dfcef8ba678",
+        "scripts/continuous_execution_facts.py": null
+      }
+    }
+  ]
+}
