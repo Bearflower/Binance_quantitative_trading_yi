@@ -1,0 +1,1433 @@
+{
+  "cg_list": {
+    "url": "https://api.coingecko.com/api/v3/coins/list",
+    "status": 200,
+    "available_at": "2026-12-07T02:27:57.708446+00:00",
+    "response_sha256": "2b2c3750fc8af13b420cbbce792609251b32e1035498f1a598061c2feb2b92d4",
+    "raw_response_file": "identity_natural_four_20261207_cg_list.json.gz",
+    "data": [
+      {
+        "id": "ava-ai",
+        "symbol": "ava",
+        "name": "Ava AI"
+      },
+      {
+        "id": "ecash",
+        "symbol": "xec",
+        "name": "eCash"
+      },
+      {
+        "id": "nervos-network",
+        "symbol": "ckb",
+        "name": "Nervos Network"
+      },
+      {
+        "id": "yooldo-games",
+        "symbol": "esports",
+        "name": "Yooldo Games"
+      }
+    ]
+  },
+  "binance_alpha": {
+    "url": "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list",
+    "status": 200,
+    "available_at": "2026-12-07T02:27:57.801421+00:00",
+    "response_sha256": "cfdacec922123cc1ed792d9a485177445993003186484e5959a28d3cde484341",
+    "raw_response_file": "identity_natural_four_20261207_binance_alpha.json.gz",
+    "data": [
+      {
+        "tokenId": "D2CBD14EC0F59E15DE4CD960582A2464",
+        "chainId": "56",
+        "chainIconUrl": "https://bin.bnbstatic.com/image/admin_mgs_image_upload/20250228/d0216ce4-a3e9-4bda-8937-4a6aa943ccf2.png",
+        "chainName": "BSC",
+        "contractAddress": "0xf39e4b21c84e737df08e2c3b32541d856f508e48",
+        "name": "Yooldo",
+        "symbol": "ESPORTS",
+        "iconUrl": "https://bin.bnbstatic.com/images/web3-data/public/token/logos/3261fe7717574f9ab853ed77da1e7023.png",
+        "price": "0.007565559621197683722247462339357958",
+        "percentChange24h": "26.04",
+        "volume24h": "663014.40578465943723444567",
+        "marketCap": "6808926.86713464",
+        "fdv": "6809003.65907791",
+        "liquidity": "310050.96188522010383908252609527700316",
+        "totalSupply": "900000000",
+        "circulatingSupply": "899989849.79999915",
+        "holders": "87962",
+        "decimals": 18,
+        "listingCex": false,
+        "hotTag": false,
+        "cexCoinName": "",
+        "canTransfer": false,
+        "denomination": 1,
+        "offline": false,
+        "tradeDecimal": 8,
+        "alphaId": "ALPHA_283",
+        "offsell": false,
+        "priceHigh24h": "0.035391290141527617503249081506384083",
+        "priceLow24h": "0.006002619919360718569898770288223401",
+        "count24h": "20013",
+        "onlineTge": false,
+        "onlineAirdrop": true,
+        "score": 61,
+        "cexOffDisplay": false,
+        "stockState": false,
+        "listingTime": 1764849600000,
+        "mulPoint": 1,
+        "bnExclusiveState": false,
+        "rwaInfo": null,
+        "cexStates": 0,
+        "fullyDelisted": false
+      },
+      {
+        "tokenId": "A88146DB253AEBC9622F13981B8B752B",
+        "chainId": "CT_501",
+        "chainIconUrl": "https://bin.bnbstatic.com/image/admin_mgs_image_upload/20250303/42065e0a-3808-400e-b589-61c2dbfc0eac.png",
+        "chainName": "Solana",
+        "contractAddress": "DKu9kykSfbN5LBfFXtNNDPaX35o4Fv6vJ9FKk7pZpump",
+        "name": "AVA AI",
+        "symbol": "AVAAI",
+        "iconUrl": "https://bin.bnbstatic.com/images/web3-data/public/token/logos/A88146DB253AEBC9622F13981B8B752B.png",
+        "price": "0.008633526340667769615169444078225927",
+        "percentChange24h": "45.42",
+        "volume24h": "9624510.64607023938750476894",
+        "marketCap": "8626531.31734083",
+        "fdv": "8633491.17389759",
+        "liquidity": "1006067.49386662508721338923684175878",
+        "totalSupply": "999995926.72",
+        "circulatingSupply": "999189783.751051",
+        "holders": "47741",
+        "decimals": 6,
+        "listingCex": false,
+        "hotTag": false,
+        "cexCoinName": "",
+        "canTransfer": false,
+        "denomination": 1,
+        "offline": false,
+        "tradeDecimal": 8,
+        "alphaId": "ALPHA_42",
+        "offsell": false,
+        "priceHigh24h": "0.017767668499378226971809574196485422",
+        "priceLow24h": "0.005972689167856207882515242545102993",
+        "count24h": "52010",
+        "onlineTge": false,
+        "onlineAirdrop": false,
+        "score": 110,
+        "cexOffDisplay": false,
+        "stockState": false,
+        "listingTime": 1735205160000,
+        "mulPoint": 1,
+        "bnExclusiveState": false,
+        "rwaInfo": null,
+        "cexStates": 0,
+        "fullyDelisted": false
+      }
+    ]
+  },
+  "binance_coins": {
+    "url": "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll",
+    "status": 200,
+    "available_at": "2026-12-07T02:27:57.893687+00:00",
+    "response_sha256": "8cab825ad73c3da6410843ffa8aa59d02c97dbe90559b0119b8c69727cc66cd2",
+    "raw_response_file": "identity_natural_four_20261207_binance_coins.json.gz",
+    "data": [
+      {
+        "coin": "XEC",
+        "name": "eCash",
+        "depositAllEnable": true,
+        "withdrawAllEnable": true,
+        "depositHideAll": false,
+        "withdrawHideAll": false,
+        "logoUrl": "https://bin.bnbstatic.com/image/admin_mgs_image_upload/20220126/470e3c9b-e96f-47e5-a3a4-41ae2f5c42ca.png",
+        "totalAmount": null,
+        "hotFlag": 0,
+        "btcValuation": null,
+        "isLegalMoney": false,
+        "networkList": [
+          {
+            "network": "BSC",
+            "networkDisplay": "BSC",
+            "coin": "XEC",
+            "name": "BNB Smart Chain (BEP20)",
+            "depositDust": "0.01",
+            "depositEnable": true,
+            "withdrawEnable": true,
+            "depositHideEnable": false,
+            "withdrawHideEnable": false,
+            "depositDesc": "",
+            "depositMsgCategoryDesc": "Wallet Maintenance",
+            "withdrawDesc": "",
+            "withdrawMsgCategoryDesc": "Low Hot Wallet Balance",
+            "specialTips": "",
+            "specialWithdrawTips": "",
+            "depositFee": "0",
+            "withdrawFee": "2745",
+            "withdrawMin": "5490",
+            "estimatedRecoveryTime": null,
+            "estimatedArrivalTime": 1,
+            "label": "",
+            "busy": false,
+            "contractAddress": "0x0ef2e7602add1733bfdb17ac3094d0421b502ca3",
+            "denomination": 1,
+            "entityTag": "main",
+            "withdrawIntegerMultiple": "0.01",
+            "isDefault": false,
+            "withdrawIsTag": false,
+            "insertTime": 1630924420000,
+            "updateTime": 1796605235000,
+            "blockUrl": "https://bscscan.com/block/",
+            "txUrl": "https://bscscan.com/tx/",
+            "addressUrl": "https://bscscan.com/address/",
+            "resetAddressStatus": false,
+            "forceStatus": false,
+            "sameAddress": false,
+            "minConfirm": 1,
+            "lockConfirm": 0,
+            "confirmType": 0,
+            "addressRegex": "^(0x)[0-9A-Fa-f]{40}$",
+            "addressRule": "",
+            "memoRegex": "",
+            "withdrawMax": "12655627908.66",
+            "withdrawInternalMin": "0.01",
+            "estimatedUnlockTime": 0,
+            "contractAddressUrl": "https://bscscan.com/token/",
+            "quest": "1"
+          },
+          {
+            "network": "XEC",
+            "networkDisplay": "XEC",
+            "coin": "XEC",
+            "name": "eCash",
+            "depositDust": "0.01",
+            "depositEnable": true,
+            "withdrawEnable": true,
+            "depositHideEnable": false,
+            "withdrawHideEnable": false,
+            "depositDesc": "",
+            "depositMsgCategoryDesc": "Wallet Maintenance",
+            "withdrawDesc": "",
+            "withdrawMsgCategoryDesc": "Low Hot Wallet Balance",
+            "specialTips": "",
+            "specialWithdrawTips": "Please note that we support eCash address format. Please insert \"ecash:\" at the start of the withdrawal address. Thank you.",
+            "depositFee": "0",
+            "withdrawFee": "280",
+            "withdrawMin": "2000",
+            "estimatedRecoveryTime": null,
+            "estimatedArrivalTime": 1,
+            "label": "",
+            "busy": false,
+            "contractAddress": null,
+            "denomination": 1,
+            "entityTag": "main",
+            "withdrawIntegerMultiple": "0.01",
+            "isDefault": true,
+            "withdrawIsTag": false,
+            "insertTime": 1628132869000,
+            "updateTime": 1796552611000,
+            "blockUrl": "https://ecashexplorer.com/block/",
+            "txUrl": "https://explorer.e.cash/tx/",
+            "addressUrl": "https://explorer.e.cash/address/",
+            "resetAddressStatus": false,
+            "forceStatus": false,
+            "sameAddress": false,
+            "minConfirm": 1,
+            "lockConfirm": 0,
+            "confirmType": 1,
+            "addressRegex": "^[13][a-km-zA-HJ-NP-Z1-9]{25,34}$|^(ecash:)([qpzry9x8gf2tvdw0s3jn54khce6mua7l]{42})$",
+            "addressRule": "",
+            "memoRegex": "",
+            "withdrawMax": "239923224568",
+            "withdrawInternalMin": "0.01",
+            "estimatedUnlockTime": 30,
+            "contractAddressUrl": null,
+            "quest": ""
+          }
+        ],
+        "free": null,
+        "locked": null,
+        "freeze": null,
+        "withdrawing": null,
+        "ipoing": null,
+        "ipoable": null,
+        "storage": null,
+        "trading": true,
+        "etf": false
+      },
+      {
+        "coin": "CKB",
+        "name": "CKB",
+        "depositAllEnable": true,
+        "withdrawAllEnable": true,
+        "depositHideAll": false,
+        "withdrawHideAll": false,
+        "logoUrl": "https://bin.bnbstatic.com/image/admin_mgs_image_upload/20220311/c3b719e9-1f2e-49db-92be-ef57fc0534a5.png",
+        "totalAmount": null,
+        "hotFlag": 0,
+        "btcValuation": null,
+        "isLegalMoney": false,
+        "networkList": [
+          {
+            "network": "CKB",
+            "networkDisplay": "CKB",
+            "coin": "CKB",
+            "name": "Nervos Network",
+            "depositDust": "0.08",
+            "depositEnable": true,
+            "withdrawEnable": true,
+            "depositHideEnable": false,
+            "withdrawHideEnable": false,
+            "depositDesc": "",
+            "depositMsgCategoryDesc": null,
+            "withdrawDesc": "",
+            "withdrawMsgCategoryDesc": "Low Hot Wallet Balance",
+            "specialTips": "",
+            "specialWithdrawTips": "",
+            "depositFee": "0",
+            "withdrawFee": "1",
+            "withdrawMin": "300",
+            "estimatedRecoveryTime": null,
+            "estimatedArrivalTime": 3,
+            "label": "",
+            "busy": false,
+            "contractAddress": null,
+            "denomination": 1,
+            "entityTag": "main",
+            "withdrawIntegerMultiple": "0.00000001",
+            "isDefault": true,
+            "withdrawIsTag": false,
+            "insertTime": 1611225625000,
+            "updateTime": 1794713396000,
+            "blockUrl": "https://explorer.nervos.org/",
+            "txUrl": "https://explorer.nervos.org/transaction/",
+            "addressUrl": "https://explorer.nervos.org/address/",
+            "resetAddressStatus": false,
+            "forceStatus": false,
+            "sameAddress": false,
+            "minConfirm": 12,
+            "lockConfirm": 30,
+            "confirmType": 0,
+            "addressRegex": "^ckb1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{8,}",
+            "addressRule": "ADDRESS",
+            "memoRegex": "",
+            "withdrawMax": "999999999",
+            "withdrawInternalMin": "0",
+            "estimatedUnlockTime": 6,
+            "contractAddressUrl": null,
+            "quest": ""
+          }
+        ],
+        "free": null,
+        "locked": null,
+        "freeze": null,
+        "withdrawing": null,
+        "ipoing": null,
+        "ipoable": null,
+        "storage": null,
+        "trading": true,
+        "etf": false
+      }
+    ]
+  },
+  "binance_futures": {
+    "url": "https://fapi.binance.com/fapi/v1/exchangeInfo",
+    "status": 200,
+    "available_at": "2026-12-07T02:27:58.054887+00:00",
+    "response_sha256": "4899079a515a63cc54fbaa17437cec78e2c1d34556b318e4ab8d24f7a1879f66",
+    "raw_response_file": "identity_natural_four_20261207_binance_futures.json.gz",
+    "data": [
+      {
+        "symbol": "1000XECUSDT",
+        "pair": "1000XECUSDT",
+        "contractType": "PERPETUAL",
+        "deliveryDate": 4133404800000,
+        "onboardDate": 1631775600000,
+        "status": "TRADING",
+        "maintMarginPercent": "2.5000",
+        "requiredMarginPercent": "5.0000",
+        "baseAsset": "1000XEC",
+        "quoteAsset": "USDT",
+        "marginAsset": "USDT",
+        "pricePrecision": 7,
+        "quantityPrecision": 0,
+        "baseAssetPrecision": 8,
+        "quotePrecision": 8,
+        "underlyingType": "COIN",
+        "underlyingSubType": [
+          "Payment",
+          "Crypto"
+        ],
+        "triggerProtect": "0.1500",
+        "liquidationFee": "0.015000",
+        "marketTakeBound": "0.15",
+        "maxMoveOrderLimit": 10000,
+        "filters": [
+          {
+            "filterType": "PRICE_FILTER",
+            "tickSize": "0.0000010",
+            "minPrice": "0.0000010",
+            "maxPrice": "200"
+          },
+          {
+            "maxQty": "100000000",
+            "minQty": "1",
+            "filterType": "LOT_SIZE",
+            "stepSize": "1"
+          },
+          {
+            "filterType": "MARKET_LOT_SIZE",
+            "minQty": "1",
+            "maxQty": "20000000",
+            "stepSize": "1"
+          },
+          {
+            "filterType": "MAX_NUM_ORDERS",
+            "limit": 200
+          },
+          {
+            "notional": "5",
+            "filterType": "MIN_NOTIONAL"
+          },
+          {
+            "multiplierDecimal": "4",
+            "filterType": "PERCENT_PRICE",
+            "multiplierDown": "0.8500",
+            "multiplierUp": "1.1500"
+          },
+          {
+            "filterType": "POSITION_RISK_CONTROL",
+            "positionControlSide": "NONE"
+          }
+        ],
+        "orderTypes": [
+          "LIMIT",
+          "MARKET",
+          "STOP",
+          "STOP_MARKET",
+          "TAKE_PROFIT",
+          "TAKE_PROFIT_MARKET",
+          "TRAILING_STOP_MARKET"
+        ],
+        "timeInForce": [
+          "GTC",
+          "IOC",
+          "FOK",
+          "GTX",
+          "GTD"
+        ],
+        "permissionSets": [
+          "GRID",
+          "COPY",
+          "DCA",
+          "PSB"
+        ]
+      },
+      {
+        "symbol": "CKBUSDT",
+        "pair": "CKBUSDT",
+        "contractType": "PERPETUAL",
+        "deliveryDate": 4133404800000,
+        "onboardDate": 1677481200000,
+        "status": "TRADING",
+        "maintMarginPercent": "2.5000",
+        "requiredMarginPercent": "5.0000",
+        "baseAsset": "CKB",
+        "quoteAsset": "USDT",
+        "marginAsset": "USDT",
+        "pricePrecision": 7,
+        "quantityPrecision": 0,
+        "baseAssetPrecision": 8,
+        "quotePrecision": 8,
+        "underlyingType": "COIN",
+        "underlyingSubType": [
+          "PoW",
+          "Crypto"
+        ],
+        "triggerProtect": "0.1500",
+        "liquidationFee": "0.015000",
+        "marketTakeBound": "0.15",
+        "maxMoveOrderLimit": 10000,
+        "filters": [
+          {
+            "minPrice": "0.0000001",
+            "tickSize": "0.0000001",
+            "filterType": "PRICE_FILTER",
+            "maxPrice": "100"
+          },
+          {
+            "filterType": "LOT_SIZE",
+            "minQty": "1",
+            "maxQty": "700000000",
+            "stepSize": "1"
+          },
+          {
+            "minQty": "1",
+            "maxQty": "70000000",
+            "stepSize": "1",
+            "filterType": "MARKET_LOT_SIZE"
+          },
+          {
+            "filterType": "MAX_NUM_ORDERS",
+            "limit": 200
+          },
+          {
+            "filterType": "MIN_NOTIONAL",
+            "notional": "5"
+          },
+          {
+            "filterType": "PERCENT_PRICE",
+            "multiplierDown": "0.8500",
+            "multiplierDecimal": "4",
+            "multiplierUp": "1.1500"
+          },
+          {
+            "positionControlSide": "NONE",
+            "filterType": "POSITION_RISK_CONTROL"
+          }
+        ],
+        "orderTypes": [
+          "LIMIT",
+          "MARKET",
+          "STOP",
+          "STOP_MARKET",
+          "TAKE_PROFIT",
+          "TAKE_PROFIT_MARKET",
+          "TRAILING_STOP_MARKET"
+        ],
+        "timeInForce": [
+          "GTC",
+          "IOC",
+          "FOK",
+          "GTX",
+          "GTD"
+        ],
+        "permissionSets": [
+          "GRID",
+          "COPY",
+          "DCA",
+          "PSB"
+        ]
+      },
+      {
+        "symbol": "AVAAIUSDT",
+        "pair": "AVAAIUSDT",
+        "contractType": "PERPETUAL",
+        "deliveryDate": 4133404800000,
+        "onboardDate": 1737119700000,
+        "status": "TRADING",
+        "maintMarginPercent": "2.5000",
+        "requiredMarginPercent": "5.0000",
+        "baseAsset": "AVAAI",
+        "quoteAsset": "USDT",
+        "marginAsset": "USDT",
+        "pricePrecision": 7,
+        "quantityPrecision": 0,
+        "baseAssetPrecision": 8,
+        "quotePrecision": 8,
+        "underlyingType": "COIN",
+        "underlyingSubType": [
+          "AI",
+          "Crypto",
+          "Alpha"
+        ],
+        "triggerProtect": "0.1500",
+        "liquidationFee": "0.020000",
+        "marketTakeBound": "0.15",
+        "maxMoveOrderLimit": 10000,
+        "filters": [
+          {
+            "filterType": "PRICE_FILTER",
+            "tickSize": "0.0000010",
+            "minPrice": "0.0000010",
+            "maxPrice": "200"
+          },
+          {
+            "minQty": "1",
+            "stepSize": "1",
+            "filterType": "LOT_SIZE",
+            "maxQty": "20000000"
+          },
+          {
+            "stepSize": "1",
+            "filterType": "MARKET_LOT_SIZE",
+            "minQty": "1",
+            "maxQty": "5000000"
+          },
+          {
+            "filterType": "MAX_NUM_ORDERS",
+            "limit": 200
+          },
+          {
+            "filterType": "MIN_NOTIONAL",
+            "notional": "5"
+          },
+          {
+            "filterType": "PERCENT_PRICE",
+            "multiplierUp": "1.1500",
+            "multiplierDown": "0.8500",
+            "multiplierDecimal": "4"
+          },
+          {
+            "positionControlSide": "NONE",
+            "filterType": "POSITION_RISK_CONTROL"
+          }
+        ],
+        "orderTypes": [
+          "LIMIT",
+          "MARKET",
+          "STOP",
+          "STOP_MARKET",
+          "TAKE_PROFIT",
+          "TAKE_PROFIT_MARKET",
+          "TRAILING_STOP_MARKET"
+        ],
+        "timeInForce": [
+          "GTC",
+          "IOC",
+          "FOK",
+          "GTX",
+          "GTD"
+        ],
+        "permissionSets": [
+          "GRID",
+          "COPY",
+          "DCA",
+          "PSB"
+        ]
+      },
+      {
+        "symbol": "ESPORTSUSDT",
+        "pair": "ESPORTSUSDT",
+        "contractType": "PERPETUAL",
+        "deliveryDate": 4133404800000,
+        "onboardDate": 1753783200000,
+        "status": "TRADING",
+        "maintMarginPercent": "2.5000",
+        "requiredMarginPercent": "5.0000",
+        "baseAsset": "ESPORTS",
+        "quoteAsset": "USDT",
+        "marginAsset": "USDT",
+        "pricePrecision": 7,
+        "quantityPrecision": 0,
+        "baseAssetPrecision": 8,
+        "quotePrecision": 8,
+        "underlyingType": "COIN",
+        "underlyingSubType": [
+          "Gaming",
+          "Crypto",
+          "Alpha"
+        ],
+        "triggerProtect": "0.4000",
+        "liquidationFee": "0.020000",
+        "marketTakeBound": "0.40",
+        "maxMoveOrderLimit": 10000,
+        "filters": [
+          {
+            "filterType": "PRICE_FILTER",
+            "tickSize": "0.0000010",
+            "maxPrice": "200",
+            "minPrice": "0.0000010"
+          },
+          {
+            "minQty": "1",
+            "stepSize": "1",
+            "filterType": "LOT_SIZE",
+            "maxQty": "40000000"
+          },
+          {
+            "maxQty": "5000000",
+            "filterType": "MARKET_LOT_SIZE",
+            "stepSize": "1",
+            "minQty": "1"
+          },
+          {
+            "limit": 200,
+            "filterType": "MAX_NUM_ORDERS"
+          },
+          {
+            "notional": "5",
+            "filterType": "MIN_NOTIONAL"
+          },
+          {
+            "multiplierDown": "0.6000",
+            "multiplierUp": "1.4000",
+            "filterType": "PERCENT_PRICE",
+            "multiplierDecimal": "4"
+          },
+          {
+            "positionControlSide": "NONE",
+            "filterType": "POSITION_RISK_CONTROL"
+          }
+        ],
+        "orderTypes": [
+          "LIMIT",
+          "MARKET",
+          "STOP",
+          "STOP_MARKET",
+          "TAKE_PROFIT",
+          "TAKE_PROFIT_MARKET",
+          "TRAILING_STOP_MARKET"
+        ],
+        "timeInForce": [
+          "GTC",
+          "IOC",
+          "FOK",
+          "GTX",
+          "GTD"
+        ],
+        "permissionSets": [
+          "GRID",
+          "COPY",
+          "DCA",
+          "PSB"
+        ]
+      }
+    ]
+  },
+  "cg_nervos-network": {
+    "url": "https://api.coingecko.com/api/v3/coins/nervos-network?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+    "status": 200,
+    "available_at": "2026-12-07T02:28:41.243311+00:00",
+    "response_sha256": "0b2f20cbb1bd90201b167f1df2db9094759db69d1910041ad111bac53575f370",
+    "raw_response_file": "identity_natural_four_20261207_cg_nervos-network.json.gz",
+    "identity": {
+      "id": "nervos-network",
+      "symbol": "ckb",
+      "name": "Nervos Network",
+      "asset_platform_id": null,
+      "platforms": {
+        "": ""
+      },
+      "links": {
+        "homepage": [
+          "http://nervos.org"
+        ],
+        "whitepaper": "https://github.com/nervosnetwork/rfcs/blob/master/rfcs/0002-ckb/0002-ckb.md",
+        "blockchain_site": [
+          "https://explorer.nervos.org/",
+          "https://ckb.tokenview.io/"
+        ],
+        "official_forum_url": [
+          "https://talk.nervos.org/"
+        ],
+        "chat_url": [
+          "https://www.facebook.com/theNervosNetwork/"
+        ],
+        "announcement_url": [
+          "https://medium.com/nervosnetwork",
+          "https://talk.nervos.org/"
+        ],
+        "snapshot_url": null,
+        "twitter_screen_name": "nervosnetwork",
+        "facebook_username": "theNervosNetwork",
+        "bitcointalk_thread_identifier": null,
+        "telegram_channel_identifier": "nervosnetwork",
+        "subreddit_url": "https://www.reddit.com/r/NervosNetwork/",
+        "repos_url": {
+          "github": [
+            "https://github.com/nervosnetwork/ckb",
+            "https://github.com/nervosnetwork/ckb-vm",
+            "https://github.com/nervosnetwork/rfcs"
+          ],
+          "bitbucket": []
+        }
+      }
+    }
+  },
+  "cg_ava-ai": {
+    "url": "https://api.coingecko.com/api/v3/coins/ava-ai?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+    "status": 200,
+    "available_at": "2026-12-07T02:28:41.644799+00:00",
+    "response_sha256": "bd4da9b709cfd6264d7db1af4eec6c3990a5b41a85bc7cecc3f27809fbc7adb8",
+    "raw_response_file": "identity_natural_four_20261207_cg_ava-ai.json.gz",
+    "identity": {
+      "id": "ava-ai",
+      "symbol": "ava",
+      "name": "Ava AI",
+      "asset_platform_id": "solana",
+      "platforms": {
+        "solana": "DKu9kykSfbN5LBfFXtNNDPaX35o4Fv6vJ9FKk7pZpump"
+      },
+      "links": {
+        "homepage": [
+          "https://www.holoworld.com/"
+        ],
+        "whitepaper": "",
+        "blockchain_site": [
+          "https://solscan.io/token/DKu9kykSfbN5LBfFXtNNDPaX35o4Fv6vJ9FKk7pZpump",
+          "https://intel.arkm.com/explorer/token/ava-ai"
+        ],
+        "official_forum_url": [],
+        "chat_url": [],
+        "announcement_url": [],
+        "snapshot_url": null,
+        "twitter_screen_name": "AVA_holo",
+        "facebook_username": "",
+        "bitcointalk_thread_identifier": null,
+        "telegram_channel_identifier": "AvaAIonSol",
+        "subreddit_url": null,
+        "repos_url": {
+          "github": [],
+          "bitbucket": []
+        }
+      }
+    }
+  },
+  "cg_ecash": {
+    "url": "https://api.coingecko.com/api/v3/coins/ecash?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+    "status": 200,
+    "available_at": "2026-12-07T02:29:04.977627+00:00",
+    "response_sha256": "276efe83e1785447d32a98904eea08621d3d0eb4625d43db3cfdb877df0441c0",
+    "raw_response_file": "identity_natural_four_20261207_cg_ecash.json.gz",
+    "identity": {
+      "id": "ecash",
+      "symbol": "xec",
+      "name": "eCash",
+      "asset_platform_id": null,
+      "platforms": {
+        "": ""
+      },
+      "links": {
+        "homepage": [
+          "https://e.cash/",
+          "https://ecash.community/",
+          "https://x.com/eCash"
+        ],
+        "whitepaper": "https://e.cash/bitcoin.pdf",
+        "blockchain_site": [
+          "https://blockchair.com/ecash",
+          "https://ecash.coin.dance/",
+          "https://explorer.e.cash/"
+        ],
+        "official_forum_url": [],
+        "chat_url": [
+          "https://discord.com/invite/HaVRXcST7n",
+          "https://www.youtube.com/@eCashOfficial"
+        ],
+        "announcement_url": [],
+        "snapshot_url": null,
+        "twitter_screen_name": "ecash",
+        "facebook_username": "",
+        "bitcointalk_thread_identifier": null,
+        "telegram_channel_identifier": "ecash",
+        "subreddit_url": "https://www.reddit.com/r/ecash/",
+        "repos_url": {
+          "github": [
+            "https://github.com/bitcoin-abc"
+          ],
+          "bitbucket": []
+        }
+      }
+    }
+  },
+  "cg_yooldo-games": {
+    "url": "https://api.coingecko.com/api/v3/coins/yooldo-games?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+    "status": 200,
+    "available_at": "2026-12-07T02:29:05.404215+00:00",
+    "response_sha256": "54e0de1667f50200f311ab3dbe1d36f32705d8d2db446c5641b58705606f3c4b",
+    "raw_response_file": "identity_natural_four_20261207_cg_yooldo-games.json.gz",
+    "identity": {
+      "id": "yooldo-games",
+      "symbol": "esports",
+      "name": "Yooldo Games",
+      "asset_platform_id": "binance-smart-chain",
+      "platforms": {
+        "binance-smart-chain": "0xf39e4b21c84e737df08e2c3b32541d856f508e48"
+      },
+      "links": {
+        "homepage": [
+          "https://www.yooldo.gg/"
+        ],
+        "whitepaper": "",
+        "blockchain_site": [
+          "https://bscscan.com/token/0xf39e4b21c84e737df08e2c3b32541d856f508e48",
+          "https://binplorer.com/address/0xF39e4b21c84e737Df08e2C3b32541d856f508E48"
+        ],
+        "official_forum_url": [
+          "https://discord.com/invite/yooldo-esports",
+          "https://medium.com/cyber-galz"
+        ],
+        "chat_url": [],
+        "announcement_url": [],
+        "snapshot_url": null,
+        "twitter_screen_name": "Yooldo_Games",
+        "facebook_username": "",
+        "bitcointalk_thread_identifier": null,
+        "telegram_channel_identifier": "Yooldo_Games",
+        "subreddit_url": null,
+        "repos_url": {
+          "github": [],
+          "bitbucket": []
+        }
+      }
+    }
+  },
+  "cg_quotes": {
+    "url": "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=nervos-network,ava-ai,ecash,yooldo-games&per_page=250",
+    "status": 200,
+    "available_at": "2026-12-07T02:30:09.811085+00:00",
+    "response_sha256": "fea4be5dc0ddc9c5abb6808dcea6d7a3927f73947554a615a7036fe8efd5f14a",
+    "raw_response_file": "identity_natural_four_20261207_cg_quotes.json.gz",
+    "data": [
+      {
+        "id": "ecash",
+        "symbol": "xec",
+        "name": "eCash",
+        "image": "https://coin-images.coingecko.com/coins/images/16646/large/Logo_final-22.png?1696516207",
+        "current_price": 5.05e-06,
+        "market_cap": 101661851,
+        "market_cap_rank": 222,
+        "fully_diluted_valuation": 101662151,
+        "total_volume": 38648275,
+        "high_24h": 6.34e-06,
+        "low_24h": 4.11e-06,
+        "price_change_24h": 9.18444e-07,
+        "price_change_percentage_24h": 22.40128,
+        "market_cap_change_24h": 18447639,
+        "market_cap_change_percentage_24h": 22.16886,
+        "circulating_supply": 20121170297580.0,
+        "total_supply": 20121229672580.0,
+        "max_supply": 21000000000000.0,
+        "ath": 0.00038001,
+        "ath_change_percentage": -98.66999,
+        "ath_date": "2021-09-04T09:09:31.000Z",
+        "atl": 3.81e-06,
+        "atl_change_percentage": 32.58208,
+        "atl_date": "2026-12-05T13:09:20.000Z",
+        "roi": null,
+        "last_updated": "2026-12-07T02:29:55.000Z"
+      },
+      {
+        "id": "nervos-network",
+        "symbol": "ckb",
+        "name": "Nervos Network",
+        "image": "https://coin-images.coingecko.com/coins/images/9566/large/Nervos_White.png?1696509646",
+        "current_price": 0.00165285,
+        "market_cap": 82452031,
+        "market_cap_rank": 254,
+        "fully_diluted_valuation": 83870212,
+        "total_volume": 64424944,
+        "high_24h": 0.00210688,
+        "low_24h": 0.0013696,
+        "price_change_24h": -0.000108809123409302,
+        "price_change_percentage_24h": -6.43356,
+        "market_cap_change_24h": -5683398.496448785,
+        "market_cap_change_percentage_24h": -6.44848,
+        "circulating_supply": 50036427920.67513,
+        "total_supply": 50897058364.563965,
+        "max_supply": null,
+        "ath": 0.04370633,
+        "ath_change_percentage": -96.21829,
+        "ath_date": "2021-03-31T09:08:59.000Z",
+        "atl": 0.00074436,
+        "atl_change_percentage": 122.05037,
+        "atl_date": "2026-11-25T03:04:30.000Z",
+        "roi": {
+          "times": -0.8686850490954799,
+          "currency": "usd",
+          "percentage": -86.868504909548
+        },
+        "last_updated": "2026-12-07T02:29:55.000Z"
+      },
+      {
+        "id": "ava-ai",
+        "symbol": "ava",
+        "name": "Ava AI",
+        "image": "https://coin-images.coingecko.com/coins/images/51935/large/7VZQ0qhB_400x400_%282%29.jpg?1732206907",
+        "current_price": 0.00857987,
+        "market_cap": 8412165,
+        "market_cap_rank": 1131,
+        "fully_diluted_valuation": 8412165,
+        "total_volume": 16493677,
+        "high_24h": 0.01757437,
+        "low_24h": 0.00633308,
+        "price_change_24h": 0.00257374,
+        "price_change_percentage_24h": 46.49363,
+        "market_cap_change_24h": 2410904,
+        "market_cap_change_percentage_24h": 40.17328,
+        "circulating_supply": 999189783.751051,
+        "total_supply": 999189783.751051,
+        "max_supply": 1000000000.0,
+        "ath": 0.331799,
+        "ath_change_percentage": -97.41413,
+        "ath_date": "2025-01-15T05:46:02.000Z",
+        "atl": 0.00438,
+        "atl_change_percentage": 95.88749,
+        "atl_date": "2026-06-06T05:06:45.000Z",
+        "roi": null,
+        "last_updated": "2026-12-07T02:29:55.000Z"
+      },
+      {
+        "id": "yooldo-games",
+        "symbol": "esports",
+        "name": "Yooldo Games",
+        "image": "https://coin-images.coingecko.com/coins/images/67430/large/symbol-esports.png?1770141653",
+        "current_price": 0.00754557,
+        "market_cap": 1144602,
+        "market_cap_rank": 2566,
+        "fully_diluted_valuation": 6786177,
+        "total_volume": 4681908,
+        "high_24h": 0.01226652,
+        "low_24h": 0.00604619,
+        "price_change_24h": 0.00157367,
+        "price_change_percentage_24h": 26.16463,
+        "market_cap_change_24h": 238067,
+        "market_cap_change_percentage_24h": 26.26127,
+        "circulating_supply": 151800000.0,
+        "total_supply": 900000000.0,
+        "max_supply": 900000000.0,
+        "ath": 0.825614,
+        "ath_change_percentage": -99.08607,
+        "ath_date": "2026-05-20T09:45:00.000Z",
+        "atl": 0.00586928,
+        "atl_change_percentage": 28.56043,
+        "atl_date": "2026-12-05T15:03:20.000Z",
+        "roi": null,
+        "last_updated": "2026-12-07T02:29:55.000Z"
+      }
+    ]
+  },
+  "cmc_quotes": {
+    "url": "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/quotes/latest?id=4948,34116,10791,37414",
+    "status": 200,
+    "available_at": "2026-12-07T02:30:10.094865+00:00",
+    "response_sha256": "1cccd3a9bcf1d80d0fc3c2dafe36c1b5f0212040d73af3f683ffa5f2b9a63c9d",
+    "raw_response_file": "identity_natural_four_20261207_cmc_quotes.json.gz",
+    "data": [
+      {
+        "tags": [
+          {
+            "slug": "mineable",
+            "name": "Mineable",
+            "category": "OTHERS"
+          },
+          {
+            "slug": "pow",
+            "name": "PoW",
+            "category": "ALGORITHM"
+          },
+          {
+            "slug": "platform",
+            "name": "Platform",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "collectibles-nfts",
+            "name": "Collectibles & NFTs",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "interoperability",
+            "name": "Interoperability",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "quantum-resistant",
+            "name": "Quantum-Resistant",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "research",
+            "name": "Research",
+            "category": "INDUSTRY"
+          },
+          {
+            "slug": "scaling",
+            "name": "Scaling",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "smart-contracts",
+            "name": "Smart Contracts",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "dao",
+            "name": "DAO",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "polychain-capital-portfolio",
+            "name": "Polychain Capital Portfolio",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "layer-2",
+            "name": "Layer 2",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "rollups",
+            "name": "Rollups",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "blockchain-capital-portfolio",
+            "name": "Blockchain Capital Portfolio",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "cms-holdings-portfolio",
+            "name": "CMS Holdings Portfolio",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "dragonfly-capital-portfolio",
+            "name": "DragonFly Capital Portfolio",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "electric-capital-portfolio",
+            "name": "Electric Capital Portfolio",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "hashkey-capital-portfolio",
+            "name": "Hashkey Capital Portfolio",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "huobi-capital-portfolio",
+            "name": "Huobi Capital Portfolio",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "1confirmation-portfolio",
+            "name": "1Confirmation Portfolio",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "multicoin-capital-portfolio",
+            "name": "Multicoin Capital Portfolio",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "web3",
+            "name": "Web3",
+            "category": "INDUSTRY"
+          },
+          {
+            "slug": "modular-blockchain",
+            "name": "Modular Blockchain",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-ecosystem",
+            "name": "Binance Ecosystem",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-listing",
+            "name": "Binance Listing",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "made-in-china",
+            "name": "Made in China",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "amber-group-portfolio",
+            "name": "Amber Group Portfolio",
+            "category": "CATEGORY"
+          }
+        ],
+        "id": 4948,
+        "name": "Nervos Network",
+        "symbol": "CKB",
+        "slug": "nervos-network",
+        "is_active": 1,
+        "infinite_supply": true,
+        "is_fiat": 0,
+        "circulating_supply": 50036417165.141846,
+        "total_supply": 50897993391.88005,
+        "max_supply": null,
+        "date_added": "2019-11-19T00:00:00.000Z",
+        "num_market_pairs": 196,
+        "cmc_rank": 162,
+        "last_updated": "2026-12-07T02:30:07.272Z",
+        "tvl_ratio": null,
+        "platform": null,
+        "self_reported_circulating_supply": null,
+        "self_reported_market_cap": null,
+        "minted_market_cap": 83357107.01,
+        "quote": [
+          {
+            "id": 2781,
+            "symbol": "USD",
+            "price": 0.001637728748403565,
+            "volume_24h": 110532400.55630727,
+            "volume_change_24h": -46.086853073018,
+            "cex_volume_24h": 110532400.55630727,
+            "dex_volume_24h": 0,
+            "percent_change_1h": 14.985471773696,
+            "percent_change_24h": -5.718172961179,
+            "percent_change_7d": 110.277977696488,
+            "percent_change_30d": 50.409117821922,
+            "percent_change_60d": 28.788185393106,
+            "percent_change_90d": 43.297030479332,
+            "market_cap": 81946078.8584664,
+            "market_cap_dominance": 0.0048,
+            "fully_diluted_market_cap": 83357107.01,
+            "minted_market_cap": 83357107.01,
+            "tvl": null,
+            "last_updated": "2026-12-07T02:29:05.000Z"
+          }
+        ]
+      },
+      {
+        "tags": [
+          {
+            "slug": "layer-1",
+            "name": "Layer 1",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-ecosystem",
+            "name": "Binance Ecosystem",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-listing",
+            "name": "Binance Listing",
+            "category": "CATEGORY"
+          }
+        ],
+        "id": 10791,
+        "name": "eCash",
+        "symbol": "XEC",
+        "slug": "ecash",
+        "is_active": 1,
+        "infinite_supply": false,
+        "is_fiat": 0,
+        "circulating_supply": 20121267172580,
+        "total_supply": 20121267172580,
+        "max_supply": 21000000000000,
+        "date_added": "2021-07-08T00:00:00.000Z",
+        "num_market_pairs": 143,
+        "cmc_rank": 147,
+        "last_updated": "2026-12-07T02:30:07.279Z",
+        "tvl_ratio": null,
+        "platform": null,
+        "self_reported_circulating_supply": 20121229672580,
+        "self_reported_market_cap": 101539397.1573791,
+        "minted_market_cap": 101539586.4,
+        "quote": [
+          {
+            "id": 2781,
+            "symbol": "USD",
+            "price": 5.046381300232e-06,
+            "volume_24h": 81005167.54937324,
+            "volume_change_24h": 2437.661304325203,
+            "cex_volume_24h": 81005167.54937324,
+            "dex_volume_24h": 0,
+            "percent_change_1h": 0.815137574805,
+            "percent_change_24h": 22.358011487599,
+            "percent_change_7d": -0.6122532621,
+            "percent_change_30d": -14.800212526212,
+            "percent_change_60d": -33.689708607664,
+            "percent_change_90d": -32.311678006247,
+            "market_cap": 101539586.39667787,
+            "market_cap_dominance": 0.0059,
+            "fully_diluted_market_cap": 105974007.3,
+            "minted_market_cap": 101539586.4,
+            "tvl": null,
+            "last_updated": "2026-12-07T02:29:05.000Z"
+          }
+        ]
+      },
+      {
+        "tags": [
+          {
+            "slug": "memes",
+            "name": "Memes",
+            "category": "INDUSTRY"
+          },
+          {
+            "slug": "solana-ecosystem",
+            "name": "Solana Ecosystem",
+            "category": "PLATFORM"
+          },
+          {
+            "slug": "ai-memes",
+            "name": "AI Memes",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "pump-fun-ecosystem",
+            "name": "Pump Fun Ecosystem",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-alpha",
+            "name": "Binance Alpha",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-ecosystem",
+            "name": "Binance Ecosystem",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-listing",
+            "name": "Binance Listing",
+            "category": "CATEGORY"
+          }
+        ],
+        "id": 34116,
+        "name": "AVA",
+        "symbol": "AVA",
+        "slug": "ava-sol",
+        "is_active": 1,
+        "infinite_supply": false,
+        "is_fiat": 0,
+        "circulating_supply": 999189783.751051,
+        "total_supply": 999189783.751051,
+        "max_supply": 999995926.72,
+        "date_added": "2024-11-20T13:48:04.000Z",
+        "num_market_pairs": 117,
+        "cmc_rank": 852,
+        "last_updated": "2026-12-07T02:30:03.024Z",
+        "tvl_ratio": null,
+        "platform": {
+          "id": 5426,
+          "slug": "solana",
+          "name": "Solana",
+          "symbol": "SOL",
+          "token_address": "DKu9kykSfbN5LBfFXtNNDPaX35o4Fv6vJ9FKk7pZpump"
+        },
+        "self_reported_circulating_supply": 999995926.72,
+        "self_reported_market_cap": 8788544.667729149,
+        "minted_market_cap": 8781459.82,
+        "quote": [
+          {
+            "id": 2781,
+            "symbol": "USD",
+            "price": 0.00878858046607819,
+            "volume_24h": 18565389.318516318,
+            "volume_change_24h": 1633.082455929569,
+            "cex_volume_24h": 8860455.760742053,
+            "dex_volume_24h": 9704933.55777427,
+            "percent_change_1h": 29.044072333627,
+            "percent_change_24h": 46.883604097585,
+            "percent_change_7d": 27.024620598949,
+            "percent_change_30d": 34.516583705962,
+            "percent_change_60d": -5.280668822579,
+            "percent_change_90d": -1.667165074312,
+            "market_cap": 8781459.815379377,
+            "market_cap_dominance": 0,
+            "fully_diluted_market_cap": 8788544.67,
+            "minted_market_cap": 8781459.82,
+            "tvl": null,
+            "last_updated": "2026-12-07T02:29:05.000Z"
+          }
+        ]
+      },
+      {
+        "tags": [
+          {
+            "slug": "gaming",
+            "name": "Gaming",
+            "category": "INDUSTRY"
+          },
+          {
+            "slug": "mobile",
+            "name": "Mobile",
+            "category": "INDUSTRY"
+          },
+          {
+            "slug": "dapp",
+            "name": "DApp",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "web3",
+            "name": "Web3",
+            "category": "INDUSTRY"
+          },
+          {
+            "slug": "bnb-chain-ecosystem",
+            "name": "BNB Chain Ecosystem",
+            "category": "PLATFORM"
+          },
+          {
+            "slug": "linea-ecosystem",
+            "name": "Linea Ecosystem",
+            "category": "PLATFORM"
+          },
+          {
+            "slug": "binance-alpha",
+            "name": "Binance Alpha",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-alpha-airdrops",
+            "name": "Binance Alpha Airdrops",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-ecosystem",
+            "name": "Binance Ecosystem",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-listing",
+            "name": "Binance Listing",
+            "category": "CATEGORY"
+          }
+        ],
+        "id": 37414,
+        "name": "Yooldo",
+        "symbol": "ESPORTS",
+        "slug": "yooldo",
+        "is_active": 1,
+        "infinite_supply": false,
+        "is_fiat": 0,
+        "circulating_supply": 899989849.7999991,
+        "total_supply": 899999019.7999991,
+        "max_supply": 900000000,
+        "date_added": "2025-07-18T07:57:28.000Z",
+        "num_market_pairs": 222,
+        "cmc_rank": 966,
+        "last_updated": "2026-12-07T02:29:48.166Z",
+        "tvl_ratio": null,
+        "platform": {
+          "id": 1839,
+          "slug": "bnb",
+          "name": "BNB Smart Chain (BEP20)",
+          "symbol": "BNB",
+          "token_address": "0xF39e4b21c84e737Df08e2C3b32541d856f508E48"
+        },
+        "self_reported_circulating_supply": 161800000,
+        "self_reported_market_cap": 1228699.4554132826,
+        "minted_market_cap": 6834538.35,
+        "quote": [
+          {
+            "id": 2781,
+            "symbol": "USD",
+            "price": 0.007593939773876901,
+            "volume_24h": 5917979.04362645,
+            "volume_change_24h": 452.774859412207,
+            "cex_volume_24h": 5179917.718445273,
+            "dex_volume_24h": 738061.3251811771,
+            "percent_change_1h": -3.039643437649,
+            "percent_change_24h": 26.822890625186,
+            "percent_change_7d": -24.617145070116,
+            "percent_change_30d": -26.260176792216,
+            "percent_change_60d": -30.861973334335,
+            "percent_change_90d": -47.089721754056,
+            "market_cap": 6834468.716481712,
+            "market_cap_dominance": 0,
+            "fully_diluted_market_cap": 6834545.8,
+            "minted_market_cap": 6834538.35,
+            "tvl": null,
+            "last_updated": "2026-12-07T02:29:05.000Z"
+          }
+        ]
+      }
+    ]
+  },
+  "binance_announcements": {
+    "AVAAIUSDT": "https://www.binance.com/en-PH/support/announcement/detail/8a43963ad2a748179893ed0b43e194ff",
+    "ESPORTSUSDT": "https://www.binance.com/en/support/announcement/detail/9111be0e852d4d68addb987a260d5b8d",
+    "1000XECUSDT": "https://www.binance.com/ar-BH/support/announcement/detail/974acd319e2343a094a9485d99fd5049"
+  }
+}

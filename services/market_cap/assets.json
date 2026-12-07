@@ -2296,5 +2296,184 @@
         "tests/fixtures/market_cap/identity_meme_power_20261207_cmc_quotes.json.gz"
       ]
     }
+  },
+  "CKBUSDT": {
+    "symbol": "CKB",
+    "binance_symbol": "CKB",
+    "cg_id": "nervos-network",
+    "cmc_id": 4948,
+    "name": "Nervos Network",
+    "verified_at": "2026-12-07",
+    "evidence": [
+      "https://fapi.binance.com/fapi/v1/exchangeInfo",
+      "https://api.coingecko.com/api/v3/coins/nervos-network?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+      "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=nervos-network,ava-ai,ecash,yooldo-games&per_page=250",
+      "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/quotes/latest?id=4948,34116,10791,37414",
+      "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll"
+    ],
+    "contracts": {},
+    "cmc_enabled": true,
+    "comparison": {
+      "status": "qualified",
+      "at": "2026-12-07T02:30:10.094865+00:00",
+      "relative_difference": 0.0061363211481545955,
+      "max_relative_difference": 0.05,
+      "supply_relative_difference": 2.149540591526546e-07,
+      "provider_time_skew_seconds": 50.0,
+      "max_provider_time_skew_seconds": 300,
+      "coingecko_market_cap": 82452031,
+      "coingecko_circulating_supply": 50036427920.67513,
+      "coingecko_observed_at": "2026-12-07T02:29:55.000Z",
+      "coingecko_available_at": "2026-12-07T02:30:09.811085+00:00",
+      "coingecko_body_sha256": "fea4be5dc0ddc9c5abb6808dcea6d7a3927f73947554a615a7036fe8efd5f14a",
+      "coinmarketcap_market_cap": 81946078.8584664,
+      "coinmarketcap_circulating_supply": 50036417165.141846,
+      "coinmarketcap_observed_at": "2026-12-07T02:29:05.000Z",
+      "coinmarketcap_available_at": "2026-12-07T02:30:10.094865+00:00",
+      "coinmarketcap_body_sha256": "1cccd3a9bcf1d80d0fc3c2dafe36c1b5f0212040d73af3f683ffa5f2b9a63c9d",
+      "evidence": [
+        "tests/fixtures/market_cap/identity_natural_four_20261207.json",
+        "tests/fixtures/market_cap/identity_natural_four_20261207_cg_quotes.json.gz",
+        "tests/fixtures/market_cap/identity_natural_four_20261207_cmc_quotes.json.gz"
+      ]
+    },
+    "native_chain": "nervos-network",
+    "identity_notes": "Native chain asset confirmed by Binance default withdrawal network and both providers; no wrapped-chain contract is asserted."
+  },
+  "AVAAIUSDT": {
+    "symbol": "AVA",
+    "binance_symbol": "AVAAI",
+    "cg_id": "ava-ai",
+    "cmc_id": 34116,
+    "name": "Ava AI",
+    "verified_at": "2026-12-07",
+    "evidence": [
+      "https://fapi.binance.com/fapi/v1/exchangeInfo",
+      "https://api.coingecko.com/api/v3/coins/ava-ai?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+      "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=nervos-network,ava-ai,ecash,yooldo-games&per_page=250",
+      "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/quotes/latest?id=4948,34116,10791,37414",
+      "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list",
+      "https://www.binance.com/en-PH/support/announcement/detail/8a43963ad2a748179893ed0b43e194ff"
+    ],
+    "contracts": {
+      "solana": "DKu9kykSfbN5LBfFXtNNDPaX35o4Fv6vJ9FKk7pZpump"
+    },
+    "cmc_enabled": true,
+    "comparison": {
+      "status": "qualified",
+      "at": "2026-12-07T02:30:10.094865+00:00",
+      "relative_difference": 0.04390009175751753,
+      "max_relative_difference": 0.05,
+      "supply_relative_difference": 0.0,
+      "provider_time_skew_seconds": 50.0,
+      "max_provider_time_skew_seconds": 300,
+      "coingecko_market_cap": 8412165,
+      "coingecko_circulating_supply": 999189783.751051,
+      "coingecko_observed_at": "2026-12-07T02:29:55.000Z",
+      "coingecko_available_at": "2026-12-07T02:30:09.811085+00:00",
+      "coingecko_body_sha256": "fea4be5dc0ddc9c5abb6808dcea6d7a3927f73947554a615a7036fe8efd5f14a",
+      "coinmarketcap_market_cap": 8781459.815379377,
+      "coinmarketcap_circulating_supply": 999189783.751051,
+      "coinmarketcap_observed_at": "2026-12-07T02:29:05.000Z",
+      "coinmarketcap_available_at": "2026-12-07T02:30:10.094865+00:00",
+      "coinmarketcap_body_sha256": "1cccd3a9bcf1d80d0fc3c2dafe36c1b5f0212040d73af3f683ffa5f2b9a63c9d",
+      "evidence": [
+        "tests/fixtures/market_cap/identity_natural_four_20261207.json",
+        "tests/fixtures/market_cap/identity_natural_four_20261207_cg_quotes.json.gz",
+        "tests/fixtures/market_cap/identity_natural_four_20261207_cmc_quotes.json.gz"
+      ]
+    },
+    "identity_notes": "Binance AVAAI maps to provider-native AVA only by the exact Solana contract DKu9kykSfbN5LBfFXtNNDPaX35o4Fv6vJ9FKk7pZpump. CoinGecko ava-ai and CoinMarketCap 34116 match; similarly named CMC 35156 and Travala AVA are not this asset. The registry symbol retains strict provider-native AVA validation."
+  },
+  "1000XECUSDT": {
+    "symbol": "XEC",
+    "binance_symbol": "1000XEC",
+    "cg_id": "ecash",
+    "cmc_id": 10791,
+    "name": "eCash",
+    "verified_at": "2026-12-07",
+    "evidence": [
+      "https://fapi.binance.com/fapi/v1/exchangeInfo",
+      "https://api.coingecko.com/api/v3/coins/ecash?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+      "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=nervos-network,ava-ai,ecash,yooldo-games&per_page=250",
+      "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/quotes/latest?id=4948,34116,10791,37414",
+      "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll",
+      "https://www.binance.com/ar-BH/support/announcement/detail/974acd319e2343a094a9485d99fd5049"
+    ],
+    "contracts": {},
+    "cmc_enabled": true,
+    "comparison": {
+      "status": "qualified",
+      "at": "2026-12-07T02:30:10.094865+00:00",
+      "relative_difference": 0.001202659622262174,
+      "max_relative_difference": 0.05,
+      "supply_relative_difference": 4.814580790643737e-06,
+      "provider_time_skew_seconds": 50.0,
+      "max_provider_time_skew_seconds": 300,
+      "coingecko_market_cap": 101661851,
+      "coingecko_circulating_supply": 20121170297580.0,
+      "coingecko_observed_at": "2026-12-07T02:29:55.000Z",
+      "coingecko_available_at": "2026-12-07T02:30:09.811085+00:00",
+      "coingecko_body_sha256": "fea4be5dc0ddc9c5abb6808dcea6d7a3927f73947554a615a7036fe8efd5f14a",
+      "coinmarketcap_market_cap": 101539586.39667787,
+      "coinmarketcap_circulating_supply": 20121267172580,
+      "coinmarketcap_observed_at": "2026-12-07T02:29:05.000Z",
+      "coinmarketcap_available_at": "2026-12-07T02:30:10.094865+00:00",
+      "coinmarketcap_body_sha256": "1cccd3a9bcf1d80d0fc3c2dafe36c1b5f0212040d73af3f683ffa5f2b9a63c9d",
+      "evidence": [
+        "tests/fixtures/market_cap/identity_natural_four_20261207.json",
+        "tests/fixtures/market_cap/identity_natural_four_20261207_cg_quotes.json.gz",
+        "tests/fixtures/market_cap/identity_natural_four_20261207_cmc_quotes.json.gz"
+      ]
+    },
+    "native_chain": "ecash",
+    "identity_notes": "Native chain asset confirmed by Binance default withdrawal network and both providers; no wrapped-chain contract is asserted. 1000XEC is the Binance quote-unit multiplier for XEC. Use the whole eCash issuer market cap without multiplying by 1000; do not use similarly named ECX.",
+    "contract_multiplier": 1000
+  },
+  "ESPORTSUSDT": {
+    "symbol": "ESPORTS",
+    "binance_symbol": "ESPORTS",
+    "cg_id": "yooldo-games",
+    "cmc_id": 37414,
+    "name": "Yooldo Games",
+    "verified_at": "2026-12-07",
+    "evidence": [
+      "https://fapi.binance.com/fapi/v1/exchangeInfo",
+      "https://api.coingecko.com/api/v3/coins/yooldo-games?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+      "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=nervos-network,ava-ai,ecash,yooldo-games&per_page=250",
+      "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/quotes/latest?id=4948,34116,10791,37414",
+      "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/cex/alpha/all/token/list",
+      "https://www.binance.com/en/support/announcement/detail/9111be0e852d4d68addb987a260d5b8d"
+    ],
+    "contracts": {
+      "binance-smart-chain": "0xf39e4b21c84e737df08e2c3b32541d856f508e48"
+    },
+    "cmc_enabled": false,
+    "comparison": {
+      "status": "not_qualified",
+      "at": "2026-12-07T02:30:10.094865+00:00",
+      "relative_difference": 4.971043835745274,
+      "max_relative_difference": 0.05,
+      "supply_relative_difference": 4.928786889328057,
+      "provider_time_skew_seconds": 50.0,
+      "max_provider_time_skew_seconds": 300,
+      "coingecko_market_cap": 1144602,
+      "coingecko_circulating_supply": 151800000.0,
+      "coingecko_observed_at": "2026-12-07T02:29:55.000Z",
+      "coingecko_available_at": "2026-12-07T02:30:09.811085+00:00",
+      "coingecko_body_sha256": "fea4be5dc0ddc9c5abb6808dcea6d7a3927f73947554a615a7036fe8efd5f14a",
+      "coinmarketcap_market_cap": 6834468.716481712,
+      "coinmarketcap_circulating_supply": 899989849.7999991,
+      "coinmarketcap_observed_at": "2026-12-07T02:29:05.000Z",
+      "coinmarketcap_available_at": "2026-12-07T02:30:10.094865+00:00",
+      "coinmarketcap_body_sha256": "1cccd3a9bcf1d80d0fc3c2dafe36c1b5f0212040d73af3f683ffa5f2b9a63c9d",
+      "evidence": [
+        "tests/fixtures/market_cap/identity_natural_four_20261207.json",
+        "tests/fixtures/market_cap/identity_natural_four_20261207_cg_quotes.json.gz",
+        "tests/fixtures/market_cap/identity_natural_four_20261207_cmc_quotes.json.gz"
+      ]
+    },
+    "identity_notes": "Binance Yooldo and provider Yooldo Games share the exact BNB Smart Chain contract; provider name variations do not replace contract verification.",
+    "fallback_disabled_reason": "Fresh paired CoinMarketCap market cap and circulating supply differ from CoinGecko by more than the existing 5% contract."
   }
 }
