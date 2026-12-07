@@ -1,0 +1,314 @@
+{
+  "account_id": "default",
+  "active_pin_hashes": {
+    "dashboard-classic-segments-active.json": "6b6b6fae5a9ecb9cd19aca61606f995d00f4e74b96a3fee84347f5b3373188c9",
+    "full-regression-active.json": "37f14c1d5b16d87818ad9543028eb434f7b47d938e90cc52d477f6bfc778d49e",
+    "grid-executor-active.json": "f8205ccb268ec2b62353c830442bec6e398282d6a7bd3b20be5c546d0b357763",
+    "hrs-execution-active.json": "01b51f9cd487c7a9e09ff11223e40d359b4fb0e5d9436b52e3c56308058cdcd1",
+    "hrs-market-cap-active.json": "4ea632155543ecb3ce77eda9a3deadbb547b9becfaceeb31887e97d166929dbe",
+    "ledger-risk-active.json": "3baa06a9112e1c8f6e30411e4c95dc91ead23c8a99bdbbfc06770949dc411d51"
+  },
+  "boundary_id": 251225,
+  "compose_file_hashes": {
+    "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
+    "/root/trading_system/docker-compose.override.yml": "2b82ebde4a6cd28fa264631119dd7ef8fbc6eedbc99979bc5174a7feec0870d4",
+    "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+  },
+  "compose_files": [
+    "/root/trading_system/docker-compose.yml",
+    "/root/trading_system/docker-compose.override.yml",
+    "/root/trading_system/docker-compose.logging.yml"
+  ],
+  "consumer_compose_stacks": {
+    "ai-tuner": {
+      "files": [
+        "/root/trading_system/docker-compose.yml",
+        "/root/trading_system/docker-compose.logging.yml",
+        "/root/trading_system/.releases/trial-tail-proof/ec25186ac4cc8e26697268b8ef1eea2b3b86fe11/images.json",
+        "/root/trading_system/.releases/grid-tuner-evidence-48d0ad3e/ai-tuner-images.yml"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/grid-tuner-evidence-48d0ad3e/ai-tuner-images.yml": "03564f01670f5b2d1f40e5d429243718018c3392d39e4f3d789813e88c59c92c",
+        "/root/trading_system/.releases/trial-tail-proof/ec25186ac4cc8e26697268b8ef1eea2b3b86fe11/images.json": "086c253e84438d3b2965887bc6d3d2bbf20e2aac23844d54ec934e5bc003e485",
+        "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
+        "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+      },
+      "missing": []
+    },
+    "ai-tuner-funding-schedule": {
+      "files": [
+        "/root/trading_system/.releases/xau-attribution/603a2a4e2cceac83ceee1328dfc14f78ddd33ad5/ai-tuner-funding-schedule.activate.json"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/xau-attribution/603a2a4e2cceac83ceee1328dfc14f78ddd33ad5/ai-tuner-funding-schedule.activate.json": "2f5b9ea4c4e7bc5c4b51fec5ba65943effa0ca87ef03970f5edd29a37cfa2249"
+      },
+      "missing": []
+    },
+    "ai-tuner-snapshot": {
+      "files": [
+        "/root/trading_system/docker-compose.yml",
+        "/root/trading_system/docker-compose.logging.yml",
+        "/root/trading_system/.releases/hrs-market-cap/006be0a771f0947ec49fda6eba566f3b22ae6f29/images.json",
+        "/root/trading_system/.releases/hrs-market-cap/9e184ff8a21bbdbba3edaec5dad67542972c5244/images.json"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/hrs-market-cap/006be0a771f0947ec49fda6eba566f3b22ae6f29/images.json": "592dc16d4563de4104bed86498a2f26724752517e7838e7d463c5aedaa0f2e4a",
+        "/root/trading_system/.releases/hrs-market-cap/9e184ff8a21bbdbba3edaec5dad67542972c5244/images.json": "a59e0ba984fe2e6ba209040cd07b07539577aac971b212381e298a5d94b94657",
+        "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
+        "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+      },
+      "missing": []
+    },
+    "dashboard-api": {
+      "files": [
+        "/root/trading_system/docker-compose.yml",
+        "/root/trading_system/docker-compose.logging.yml",
+        "/root/trading_system/.releases/dashboard-performance/d69940298a834924c6e3e2557605c5cf96b514ea/images.json"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/dashboard-performance/d69940298a834924c6e3e2557605c5cf96b514ea/images.json": "507a26c5fa6115dc0f05d89256493d633fac5a315b00f4676cfc49ba9f908272",
+        "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
+        "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+      },
+      "missing": []
+    },
+    "data-backend": {
+      "files": [
+        "/root/trading_system/docker-compose.yml",
+        "/root/trading_system/docker-compose.logging.yml",
+        "/root/trading_system/.releases/ledger-risk-remediation-20261104/d77c232881d75f65ae13ee4fcad33946b6c8413a/images.json"
+      ],
+      "hashes": {
+        "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
+        "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+      },
+      "missing": [
+        "/root/trading_system/.releases/ledger-risk-remediation-20261104/d77c232881d75f65ae13ee4fcad33946b6c8413a/images.json"
+      ]
+    },
+    "trading_system-btc_eth": {
+      "files": [
+        "/root/trading_system/docker-compose.yml",
+        "/root/trading_system/docker-compose.logging.yml",
+        "/root/trading_system/.releases/mtpcs-entry-intent/72579274e86337787d8b43e9763ba750d9e57442/images.json"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/mtpcs-entry-intent/72579274e86337787d8b43e9763ba750d9e57442/images.json": "ca5a19344f6f08b1428dda0abe2139bc198466b7abcb7f90d0d59a2b3f490dc8",
+        "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
+        "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+      },
+      "missing": []
+    },
+    "trading_system-btc_eth_aggressive": {
+      "files": [
+        "/root/trading_system/docker-compose.yml",
+        "/root/trading_system/docker-compose.logging.yml",
+        "/root/trading_system/.releases/mtpcs-entry-intent/72579274e86337787d8b43e9763ba750d9e57442/images.json"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/mtpcs-entry-intent/72579274e86337787d8b43e9763ba750d9e57442/images.json": "ca5a19344f6f08b1428dda0abe2139bc198466b7abcb7f90d0d59a2b3f490dc8",
+        "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
+        "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+      },
+      "missing": []
+    },
+    "trading_system-execution-facts": {
+      "files": [
+        "/root/trading_system/docker-compose.yml",
+        "/root/trading_system/docker-compose.logging.yml",
+        "/root/trading_system/.releases/ledger-risk-remediation-20261104/d77c232881d75f65ae13ee4fcad33946b6c8413a/images.json"
+      ],
+      "hashes": {
+        "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
+        "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+      },
+      "missing": [
+        "/root/trading_system/.releases/ledger-risk-remediation-20261104/d77c232881d75f65ae13ee4fcad33946b6c8413a/images.json"
+      ]
+    },
+    "trading_system-grid-dashboard-exporter": {
+      "files": [
+        "/root/trading_system/.releases/grid-incident-9d9e716a/grid-dashboard-exporter-images.yml",
+        "/root/trading_system/.releases/grid-incident-80190c9b/grid-dashboard-exporter-images.yml",
+        "/root/trading_system/.releases/grid-notices-c631a4dd/grid-dashboard-exporter-images.yml"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/grid-incident-80190c9b/grid-dashboard-exporter-images.yml": "79569c69ae2c08d50960e2867801a2e3855c8f5bc78a0fae77101821e7c50a93",
+        "/root/trading_system/.releases/grid-incident-9d9e716a/grid-dashboard-exporter-images.yml": "b69ee6dc2784b79d48313a3b352088c579e254fca013c28ae8ea4511e7c45373",
+        "/root/trading_system/.releases/grid-notices-c631a4dd/grid-dashboard-exporter-images.yml": "fdc7b781f28e21d4ca71bee5554a31121a700faf09d2de1f3c2ff014ba7ddaa7"
+      },
+      "missing": []
+    },
+    "trading_system-grid-executor": {
+      "files": [
+        "/root/trading_system/.releases/grid-incident-9d9e716a/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-incident-80190c9b/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-protected-7e5657c3/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-protected-f223cef7/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-protected-rollback-7e5657c3/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-startup-2aa01844/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-cycle-1c344985/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-cycle-final-6968266a/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-cycle-failed-rollback-2aa01844/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-narrow-b3a7c048/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-narrow-3fc7b960/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-notices-c631a4dd/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-renew-4386a951/grid-executor-images.yml",
+        "/root/trading_system/.releases/grid-risk-dec05/grid-executor-images.yml"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/grid-cycle-1c344985/grid-executor-images.yml": "da1b27fc6e0a80fe8f42c32b2632c941656cc9a81c5e2fc0e63dba89b7992af2",
+        "/root/trading_system/.releases/grid-cycle-failed-rollback-2aa01844/grid-executor-images.yml": "8a14fe1c89d0d1bc9d97e6bb36f6bf615f07a56866d0d68623d1fe15cc304da4",
+        "/root/trading_system/.releases/grid-cycle-final-6968266a/grid-executor-images.yml": "fb03368683d1d5a38857ef96d8060777247b8fa47fefaa1cb8f02ebd21179a25",
+        "/root/trading_system/.releases/grid-incident-80190c9b/grid-executor-images.yml": "3c48a9ec506256918ce46f79dc12a24a62626d75ea2dac97f1b03e057591633d",
+        "/root/trading_system/.releases/grid-incident-9d9e716a/grid-executor-images.yml": "f6ec8893f9a7e3445c6b98f26d42de78fe0c79a9b647ed7f126051306c5c454f",
+        "/root/trading_system/.releases/grid-narrow-3fc7b960/grid-executor-images.yml": "e164f6637b7ed63c3dc5da46cd815849987a269b555ebab9ba4d083057d37a28",
+        "/root/trading_system/.releases/grid-narrow-b3a7c048/grid-executor-images.yml": "142419954e8b636ae78360f3db93cda59827971486059504468ed93501b16f6a",
+        "/root/trading_system/.releases/grid-notices-c631a4dd/grid-executor-images.yml": "999db92e7a7def9290d4d3431dcb21360f349b91ed895c757076214c2408a975",
+        "/root/trading_system/.releases/grid-protected-7e5657c3/grid-executor-images.yml": "7b130004745e2c35c1d592c7dbc3a68f4ae819c64534cd8f88aa57edf7e4ca3a",
+        "/root/trading_system/.releases/grid-protected-f223cef7/grid-executor-images.yml": "8f60e905083a531d77d338de58235750806ef1370311cb92a63ead56b6bde4bd",
+        "/root/trading_system/.releases/grid-protected-rollback-7e5657c3/grid-executor-images.yml": "69ac0c8dd9b9141675abcb843a7238b8b0cc334ae586f773a59ef61a54856514",
+        "/root/trading_system/.releases/grid-renew-4386a951/grid-executor-images.yml": "6c02485808dbd2c8c8eeacea3c889e9df0f480cf1ce626435f73246669a99855",
+        "/root/trading_system/.releases/grid-risk-dec05/grid-executor-images.yml": "095d495e16c3b4898d2799139ca93ad39a7ab8e45ca828ecc523d8221f41dcba",
+        "/root/trading_system/.releases/grid-startup-2aa01844/grid-executor-images.yml": "0f4dc217b81c1740b346c9eac796b168361b14e00a665ca9b53d846a00d7b795"
+      },
+      "missing": []
+    },
+    "trading_system-grid-realtime": {
+      "files": [
+        "/root/trading_system/.releases/grid-narrow-b3a7c048/grid-realtime-images.yml"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/grid-narrow-b3a7c048/grid-realtime-images.yml": "0c7b8b42525c4bea3a1a609808da2c2a50817b97f72bf9d6bf265ba8edfd2af0"
+      },
+      "missing": []
+    },
+    "trading_system-hrs": {
+      "files": [
+        "/root/trading_system/docker-compose.yml",
+        "/root/trading_system/docker-compose.override.yml",
+        "/root/trading_system/docker-compose.logging.yml",
+        "/root/trading_system/.releases/hrs-pool-denial/476da205e000ed161499cfaaed3883d5d99cd799/images.json",
+        "/root/trading_system/.releases/hrs-optimization/2e6a5c72818398f0644f89baff8e003a6cf68184/images.json",
+        "/root/trading_system/.releases/hrs-optimization/a3f1576067112bed0746637d61acd8c2cbecca93/images.json",
+        "/root/trading_system/.releases/hrs-optimization/5cbda6fca5ee4a2afa18424eeebee5c2716b2743/rollback-images.json",
+        "/root/trading_system/.releases/hrs-v2-runtime-anchor-20261123-c/images.json",
+        "/root/trading_system/.releases/hrs-optimization/f50fdd925edd188337d9765bb7ba5b21e2c850ab/images.json",
+        "/root/trading_system/.releases/hrs-optimization/471844f45bacbf3b313e6ecb6d6c9370b112a573/images.json",
+        "/root/trading_system/.releases/grid-tuner-evidence-48d0ad3e/hrs-strategy-images.yml",
+        "/root/trading_system/.releases/grid-incident-a758a52b/hrs-strategy-images.yml"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/grid-incident-a758a52b/hrs-strategy-images.yml": "c521c1022030f66f06e1dfbc96ceba8e71fe153be93ab627b3b2fb9b181562a3",
+        "/root/trading_system/.releases/grid-tuner-evidence-48d0ad3e/hrs-strategy-images.yml": "a79c514ff18fceac952ca2f52ea72fb73b25c443f946fc1d523b2cc4b4a5e2c2",
+        "/root/trading_system/.releases/hrs-optimization/2e6a5c72818398f0644f89baff8e003a6cf68184/images.json": "3f23436cc46afa30c2ba6ab31bbc78771ca4e5896a4add46d4f201f157e85aab",
+        "/root/trading_system/.releases/hrs-optimization/471844f45bacbf3b313e6ecb6d6c9370b112a573/images.json": "f5b3b78b2ba84b8f2400795457ba2c355a00fa305814c6134ef07344c5ee1309",
+        "/root/trading_system/.releases/hrs-optimization/5cbda6fca5ee4a2afa18424eeebee5c2716b2743/rollback-images.json": "e453cbbc36f704a5563f0d6ac011f69d4e1314ce63764d6e92aad54f2a9bab12",
+        "/root/trading_system/.releases/hrs-optimization/a3f1576067112bed0746637d61acd8c2cbecca93/images.json": "cbd33477e72bd42120fb8aed50b613434211f7399297eb5e5b87273197e43ff1",
+        "/root/trading_system/.releases/hrs-optimization/f50fdd925edd188337d9765bb7ba5b21e2c850ab/images.json": "738ad03e1472ffe94a66cc0909144c583635fc60ccd6764245ffe727d617ddce",
+        "/root/trading_system/.releases/hrs-pool-denial/476da205e000ed161499cfaaed3883d5d99cd799/images.json": "7377908b253a662bdce5b2e1efc0b3363919e746a427cbf2050e661735d312af",
+        "/root/trading_system/.releases/hrs-v2-runtime-anchor-20261123-c/images.json": "cca1943e4a70ffa0d53a0fa9cbf66f91ddaaf3473a2d65bf10004c521dae476a",
+        "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
+        "/root/trading_system/docker-compose.override.yml": "2b82ebde4a6cd28fa264631119dd7ef8fbc6eedbc99979bc5174a7feec0870d4",
+        "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+      },
+      "missing": []
+    },
+    "trading_system-hrs-acceptance": {
+      "files": [
+        "/root/trading_system/docker-compose.yml",
+        "/root/trading_system/docker-compose.override.yml",
+        "/root/trading_system/docker-compose.logging.yml",
+        "/root/trading_system/.releases/hrs-pool-denial/476da205e000ed161499cfaaed3883d5d99cd799/images.json",
+        "/root/trading_system/.releases/hrs-optimization/2e6a5c72818398f0644f89baff8e003a6cf68184/images.json",
+        "/root/trading_system/.releases/hrs-optimization/a3f1576067112bed0746637d61acd8c2cbecca93/images.json",
+        "/root/trading_system/.releases/hrs-optimization/5cbda6fca5ee4a2afa18424eeebee5c2716b2743/rollback-images.json",
+        "/root/trading_system/.releases/hrs-v2-runtime-anchor-20261123-c/images.json",
+        "/root/trading_system/.releases/hrs-optimization/f50fdd925edd188337d9765bb7ba5b21e2c850ab/images.json",
+        "/root/trading_system/.releases/hrs-optimization/471844f45bacbf3b313e6ecb6d6c9370b112a573/images.json",
+        "/root/trading_system/.releases/hrs-acceptance-null-order-20261124/compose.reporter.json",
+        "/root/trading_system/.releases/hrs-p0-hourly-20261125/compose.reporter.json"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/hrs-acceptance-null-order-20261124/compose.reporter.json": "09e4abaf0d92645c35c750899dba7d163eca951a6a14efca26e9270086d3bd56",
+        "/root/trading_system/.releases/hrs-optimization/2e6a5c72818398f0644f89baff8e003a6cf68184/images.json": "3f23436cc46afa30c2ba6ab31bbc78771ca4e5896a4add46d4f201f157e85aab",
+        "/root/trading_system/.releases/hrs-optimization/471844f45bacbf3b313e6ecb6d6c9370b112a573/images.json": "f5b3b78b2ba84b8f2400795457ba2c355a00fa305814c6134ef07344c5ee1309",
+        "/root/trading_system/.releases/hrs-optimization/5cbda6fca5ee4a2afa18424eeebee5c2716b2743/rollback-images.json": "e453cbbc36f704a5563f0d6ac011f69d4e1314ce63764d6e92aad54f2a9bab12",
+        "/root/trading_system/.releases/hrs-optimization/a3f1576067112bed0746637d61acd8c2cbecca93/images.json": "cbd33477e72bd42120fb8aed50b613434211f7399297eb5e5b87273197e43ff1",
+        "/root/trading_system/.releases/hrs-optimization/f50fdd925edd188337d9765bb7ba5b21e2c850ab/images.json": "738ad03e1472ffe94a66cc0909144c583635fc60ccd6764245ffe727d617ddce",
+        "/root/trading_system/.releases/hrs-p0-hourly-20261125/compose.reporter.json": "b526d7989ef579a9e2ba94b98e3640426723504b4fd3ef0bbd2f5505cef58cb2",
+        "/root/trading_system/.releases/hrs-pool-denial/476da205e000ed161499cfaaed3883d5d99cd799/images.json": "7377908b253a662bdce5b2e1efc0b3363919e746a427cbf2050e661735d312af",
+        "/root/trading_system/.releases/hrs-v2-runtime-anchor-20261123-c/images.json": "cca1943e4a70ffa0d53a0fa9cbf66f91ddaaf3473a2d65bf10004c521dae476a",
+        "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
+        "/root/trading_system/docker-compose.override.yml": "2b82ebde4a6cd28fa264631119dd7ef8fbc6eedbc99979bc5174a7feec0870d4",
+        "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+      },
+      "missing": []
+    },
+    "trading_system-market-cap": {
+      "files": [
+        "/root/trading_system/docker-compose.yml",
+        "/root/trading_system/docker-compose.override.yml",
+        "/root/trading_system/docker-compose.logging.yml",
+        "/root/trading_system/.releases/hrs-pool-denial/476da205e000ed161499cfaaed3883d5d99cd799/images.json",
+        "/root/trading_system/.releases/hrs-optimization/2e6a5c72818398f0644f89baff8e003a6cf68184/images.json",
+        "/root/trading_system/.releases/hrs-optimization/a3f1576067112bed0746637d61acd8c2cbecca93/images.json",
+        "/root/trading_system/.releases/hrs-optimization/5cbda6fca5ee4a2afa18424eeebee5c2716b2743/rollback-images.json",
+        "/root/trading_system/.releases/hrs-v2-runtime-anchor-20261123-c/images.json",
+        "/root/trading_system/.releases/hrs-optimization/f50fdd925edd188337d9765bb7ba5b21e2c850ab/images.json",
+        "/root/trading_system/.releases/hrs-optimization/471844f45bacbf3b313e6ecb6d6c9370b112a573/images.json",
+        "/root/trading_system/.releases/hrs-market-cap-qnt-xpl-20261124/compose.assets.json",
+        "/root/trading_system/.releases/inspection-market-cap-188476d0c679e94464a7c8d15f9b9de3c3256761/assets.json.compose"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/hrs-market-cap-qnt-xpl-20261124/compose.assets.json": "f397ca57e47d8c19d50f0a2773938e4b375518e2b2d64378bdde8efc0e2394bf",
+        "/root/trading_system/.releases/hrs-optimization/2e6a5c72818398f0644f89baff8e003a6cf68184/images.json": "3f23436cc46afa30c2ba6ab31bbc78771ca4e5896a4add46d4f201f157e85aab",
+        "/root/trading_system/.releases/hrs-optimization/471844f45bacbf3b313e6ecb6d6c9370b112a573/images.json": "f5b3b78b2ba84b8f2400795457ba2c355a00fa305814c6134ef07344c5ee1309",
+        "/root/trading_system/.releases/hrs-optimization/5cbda6fca5ee4a2afa18424eeebee5c2716b2743/rollback-images.json": "e453cbbc36f704a5563f0d6ac011f69d4e1314ce63764d6e92aad54f2a9bab12",
+        "/root/trading_system/.releases/hrs-optimization/a3f1576067112bed0746637d61acd8c2cbecca93/images.json": "cbd33477e72bd42120fb8aed50b613434211f7399297eb5e5b87273197e43ff1",
+        "/root/trading_system/.releases/hrs-optimization/f50fdd925edd188337d9765bb7ba5b21e2c850ab/images.json": "738ad03e1472ffe94a66cc0909144c583635fc60ccd6764245ffe727d617ddce",
+        "/root/trading_system/.releases/hrs-pool-denial/476da205e000ed161499cfaaed3883d5d99cd799/images.json": "7377908b253a662bdce5b2e1efc0b3363919e746a427cbf2050e661735d312af",
+        "/root/trading_system/.releases/hrs-v2-runtime-anchor-20261123-c/images.json": "cca1943e4a70ffa0d53a0fa9cbf66f91ddaaf3473a2d65bf10004c521dae476a",
+        "/root/trading_system/.releases/inspection-market-cap-188476d0c679e94464a7c8d15f9b9de3c3256761/assets.json.compose": "a2edc92cb0f3aa2dcbde03f6ba104a178e75a6d952d258da22fe6e28d037e53b",
+        "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
+        "/root/trading_system/docker-compose.override.yml": "2b82ebde4a6cd28fa264631119dd7ef8fbc6eedbc99979bc5174a7feec0870d4",
+        "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+      },
+      "missing": []
+    },
+    "trading_system-mtcps-xau-calibrated-shadow": {
+      "files": [
+        "/root/trading_system/.releases/xau-attribution/603a2a4e2cceac83ceee1328dfc14f78ddd33ad5/mtcps-xau-calibrated-shadow.activate.json"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/xau-attribution/603a2a4e2cceac83ceee1328dfc14f78ddd33ad5/mtcps-xau-calibrated-shadow.activate.json": "c3f1dbc43f6ee7ca9dfe757dad81ebe9b17ce07718ff1701ddc038410d3a6a6a"
+      },
+      "missing": []
+    },
+    "trading_system-mtcps-xau-shadow": {
+      "files": [
+        "/root/trading_system/.releases/xau-attribution/86f888ee3648c01e3caf47c97b9acabfae8dd7d6/mtcps-xau-shadow.rollback.json"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/xau-attribution/86f888ee3648c01e3caf47c97b9acabfae8dd7d6/mtcps-xau-shadow.rollback.json": "ab38dc757a83d8a0bc65096d26d0106552fa77358a07eb5d1262c1cc0b8d4d3b"
+      },
+      "missing": []
+    },
+    "trading_system-new_coin": {
+      "files": [
+        "/root/trading_system/docker-compose.yml",
+        "/root/trading_system/docker-compose.logging.yml",
+        "/root/trading_system/.releases/new-coin-ownership/1878e773988c54bebefc0f07e717a3f64b8a2c31/images.json"
+      ],
+      "hashes": {
+        "/root/trading_system/.releases/new-coin-ownership/1878e773988c54bebefc0f07e717a3f64b8a2c31/images.json": "408049dbc999a4436fe5666db962c7d73a6fe51aa134e1555f4a0b7852612580",
+        "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
+        "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+      },
+      "missing": []
+    }
+  },
+  "inspection_inventory_sha256": "e504e349b87fd81ffec4d76fe05accf3cdaf2369c00129f44265d81a2455a0e2",
+  "profile_hash": "b3df4b6baef75389cf00593ca8bf63bd34d7cf80d82299d774b44e59c82add7e",
+  "slot": "a5af8994-9a12-5d87-bbd8-4b1963a8a5df"
+}

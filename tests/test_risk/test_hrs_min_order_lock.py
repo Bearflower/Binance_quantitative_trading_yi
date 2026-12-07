@@ -12,7 +12,7 @@ from tests.test_risk.test_hrs_scoped_slots import runtime, pytestmark
 
 
 def plan(allocation='1000'):
-    return assess_entry(allocation=D(allocation),entry_price=D(100),stop_price=D(99),direction='long',existing_open_risk=D(0),leverage=D(10),remaining_margin=D(500),qty_step=D('.1'),min_qty=D('.1'),min_notional=D(5),fee_rate=D('.0005'),pressure_slippage=D('.02'),take_profit_prices=(D(105),D(110)),budget_version=FLOOR)
+    return assess_entry(allocation=D(allocation),entry_price=D(100),stop_price=D(99),direction='long',existing_open_risk=D(0),leverage=D(10),remaining_margin=D(500),qty_step=D('.1'),min_qty=D('.1'),min_notional=D(5),fee_rate=D('.0005'),pressure_slippage=D('.02'),take_profit_prices=(D(105),D(110)),budget_version=FLOOR,drawdown_risk_limit=D(300))
 
 
 def proposal(decision):
@@ -45,7 +45,7 @@ async def enable(r):
     # protection for the new risk proof in both the authorized parent and snapshot.
     r.payload['capture']['local']['WLDUSDT'].update(entry_price='10',risk_stop_price='9.9',algo_ids={'sl':123})
     encoded,digest=canonical(r.payload)
-    await r.admin.execute('INSERT INTO trading.hrs_equity_evidence VALUES($1,$2,$3,$4,$4,$5::jsonb)','test',digest,'seg',r.at,encoded)
+    await r.admin.execute('INSERT INTO trading.hrs_equity_evidence VALUES($1,$2,$3,$4,$4,$5::jsonb) ON CONFLICT DO NOTHING','test',digest,'seg',r.at,encoded)
     await r.admin.execute('UPDATE trading.strategy_equity_gate SET evidence_sha256=$1,policy_revision=2',digest)
     async def snapshot(margin=100):
         # Publish the requested true all-account margin in the raw immutable
@@ -433,7 +433,7 @@ async def test_final_finance_refuses_parent_superseded_by_current_equity_observa
     foreign=next(row for row in r.inventory if row['symbol']=='BNBUSDT')
     foreign['markPrice']=str(D(foreign['markPrice'])+250)
     encoded,digest=canonical(r.payload)
-    await r.admin.execute('INSERT INTO trading.hrs_equity_evidence VALUES($1,$2,$3,$4,$4,$5::jsonb)','test',digest,'seg',r.at,encoded)
+    await r.admin.execute('INSERT INTO trading.hrs_equity_evidence VALUES($1,$2,$3,$4,$4,$5::jsonb) ON CONFLICT DO NOTHING','test',digest,'seg',r.at,encoded)
     await r.admin.execute('UPDATE trading.strategy_equity_gate SET evidence_sha256=$1',digest)
     assert not await entry_allowed(SimpleNamespace(db=SimpleNamespace(pool=r.pool)),'hrs',risk_decision=decision,quantity=decision.quantity)
 
