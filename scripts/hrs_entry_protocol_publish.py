@@ -16,7 +16,8 @@ from uuid import UUID
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts.hrs_entry_protocol_host import DockerHost, PsqlSession, quote, json_literal
+from scripts.hrs_entry_protocol_host import (DockerHost, PsqlSession, HostAdapterError,
+    quote, json_literal, source_failure_diagnostic)
 from strategies.hrs.entry_protocol_contract import GUARD_FILES, VERSION, RUNTIME_AUDIT_SQL, digest, profile_digest, normalize
 
 # Import only the pure validator, not ai_tuner's scheduler/application package.
@@ -199,7 +200,13 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
         return max(times)
     try:
         descriptors = host.inspect_runtimes(p, observed_at=now)
-    except Exception:
+    except Exception as error:
+        # Diagnostics are independent of the durable fail-closed history. A
+        # broken log sink must not prevent recording the original denial.
+        try:
+            print(json.dumps(source_failure_diagnostic(error), sort_keys=True), file=sys.stderr)
+        except Exception:
+            pass
         for a in admissions:
             _event(session, account, a, 'source_denied', now, start_ms=last_seen(a))
         return 'runtime_source_denied'

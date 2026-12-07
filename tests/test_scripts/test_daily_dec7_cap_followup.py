@@ -1,4 +1,4 @@
-"""Followup retains all requested candidates and only overlays two registries."""
+"""后续发布保留全部候选与保护源码，并原子安装安全诊断。"""
 import copy
 import hashlib
 import importlib.util
@@ -26,7 +26,9 @@ def test_plan_only_replaces_cap_then_hrs_and_preserves_previous_overlays():
     p = plan()
     load('prepare').validate_plan(p)
     assert [r['name'] for r in p['services']] == ['market-cap', 'hrs']
-    assert all(set(r['files']) == {'services/market_cap/assets.json'} for r in p['services'])
+    assert set(p['services'][0]['files']) == {'services/market_cap/assets.json'}
+    assert set(p['services'][1]['files']) == {'services/market_cap/assets.json', 'scripts/hrs_entry_protocol_host.py', 'scripts/hrs_entry_protocol_publish.py'}
+    assert all(p['services'][1]['files'][path] is None for path in ('scripts/hrs_entry_protocol_host.py', 'scripts/hrs_entry_protocol_publish.py'))
     hrs = p['services'][1]
     assert len(hrs['guard_files']) == 27
     assert hrs['guard_files']['strategies/grid/realtime/main.py'] == '1f75e83d3b120e2d8db286c51e38f1f7c62c49d2208e37d5e4c602974f79717c'
@@ -54,15 +56,24 @@ def test_prepare_cas_checks_guards_and_overlays_only_assets(tmp_path):
     asset = tmp_path/'services/market_cap/assets.json'
     asset.parent.mkdir(parents=True)
     asset.write_text('{}\n')
+    for name in ('hrs_entry_protocol_host.py', 'hrs_entry_protocol_publish.py'):
+        script = tmp_path/'scripts'/name
+        script.parent.mkdir(exist_ok=True)
+        script.write_text('pass\n')
     env = dict(GITHUB_SHA='a'*40,GITHUB_RUN_NUMBER='2',GITHUB_RUN_ID='8',GITHUB_RUN_ATTEMPT='1')
     load('prepare').prepare(tmp_path,tmp_path/'build',p,env)
     hrs = p['services'][1]
     dockerfile = (tmp_path/'build/hrs/Dockerfile').read_text()
     assert dockerfile.splitlines()[0] == 'FROM '+hrs['base_image']
     for path, sha in {**hrs['guard_files'], **hrs['files']}.items():
-        assert 'sha256sum /app/'+path in dockerfile and sha in dockerfile
+        if sha is not None:
+            assert 'sha256sum /app/'+path in dockerfile and sha in dockerfile
     copies = [line for line in dockerfile.splitlines() if line.startswith('COPY ')]
-    assert copies == ['COPY services/market_cap/assets.json /app/services/market_cap/assets.json', 'COPY VERSION /app/VERSION']
+    assert copies == ['COPY '+p+' /app/'+p for p in hrs['files']] + ['COPY VERSION /app/VERSION']
+    assert 'RUN test ! -e /app/scripts/hrs_entry_protocol_host.py' in dockerfile
+    assert 'RUN test ! -e /app/scripts/hrs_entry_protocol_publish.py' in dockerfile
+    expected = json.loads((tmp_path/'build/hrs/expected.json').read_text())
+    assert set(expected) == set(hrs['files'])
 
 
 def test_followup_predecessor_requires_exact_daily7_verified_receipt_and_no_rollback(tmp_path):
@@ -122,6 +133,9 @@ def test_driver_callbacks_keep_original_consumer_identity_and_generation_gate(tm
                  missing_reason=None,as_of=999,available_at=1000)for s in symbols}
     registry={s:dict(cg_id=s)for s in symbols}
     target=tmp_path/'services/market_cap/assets.json';target.parent.mkdir(parents=True);target.write_text(json.dumps(registry))
+    host_module = load('install_host')
+    original_load = activate.load
+    monkeypatch.setattr(activate, 'load', lambda path, name: host_module if path.endswith('install_host.py') else original_load(path, name))
     monkeypatch.setattr(activate,'BUNDLE',tmp_path)
     rules=importlib.util.spec_from_file_location('real_daily7_rules', ROOT/'deployment/daily-dec7/business.py')
     real=importlib.util.module_from_spec(rules);rules.loader.exec_module(real)
@@ -137,6 +151,7 @@ def test_driver_callbacks_keep_original_consumer_identity_and_generation_gate(tm
         run=run,write_private=lambda path,proof:proofs.append((path,proof)),
         registry_check=lambda value:None,register_retirements=lambda *a:None)
     day5=SimpleNamespace(generation=lambda d,ident,state:generations.append(ident))
+    monkeypatch.setattr(activate, 'observe_generation', lambda *a:None)
     activate.configure_driver(driver,day5,p,'d'*40)
     assert driver.STATE_PREFIX=='daily-dec7-cap-followup-'
     driver.verify_business(dict(spec=p['services'][0],new_id='b'*64),tmp_path)
@@ -155,3 +170,51 @@ def test_activation_rejects_grid_before_loading_any_driver(monkeypatch):
     monkeypatch.setattr(activate.sys,'argv',['activate.py','d'*40,json.dumps(dict(hrs='x',**{'market-cap':'y','grid-realtime':'z'})),'1','2','1'])
     with pytest.raises(RuntimeError,match='exact two-service'):
         activate.main()
+
+
+def test_host_install_occurs_once_before_first_stop_and_rolls_back_before_containers(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    activate = load('activate'); p = plan(); events = []
+    host = SimpleNamespace(stage=lambda *a: events.append('stage') or {'current':'private'},
+                           activate=lambda r: events.append('switch'),
+                           rollback=lambda r: events.append('restore_host'))
+    original = activate.load
+    monkeypatch.setattr(activate, 'load', lambda path, name: host if path.endswith('install_host.py') else original(path, name))
+    driver = SimpleNamespace(ROOT=tmp_path, verify_predecessor=lambda *a:None,
+        registry_check=lambda value:None, register_retirements=lambda *a:None,
+        write_private=lambda *a:events.append('evidence'))
+    day5 = SimpleNamespace(rollback=lambda *a:events.append('restore_containers') or [])
+    activate.configure_driver(driver, day5, p, 'd'*40)
+    assert hasattr(driver, 'before_stop'), 'host installation missing from locked activation'
+    driver.before_stop({'spec':p['services'][0]})
+    driver.before_stop({'spec':p['services'][1]})
+    assert events.count('stage') == events.count('switch') == 1
+    driver.rollback_targets([], [], tmp_path, 'd'*40)
+    assert events.index('restore_host') < events.index('restore_containers')
+
+
+@pytest.mark.parametrize('failure', [None, 'one_equal', 'negative', 'late_negative', 'stalled', 'restart', 'generation', 'boot'])
+def test_ten_minute_business_hold_requires_same_clean_growing_generation(tmp_path, monkeypatch, failure):
+    from types import SimpleNamespace
+    activate = load('activate'); clock = [0]; evidence = []
+    monkeypatch.setattr(activate, 'time', SimpleNamespace(monotonic=lambda:clock[0], sleep=lambda seconds:clock.__setitem__(0,clock[0]+seconds)))
+    def current(ident):
+        return dict(Id=ident, RestartCount=int(failure == 'restart' and clock[0]>0),
+                    State=dict(Running=True, OOMKilled=False, StartedAt='fixed', Health=dict(Status='healthy')))
+    def query(*args, **kwargs):
+        assert 'BEGIN READ ONLY' in kwargs['input_text']
+        return json.dumps(dict(generation=2 if failure=='generation' and clock[0]>0 else 1,
+                              profile_hash='hash',boots=2 if failure=='boot' and clock[0]>0 else 1,
+                              event_time='2026-12-07T02:00:00Z',
+                              observed=2 if failure=='stalled' or (failure=='one_equal' and clock[0]==30) else 2+int(clock[0]),
+                              negative=int((failure=='negative' and clock[0]>0) or (failure=='late_negative' and clock[0]>=300))))
+    driver = SimpleNamespace(inspect=current, run=query, require=activate.require,
+                             write_private=lambda p,v:evidence.append(v))
+    assert hasattr(activate, 'observe_generation'), 'continuous activation generation gate is missing'
+    if failure not in (None, 'one_equal'):
+        with pytest.raises(RuntimeError): activate.observe_generation(driver, 'a'*64, tmp_path)
+        assert clock[0] == (300 if failure=='late_negative' else 90 if failure=='stalled' else 30) and not evidence
+    else:
+        activate.observe_generation(driver, 'a'*64, tmp_path)
+        assert clock[0] == 600 and evidence[-1]['duration_seconds'] == 600
+        assert len(evidence[-1]['samples']) == 21

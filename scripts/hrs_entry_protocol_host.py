@@ -17,8 +17,37 @@ import time
 from uuid import UUID, uuid4
 
 
+_SOURCE_PHASES = frozenset({'unknown', 'host_epoch', 'inventory_list', 'inventory_inspect',
+    'inventory_decode', 'runtime_classification', 'runtime_metadata', 'runtime_hashes'})
+_SOURCE_CODES = frozenset({'adapter_error', 'command_failed', 'command_timeout',
+    'command_unavailable', 'epoch_unavailable', 'profile_mismatch', 'inventory_unavailable', 'unexpected_error'})
+_SOURCE_ERROR_CLASSES = frozenset({'HostAdapterError', 'command_exit', 'TimeoutExpired',
+    'OSError', 'unexpected_error'})
+
+
 class HostAdapterError(RuntimeError):
-    """A sanitized fail-closed host observation or database failure."""
+    """A fail-closed failure with optional fixed, non-payload diagnostics."""
+    def __init__(self, message, *, phase='unknown', code='adapter_error',
+                 error_class='HostAdapterError', returncode=None):
+        super().__init__(message)
+        self.phase, self.code = phase, code
+        self.error_class, self.returncode = error_class, returncode
+
+
+def source_failure_diagnostic(error):
+    """Never serialize exception names/messages, commands or captured output."""
+    result = dict(event='hrs_host_source_denied', phase='unknown', code='unexpected_error',
+                  error_class='unexpected_error', returncode=None)
+    if isinstance(error, HostAdapterError):
+        for key, choices in (('phase', _SOURCE_PHASES), ('code', _SOURCE_CODES),
+                             ('error_class', _SOURCE_ERROR_CLASSES)):
+            value = getattr(error, key)
+            if type(value) is str and value in choices:
+                result[key] = value
+        value = error.returncode
+        if type(value) is int and -255 <= value <= 255:
+            result['returncode'] = value
+    return result
 
 
 def _hash(value):
@@ -26,15 +55,26 @@ def _hash(value):
 
 
 def _run(runner, argv):
+    phase = {('docker', 'info'): 'host_epoch', ('pgrep', '-x'): 'host_epoch',
+             ('docker', 'ps'): 'inventory_list', ('docker', 'inspect'): 'inventory_inspect',
+             ('docker', 'exec'): 'runtime_hashes'}.get(tuple(argv[:2]), 'unknown')
     try:
         result = runner(argv, capture_output=True, text=True, timeout=20, check=False)
         if result.returncode:
-            raise HostAdapterError('host command failed')
+            raise HostAdapterError('host command failed', phase=phase, code='command_failed',
+                                   error_class='command_exit', returncode=result.returncode)
         return result.stdout
     except HostAdapterError:
         raise
+    except subprocess.TimeoutExpired:
+        raise HostAdapterError('host command unavailable', phase=phase, code='command_timeout',
+                               error_class='TimeoutExpired') from None
+    except OSError:
+        raise HostAdapterError('host command unavailable', phase=phase, code='command_unavailable',
+                               error_class='OSError') from None
     except Exception:
-        raise HostAdapterError('host command unavailable') from None
+        raise HostAdapterError('host command unavailable', phase=phase, code='command_unavailable',
+                               error_class='unexpected_error') from None
 
 
 def host_epoch(*, runner=subprocess.run, read_text=None):
@@ -55,8 +95,10 @@ def host_epoch(*, runner=subprocess.run, read_text=None):
         if not started.isdigit():
             raise ValueError()
         return dict(host_boot_id=boot, daemon_epoch=_hash(json.dumps([boot, daemon, pid, started])))
+    except HostAdapterError:
+        raise
     except Exception:
-        raise HostAdapterError('cannot establish host/daemon epoch') from None
+        raise HostAdapterError('cannot establish host/daemon epoch', phase='host_epoch', code='epoch_unavailable') from None
 
 
 def configured_account_mode(environ):
@@ -150,7 +192,7 @@ def inspect_runtime(raw, profile, *, observed_at, source_hashes=None, epoch=None
             result.update(host_boot_id=epoch['host_boot_id'], daemon_epoch=epoch['daemon_epoch'])
         return result
     except Exception:
-        raise HostAdapterError('runtime does not match reviewed execution profile') from None
+        raise HostAdapterError('runtime does not match reviewed execution profile', phase='runtime_metadata', code='profile_mismatch') from None
 
 
 def never_started_retirement(raw, *, installed_at):
@@ -181,6 +223,7 @@ class DockerHost:
 
     def inspect_runtimes(self, profile, *, observed_at):
         epoch = host_epoch(runner=self.runner, read_text=self.read_text)
+        phase = 'inventory_decode'
         try:
             ids = _run(self.runner, ['docker', 'ps', '-aq', '--no-trunc']).split()
             if not ids:
@@ -188,6 +231,7 @@ class DockerHost:
             rows = json.loads(_run(self.runner, ['docker', 'inspect', *ids]))
             results = []
             for raw in rows:
+                phase = 'runtime_classification'
                 config = raw.get('Config', {})
                 command = config.get('Cmd')
                 entrypoint = config.get('Entrypoint')
@@ -235,13 +279,16 @@ class DockerHost:
                     code = ('import hashlib,json; from pathlib import Path; '
                         'names=json.loads(' + repr(json.dumps(list(profile['guard_files']))) + '); '
                         'print(json.dumps({n:hashlib.sha256((Path("/app")/n).read_bytes()).hexdigest() for n in names}))')
+                    phase = 'runtime_hashes'
                     hashes = json.loads(_run(self.runner, ['docker', 'exec', raw['Id'], command[0], '-I', '-S', '-B', '-c', code]))
                 results.append(inspect_runtime(raw, profile, observed_at=observed_at, source_hashes=hashes, epoch=epoch))
             return results
-        except HostAdapterError:
+        except HostAdapterError as error:
+            if error.phase == 'unknown':
+                error.phase = phase
             raise
         except Exception:
-            raise HostAdapterError('runtime inventory unavailable') from None
+            raise HostAdapterError('runtime inventory unavailable', phase=phase, code='inventory_unavailable') from None
 
 
 def quote(value):

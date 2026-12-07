@@ -1,4 +1,4 @@
-"""Overlay only the market-cap registry on the two verified December 7 images."""
+"""仅替换市值身份，并为 HRS 同步两份宿主安全诊断源码。"""
 import hashlib
 import json
 import os
@@ -7,6 +7,7 @@ import re
 import shutil
 
 BUNDLE = Path(__file__).resolve().parents[2]
+SCRIPTS = {'scripts/hrs_entry_protocol_host.py', 'scripts/hrs_entry_protocol_publish.py'}
 ASSETS = 'services/market_cap/assets.json'
 REQUIRED = {'MEMEUSDT', 'POWERUSDT', 'CKBUSDT', 'AVAAIUSDT', '1000XECUSDT', 'ESPORTSUSDT'}
 PREDECESSOR = '2edb8cc975be2a11a56ed8995afe28d94b232e17'
@@ -24,8 +25,15 @@ def validate_plan(plan):
     for service in services:
         name = service['name']
         require(service['container'] == 'trading_system-' + name, 'wrong predecessor container')
-        require(set(service['files']) == {ASSETS}, 'registry-only overlay required')
+        require(set(service['files']) == ({ASSETS} if name == 'market-cap' else {ASSETS} | SCRIPTS), 'exact diagnostic overlay required')
+        if name == 'hrs':
+            require(all(service['files'][p] is None for p in SCRIPTS), 'diagnostic predecessor must be absent')
         require(bool(re.fullmatch('ghcr.io/bearflower/trading-' + name + '@sha256:[a-f0-9]{64}', service['base_image'])), 'immutable predecessor image required')
+    host = plan['host_diagnostics']
+    require(set(host['files']) == SCRIPTS and bool(re.fullmatch('[a-f0-9]{64}', host['tree_sha256'])), 'invalid pinned host source')
+    require(host['current'] == '/root/trading_system/.ops/hrs-entry-protocol/current'
+            and host['expected_target'] == '/root/trading_system/.deploy_tmp/hrs-entry-protocol-89a5008d5feb5f04d2f2efab22aabb4bafd83d64'
+            and host['destination_parent'] == '/root/trading_system/.deploy_tmp', 'host path scope changed')
     probe = plan['market_cap_probe']
     baseline = json.loads((BUNDLE/'deployment/daily-dec7/plan.json').read_text())
     previous_symbols = baseline['market_cap_probe']['symbols']
@@ -49,16 +57,20 @@ def prepare(root, output, plan, env):
         folder.mkdir(parents=True, exist_ok=True)
         lines = ['FROM ' + service['base_image']]
         for path, sha in {**service['guard_files'], **service['files']}.items():
+            if sha is None:
+                lines.append('RUN test ! -e /app/' + path + ' && test ! -L /app/' + path)
+                continue
             lines.append('RUN test "$(sha256sum /app/' + path + ' | cut -d\' \' -f1)" = ' + sha)
-        target = folder/ASSETS
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root/ASSETS, target)
-        lines.append('COPY ' + ASSETS + ' /app/' + ASSETS)
+        for path in service['files']:
+            target = folder/path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root/path, target)
+            lines.append('COPY ' + path + ' /app/' + path)
         deploy_id = f'{(int(env["GITHUB_RUN_NUMBER"])<<8)|int(env["GITHUB_RUN_ATTEMPT"]):08X}'
         (folder/'VERSION').write_text(f'GIT_SHA={env["GITHUB_SHA"]}\nDEPLOY_ID={deploy_id}\nBUILD_RUN_ID={env["GITHUB_RUN_ID"]}\nBUILD_RUN_ATTEMPT={env["GITHUB_RUN_ATTEMPT"]}\n')
         lines += ['COPY VERSION /app/VERSION', 'LABEL org.opencontainers.image.revision=' + env['GITHUB_SHA']]
         (folder/'Dockerfile').write_text('\n'.join(lines)+'\n')
-        expected = {ASSETS: hashlib.sha256((root/ASSETS).read_bytes()).hexdigest()}
+        expected = {p: hashlib.sha256((root/p).read_bytes()).hexdigest() for p in service['files']}
         (folder/'expected.json').write_text(json.dumps(expected))
         (folder/'guards.json').write_text(json.dumps(service['guard_files']))
 

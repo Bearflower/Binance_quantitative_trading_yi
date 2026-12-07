@@ -24,7 +24,9 @@
       "base_image": "ghcr.io/bearflower/trading-hrs@sha256:4b4e1cd5e3479de2f3b4247d0490108ba342961aed1ce3d8003d81cb4a9103b8",
       "runtime_fingerprint": "74533bda88521f6ff375b75d916396bef584f78c79f88fb6af12870ecdeda4f0",
       "files": {
-        "services/market_cap/assets.json": "5081d708fffc73d6602aba189dea00b4f77723905e51caa03d68bbb10a6bbc42"
+        "services/market_cap/assets.json": "5081d708fffc73d6602aba189dea00b4f77723905e51caa03d68bbb10a6bbc42",
+        "scripts/hrs_entry_protocol_host.py": null,
+        "scripts/hrs_entry_protocol_publish.py": null
       },
       "guard_files": {
         "strategies/hrs/entry_capture.py": "37f62b2159d57d7f96d9b7f9d3965f1273ec547e59b67088a4a9e686337fcb58",
@@ -156,5 +158,15 @@
       "XPLUSDT",
       "ZECUSDT"
     ]
+  },
+  "host_diagnostics": {
+    "current": "/root/trading_system/.ops/hrs-entry-protocol/current",
+    "expected_target": "/root/trading_system/.deploy_tmp/hrs-entry-protocol-89a5008d5feb5f04d2f2efab22aabb4bafd83d64",
+    "destination_parent": "/root/trading_system/.deploy_tmp",
+    "tree_sha256": "c1dba9f772e136f34ebf050a4c3e5dac216a8cb999b9a550e66ee84f54ad0b47",
+    "files": {
+      "scripts/hrs_entry_protocol_host.py": "eeeacd93bf51b9484b1e20de14a191f93179a2546b2da953231d89bbacecb188",
+      "scripts/hrs_entry_protocol_publish.py": "f1414c2f2e26ec0d79b3cef2edcfd3eac9a1aef6b19eeb1bbb9363211aff649b"
+    }
   }
 }

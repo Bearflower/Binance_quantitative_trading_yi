@@ -1,4 +1,5 @@
 import copy
+import json
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import importlib.util
@@ -558,3 +559,33 @@ def test_invalid_latest_cursor_never_falls_back_to_older_valid_window(monkeypatc
     with pytest.raises(ValueError,match='previous_certificate_drift'):
         m._auto_bounds(dict(facts=f,runtime=r),f[0],'default',1767229380000)
     assert calls==[3]
+
+
+def test_source_denied_reports_safe_phase_without_changing_durable_denial(capsys):
+    m=module();f,r,d=fixture();db=DB(f,r)
+    class BadHost:
+        def inspect_runtimes(self,*args,**kwargs):
+            raise m.HostAdapterError('do not log secret payload',phase='inventory_inspect',code='command_failed',error_class='command_exit',returncode=1)
+    result=m.publish(db,BadHost(),account_id='default',start_ms=1767225600001,end_ms=1767225601001,
+        clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result==dict(status='BLOCKED_DATA',reason='runtime_source_denied')
+    assert ('commit',1)in db.calls
+    assert any("E'source_denied'"in sql for kind,sql in db.calls if kind=='execute')
+    assert not any("'protocol_window'"in sql for kind,sql in db.calls if kind=='execute')
+    raw=capsys.readouterr().err
+    assert json.loads(raw)==dict(event='hrs_host_source_denied',phase='inventory_inspect',code='command_failed',error_class='command_exit',returncode=1)
+    assert 'secret'not in raw
+
+
+def test_broken_diagnostic_sink_does_not_prevent_durable_source_denial(monkeypatch):
+    m=module();f,r,d=fixture();db=DB(f,r)
+    class BadHost:
+        def inspect_runtimes(self,*args,**kwargs):raise OSError('secret')
+    class BrokenSink:
+        def write(self,*args):raise OSError('log sink unavailable')
+    monkeypatch.setattr(m.sys,'stderr',BrokenSink())
+    result=m.publish(db,BadHost(),account_id='default',start_ms=1767225600001,end_ms=1767225601001,
+        clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result==dict(status='BLOCKED_DATA',reason='runtime_source_denied')
+    assert ('commit',1)in db.calls
+    assert any("E'source_denied'"in sql for kind,sql in db.calls if kind=='execute')

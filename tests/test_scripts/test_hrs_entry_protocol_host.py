@@ -307,3 +307,38 @@ def test_unlisted_never_started_container_is_not_implicitly_retired(monkeypatch)
     monkeypatch.setattr(h,'host_epoch',lambda **kwargs:dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
     def runner(argv,**kwargs):return subprocess.CompletedProcess(argv,0,'a\n' if argv[1]=='ps' else json.dumps([raw]),'')
     with pytest.raises(h.HostAdapterError):h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')
+
+
+@pytest.mark.parametrize('kind,phase,code,error_class,returncode', [
+    ('exit','inventory_inspect','command_failed','command_exit',1),
+    ('timeout','runtime_hashes','command_timeout','TimeoutExpired',None),
+    ('os','inventory_list','command_unavailable','OSError',None),
+])
+def test_host_command_diagnostics_are_allowlisted_and_never_include_payload(kind,phase,code,error_class,returncode):
+    h=host()
+    argv={'exit':['docker','inspect','private-id'], 'timeout':['docker','exec','private-id','private-code'],
+          'os':['docker','ps','private-flag']}[kind]
+    def runner(args,**kwargs):
+        if kind=='timeout':raise subprocess.TimeoutExpired(args,20,output='secret-stdout',stderr='secret-stderr')
+        if kind=='os':raise OSError('secret-path')
+        return subprocess.CompletedProcess(args,1,'secret-stdout','secret-stderr')
+    with pytest.raises(h.HostAdapterError)as error:h._run(runner,argv)
+    diagnostic=h.source_failure_diagnostic(error.value)
+    assert diagnostic==dict(event='hrs_host_source_denied',phase=phase,code=code,error_class=error_class,returncode=returncode)
+    assert not any(value in json.dumps(diagnostic)for value in ('secret','private','docker'))
+
+
+def test_unexpected_source_exception_diagnostics_do_not_use_exception_name_or_message():
+    h=host()
+    class SecretExceptionName(RuntimeError):pass
+    diagnostic=h.source_failure_diagnostic(SecretExceptionName('secret-message'))
+    assert diagnostic==dict(event='hrs_host_source_denied',phase='unknown',code='unexpected_error',error_class='unexpected_error',returncode=None)
+    assert 'SecretExceptionName' not in json.dumps(diagnostic)and 'secret-message' not in json.dumps(diagnostic)
+
+
+def test_diagnostic_rejects_unapproved_metadata_even_on_adapter_error():
+    h=host()
+    error=h.HostAdapterError('secret-message',phase='private-path',code='private-command',
+        error_class='SecretExceptionName',returncode=True)
+    result=h.source_failure_diagnostic(error)
+    assert result==dict(event='hrs_host_source_denied',phase='unknown',code='unexpected_error',error_class='unexpected_error',returncode=None)
