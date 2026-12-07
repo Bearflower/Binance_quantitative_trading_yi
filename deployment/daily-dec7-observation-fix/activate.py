@@ -169,7 +169,40 @@ FROM trading.entry_protocol_runtime_admission a WHERE a.container_id='""" + iden
         time.sleep(min(30, 600 - elapsed))
 
 
-def configure_driver(driver, day5, plan, source, image):
+def verify_flat_image(driver, plan, source, image, ci_version):
+    module = load('scripts/flatten_release_image.py', 'observation_flatten_bindings')
+    folder = BUNDLE/'release-candidates'
+    receipt = json.loads((folder/'hrs-flatten-receipt.json').read_text())
+    proof = json.loads((folder/'hrs-flatten-proof.json').read_text())
+    spec, = plan['services']
+    expected = {p:hashlib.sha256((BUNDLE/p).read_bytes()).hexdigest() for p in spec['files']}
+    module.validate_observation_receipt(receipt)
+    require(receipt['source'] == source and receipt['base'] == spec['base_image'] and receipt['ci_version'] == ci_version
+            and receipt['deploy_id'] == ci_version['DEPLOY_ID'] and receipt['hashes'] == expected
+            and receipt['guards'] == spec['guard_files'], 'flat CI build receipt does not match reviewed source/base/guards')
+    require(proof.get('profile') == 'daily-dec7-observation-fix' and image == proof.get('flat_repo_digest')
+            and image != proof.get('parent_repo_digest') and proof.get('source') == source
+            and proof.get('base_repo_digest') == spec['base_image']
+            and proof.get('target_tag') == module.REPOSITORY+':daily-dec7-observation-fix-'+source+'-'+ci_version['BUILD_RUN_ID']+'-'+ci_version['BUILD_RUN_ATTEMPT']+'-hrs-flat',
+            'activation must select the exact flattened CI successor')
+    refs = {name:proof[name+'_repo_digest'] for name in ('parent','base','flat')}
+    require(all(module.repo_digest(ref) for ref in refs.values()), 'immutable HRS flatten references required')
+    inspected = {}
+    for name, ref in refs.items():
+        driver.run('docker','pull',ref,timeout=300)
+        rows = json.loads(driver.run('docker','image','inspect',ref))
+        require(len(rows) == 1, 'ambiguous flattened image metadata')
+        inspected[name] = rows[0]
+    module.validate_flatten_proof(proof, receipt, parent_inspect=inspected['parent'], base_inspect=inspected['base'],
+                                 flat_inspect=inspected['flat'], profile='daily-dec7-observation-fix')
+    return dict(source=source, profile=proof['profile'], base=refs['base'], parent=refs['parent'], image=refs['flat'],
+                actual_daemon_image_ids={k:v['Id'] for k,v in inspected.items()}, flat_config_id=proof['flat_image_id'],
+                parent_config_id=proof['parent_image_id'], base_config_id=proof['base_image_id'],
+                tree_sha256=proof['tree_sha256'], flat_diff_id=proof['flat_diff_id'], deploy_id=proof['deploy_id'],
+                source_hashes=proof['source_hashes'], preserved_guards_sha256=proof['preserved_guards_sha256'])
+
+
+def configure_driver(driver, day5, plan, source, image, ci_version):
     rules = load('deployment/daily-dec7/business.py', 'observation_fix_mount_rules')
     state = driver.ROOT/'.releases'/('daily-dec7-observation-fix-' + source)
     driver.PLAN_RELATIVE = 'deployment/daily-dec7-observation-fix/plan.json'
@@ -194,6 +227,7 @@ def configure_driver(driver, day5, plan, source, image):
         # 在三把部署锁内复核完整 f7 发布凭据，再允许停止唯一 HRS 目标。
         pin_rules.freeze(driver.ROOT, plan['active_pin_contract'])
         verify_receipt(driver.ROOT, plan)
+        driver.write_private(state/'flatten-verification.json', verify_flat_image(driver, plan, source, image, ci_version))
         for name, prior in plan.get('protected_predecessors', {}).items():
             current = driver.inspect(name)
             require(current['Id'] == prior['id'] and current['State']['StartedAt'] == prior['started_at']
@@ -269,7 +303,8 @@ def main():
     require(all(key in plan for key in ('active_pin_contract', 'protocol', 'risk_state')), 'actual foreign successor pins/profile/risk snapshot required before activation')
     load('deployment/daily-dec7-observation-fix/prepare.py', 'observation_fix_prepare').validate_plan(plan)
     day5 = load('deployment/daily-dec5/activate.py', 'observation_fix_daily5')
-    driver = configure_driver(day5.load_driver(), day5, plan, source, images['hrs'])
+    ci_version = dict(GIT_SHA=source,DEPLOY_ID=f'{(int(number)<<8)|int(attempt):08X}',BUILD_RUN_ID=run_id,BUILD_RUN_ATTEMPT=attempt)
+    driver = configure_driver(day5.load_driver(), day5, plan, source, images['hrs'], ci_version)
     sys.argv = [sys.argv[0], source, images['hrs'], images['hrs'], number, run_id, attempt]
     # 沿用晨报 runner 的顺序：先报表锁，再由 driver 取三把部署锁；覆盖完整验收及回退。
     with REPORTING_LOCK.open('a') as reporting_lock:

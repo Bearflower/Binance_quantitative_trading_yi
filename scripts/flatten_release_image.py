@@ -12,6 +12,7 @@ merged layer and flat config. This is CI preparation, never a production action.
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import hashlib
 import io
@@ -25,6 +26,9 @@ REPOSITORY = 'ghcr.io/bearflower/trading-hrs'
 EXCLUDED_PATHS = ('etc/hostname', 'etc/hosts', 'etc/resolv.conf')
 FILES = ('ai_tuner/monitor/evidence_jobs.py', 'ai_tuner/monitor/risk_incidents.py',
          'scripts/collect_execution_facts.py', 'scripts/continuous_execution_facts.py')
+OBSERVATION_PROFILE = 'daily-dec7-observation-fix'
+PROFILES = {'risk-watermark': FILES, OBSERVATION_PROFILE: ('scripts/hrs_entry_protocol_host.py',
+    'ai_tuner/ops/hrs_observation.py', 'deployment/daily-dec7-observation-fix/legacy_report_entry.py')}
 
 
 class FlattenError(RuntimeError):
@@ -183,9 +187,10 @@ def exported_file(path, name, *, limit=1024*1024):
         return archive.extractfile(entries[name]).read()
 
 
-def build_flat_archive(parent_save, merged_layer, output, *, source):
+def build_flat_archive(parent_save, merged_layer, output, *, source, profile='risk-watermark', target_tag=None):
     """Build docker-save archive; runtime config/platform metadata stay exact."""
     require(valid_sha(source, 40), 'invalid source revision')
+    require(profile in PROFILES, 'unreviewed flatten profile')
     original, parent_id = read_saved_config(parent_save)
     require(original.get('os') == 'linux' and original.get('architecture') == 'amd64', 'unsupported HRS platform')
     require(original['config'].get('Labels', {}).get('org.opencontainers.image.revision') == source,
@@ -198,10 +203,12 @@ def build_flat_archive(parent_save, merged_layer, output, *, source):
     flat = copy.deepcopy(original)
     diff_id = 'sha256:'+file_sha(merged_layer)
     flat['rootfs'] = dict(type='layers', diff_ids=[diff_id])
-    flat['history'] = [dict(created=original.get('created'), created_by='risk-watermark HRS exact flatten '+source)]
+    flat['history'] = [dict(created=original.get('created'), created_by=profile+' HRS exact flatten '+source)]
     encoded = canonical(flat)
     config_sha = hashlib.sha256(encoded).hexdigest()
-    manifest = canonical([dict(Config=config_sha+'.json', RepoTags=[], Layers=['merged/layer.tar'])])
+    if profile == OBSERVATION_PROFILE:
+        require(isinstance(target_tag, str) and re.fullmatch(re.escape(REPOSITORY+':'+profile+'-'+source)+r'-[1-9][0-9]*-[1-9][0-9]*-hrs-flat', target_tag), 'exact flat load tag required')
+    manifest = canonical([dict(Config=config_sha+'.json', RepoTags=[target_tag] if target_tag else [], Layers=['merged/layer.tar'])])
     with tarfile.open(output, 'w', format=tarfile.PAX_FORMAT) as archive:
         for name, data in ((config_sha+'.json', encoded), ('manifest.json', manifest)):
             entry = tarfile.TarInfo(name); entry.size = len(data); entry.mode = 0o644
@@ -227,10 +234,29 @@ def runtime_view(config):
     return {key: value for key, value in config.items() if key != 'Image'}
 
 
-def validate_flatten_proof(proof, build_receipt, *, parent_inspect, base_inspect, flat_inspect):
+def validate_flatten_proof(proof, build_receipt, *, parent_inspect, base_inspect, flat_inspect, profile='risk-watermark'):
     """Pure bindings check for finish-build/server use; no network or execution."""
-    require(proof.get('schema_version') == 1 and proof.get('profile') == 'risk-watermark'
+    require(proof.get('schema_version') == 1 and proof.get('profile') == profile and profile in PROFILES
             and proof.get('name') == build_receipt.get('name') == 'hrs', 'flatten scope mismatch')
+    require(set(build_receipt.get('hashes', {})) == set(PROFILES[profile]), 'flatten source scope mismatch')
+    if profile == OBSERVATION_PROFILE:
+        validate_observation_receipt(build_receipt)
+        chains = proof.get('descriptor_chains', {})
+        require(set(chains) == {'parent','base','flat'}, 'complete OCI descriptor chains required')
+        for prefix in chains:
+            require(chains[prefix]['reference'] == proof[prefix+'_repo_digest'], 'OCI proof reference mismatch')
+        parent_inspect = normalize_image_inspect(parent_inspect, chains['parent'])
+        base_inspect = normalize_image_inspect(base_inspect, chains['base'])
+        flat_inspect = normalize_image_inspect(flat_inspect, chains['flat'])
+        parent_raw, flat_raw = descriptor_data(chains['parent'])['raw'], descriptor_data(chains['flat'])['raw']
+        require(flat_raw.get('history') == [dict(created=parent_raw.get('created'), created_by=profile+' HRS exact flatten '+build_receipt['source'])], 'flatten profile history mismatch')
+        preserved = lambda raw: {k:v for k,v in raw.items() if k not in ('rootfs','history')}
+        require(preserved(parent_raw) == preserved(flat_raw) and proof.get('preserved_metadata_sha256') == digest(preserved(parent_raw))
+                and proof.get('runtime_config_sha256') == digest(parent_raw['config']), 'raw flattened image metadata drift')
+        validate_image_volumes(parent_inspect, base_inspect, flat_inspect)
+        require(proof.get('preserved_guards_sha256') == digest(build_receipt['guards']), 'flatten preserved guards binding mismatch')
+        version = ''.join(k+'='+build_receipt['ci_version'][k]+'\n' for k in ('GIT_SHA','DEPLOY_ID','BUILD_RUN_ID','BUILD_RUN_ATTEMPT'))
+        require(proof.get('version_sha256') == hashlib.sha256(version.encode()).hexdigest(), 'flatten complete CI VERSION hash mismatch')
     require(build_receipt.get('repository') == REPOSITORY and repo_digest(proof.get('parent_repo_digest'))
             and repo_digest(proof.get('flat_repo_digest')) and proof.get('base_repo_digest') == build_receipt.get('base')
             and repo_digest(proof.get('base_repo_digest')), 'flatten repository mismatch')
@@ -268,14 +294,144 @@ def run(*args, timeout=600):
     return result.stdout.strip()
 
 
-def flatten_hrs_image(parent_image, base_image, source, target_tag, output, *, build_receipt, runner=run):
+INDEX_TYPES = {'application/vnd.oci.image.index.v1+json','application/vnd.docker.distribution.manifest.list.v2+json'}
+MANIFEST_TYPES = {'application/vnd.oci.image.manifest.v1+json','application/vnd.docker.distribution.manifest.v2+json'}
+CONFIG_TYPES = {'application/vnd.oci.image.config.v1+json','application/vnd.docker.container.image.v1+json'}
+LAYER_TYPES = {'application/vnd.oci.image.layer.v1.tar','application/vnd.oci.image.layer.v1.tar+gzip',
+               'application/vnd.oci.image.layer.v1.tar+zstd','application/vnd.docker.image.rootfs.diff.tar.gzip'}
+
+
+def exact_blob(raw, expected, size=None, *, display_newline=False):
+    require(isinstance(raw, bytes) and len(raw) <= 16*1024*1024
+            and (size is None or (type(size) is int and size >= 0)), 'OCI metadata size invalid')
+    options = [raw]
+    if display_newline and raw.endswith(b'\n'):
+        options.append(raw[:-1])
+        if raw.endswith(b'\r\n'):
+            options.append(raw[:-2])
+    valid = [v for v in options if 'sha256:'+hashlib.sha256(v).hexdigest() == expected and (size is None or len(v) == size)]
+    require(len(valid) == 1, 'OCI metadata digest or size mismatch')
+    return valid[0]
+
+
+def registry_raw(reference):
+    require(repo_digest(reference), 'exact HRS registry metadata reference required')
+    result = subprocess.run(['docker','buildx','imagetools','inspect','--raw',reference], capture_output=True, timeout=120)
+    require(result.returncode == 0, 'registry metadata unavailable')
+    return result.stdout
+
+
+def saved_config_bytes(path):
+    read_saved_config(path)
+    with tarfile.open(path,'r:') as archive:
+        entries = members(archive)
+        row, = json.load(archive.extractfile(entries['manifest.json']))
+        return archive.extractfile(entries[normalized_path(row['Config'])]).read()
+
+
+def capture_descriptor_chain(reference, config_raw, *, raw_reader=registry_raw):
+    require(repo_digest(reference), 'exact descriptor reference required')
+    root = exact_blob(raw_reader(reference), reference.split('@')[1], display_newline=True)
+    obj = json.loads(root)
+    require(obj.get('schemaVersion') == 2, 'OCI schema version mismatch')
+    if obj.get('mediaType') in INDEX_TYPES:
+        selected = [v for v in obj.get('manifests', []) if v.get('platform') == dict(os='linux',architecture='amd64')]
+        require(len(selected) == 1 and selected[0].get('mediaType') in MANIFEST_TYPES, 'unique exact linux/amd64 descriptor required')
+        node = selected[0]
+        manifest = exact_blob(raw_reader(REPOSITORY+'@'+node['digest']), node['digest'], node['size'], display_newline=True)
+    else:
+        require(obj.get('mediaType') in MANIFEST_TYPES, 'unsupported OCI reference media type')
+        manifest = root
+    chain = dict(reference=reference, reference_bytes=base64.b64encode(root).decode(),
+                 manifest_bytes=base64.b64encode(manifest).decode(), config_bytes=base64.b64encode(config_raw).decode())
+    descriptor_data(chain)
+    return chain
+
+
+def descriptor_data(chain):
+    reference = chain['reference']
+    require(repo_digest(reference), 'invalid descriptor chain repository')
+    try:
+        root, manifest, config_raw = (base64.b64decode(chain[k], validate=True) for k in ('reference_bytes','manifest_bytes','config_bytes'))
+    except Exception:
+        raise FlattenError('invalid raw descriptor encoding') from None
+    root = exact_blob(root, reference.split('@')[1])
+    obj = json.loads(root)
+    require(obj.get('schemaVersion') == 2, 'OCI index schema mismatch')
+    md = 'sha256:'+hashlib.sha256(manifest).hexdigest()
+    if obj.get('mediaType') in INDEX_TYPES:
+        selected = [v for v in obj.get('manifests', []) if v.get('platform') == dict(os='linux',architecture='amd64')]
+        require(len(selected) == 1 and selected[0].get('mediaType') in MANIFEST_TYPES, 'ambiguous OCI platform')
+        exact_blob(manifest, selected[0]['digest'], selected[0]['size'])
+        require(md == selected[0]['digest'], 'selected OCI manifest digest mismatch')
+    else:
+        require(obj.get('mediaType') in MANIFEST_TYPES and manifest == root, 'OCI direct manifest mismatch')
+    node = json.loads(manifest)
+    require(node.get('schemaVersion') == 2 and node.get('mediaType') in MANIFEST_TYPES, 'OCI manifest schema mismatch')
+    if obj.get('mediaType') in INDEX_TYPES:
+        require(node['mediaType'] == selected[0]['mediaType'], 'OCI manifest media type mismatch')
+    config = node['config']
+    require(config.get('mediaType') in CONFIG_TYPES, 'OCI config media type mismatch')
+    exact_blob(config_raw, config['digest'], config['size'])
+    raw = json.loads(config_raw)
+    require(raw.get('os') == 'linux' and raw.get('architecture') == 'amd64' and not raw.get('variant')
+            and raw.get('rootfs',{}).get('type') == 'layers', 'raw OCI platform/rootfs mismatch')
+    require(len(node['layers']) == len(raw['rootfs']['diff_ids']) and all(v.get('mediaType') in LAYER_TYPES
+            and re.fullmatch(r'sha256:[0-9a-f]{64}', v.get('digest','')) and type(v.get('size')) is int and v['size'] >= 0
+            for v in node['layers']), 'OCI layer descriptors mismatch')
+    return dict(raw=raw, config_id=config['digest'], reference_digest=reference.split('@')[1], manifest_digest=md,
+                reference_node=obj, manifest_node=node, reference_size=len(root), manifest_size=len(manifest))
+
+
+def normalize_image_inspect(image, chain):
+    data = descriptor_data(chain)
+    require(chain['reference'] in image.get('RepoDigests', []), 'pinned repository digest absent from daemon')
+    require(image['Id'] in (data['reference_digest'],data['manifest_digest'],data['config_id']), 'unbound daemon image identity')
+    descriptor = image.get('Descriptor')
+    if descriptor is not None:
+        choices = {data['reference_digest']:(data['reference_node']['mediaType'],data['reference_size']),
+                   data['manifest_digest']:(data['manifest_node']['mediaType'],data['manifest_size'])}
+        require(descriptor.get('digest') in choices and (descriptor.get('mediaType'),descriptor.get('size')) == choices[descriptor['digest']],
+                'daemon descriptor differs from validated OCI chain')
+    raw = data['raw']
+    require(runtime_view(image['Config']) == runtime_view(raw['config']) and image['RootFS']['Layers'] == raw['rootfs']['diff_ids']
+            and image.get('Os') == raw['os'] and image.get('Architecture') == raw['architecture']
+            and (image.get('Variant') or None) == (raw.get('variant') or None), 'daemon config/rootfs/platform differs from raw OCI config')
+    result = copy.deepcopy(image)
+    result['Id'] = data['config_id']
+    return result
+
+
+def validate_image_volumes(*images):
+    # create/export 会跳过声明的匿名卷；本次 scope 不接受双次导出同时丢文件的伪保真。
+    require(all(isinstance(image.get('Config'), dict) and image['Config'].get('Volumes') in (None, {})
+                for image in images), 'observation image Config.Volumes must be empty')
+
+
+def validate_observation_receipt(receipt):
+    require(receipt.get('profile') == OBSERVATION_PROFILE, 'explicit observation build profile required')
+    guards = receipt.get('guards', {})
+    require(isinstance(guards, dict) and len(guards) == 32 and not set(guards) & set(PROFILES[OBSERVATION_PROFILE])
+            and all(isinstance(p, str) and normalized_path(p) == p and valid_sha(h) for p,h in guards.items()),
+            'exact preserved observation guard receipt required')
+    version = receipt.get('ci_version', {})
+    require(set(version) == {'GIT_SHA','DEPLOY_ID','BUILD_RUN_ID','BUILD_RUN_ATTEMPT'}
+            and version['GIT_SHA'] == receipt['source'] and version['DEPLOY_ID'] == receipt['deploy_id']
+            and all(isinstance(version[k], str) and version[k].isdigit() and int(version[k]) > 0
+                    for k in ('BUILD_RUN_ID','BUILD_RUN_ATTEMPT')), 'observation CI VERSION receipt incomplete')
+
+
+def flatten_hrs_image(parent_image, base_image, source, target_tag, output, *, build_receipt, runner=run, profile='risk-watermark', raw_reader=registry_raw):
     require(repo_digest(parent_image) and repo_digest(base_image) and valid_sha(source, 40), 'pinned HRS inputs required')
-    require(re.fullmatch(re.escape(REPOSITORY+':risk-watermark-'+source)+r'-[1-9][0-9]*-[1-9][0-9]*-hrs-flat', target_tag),
+    require(profile in PROFILES, 'unreviewed flatten profile')
+    require(re.fullmatch(re.escape(REPOSITORY+':'+profile+'-'+source)+r'-[1-9][0-9]*-[1-9][0-9]*-hrs-flat', target_tag),
             'unapproved flatten target')
     require(build_receipt.get('name') == 'hrs' and build_receipt.get('repository') == REPOSITORY
             and build_receipt.get('base') == base_image and build_receipt.get('source') == source
-            and set(build_receipt.get('hashes', {})) == set(FILES)
+            and set(build_receipt.get('hashes', {})) == set(PROFILES[profile])
             and all(valid_sha(h) for h in build_receipt['hashes'].values()), 'invalid HRS build receipt')
+    if profile == OBSERVATION_PROFILE:
+        validate_observation_receipt(build_receipt)
     output = Path(output); output.mkdir(parents=True, exist_ok=False)
     containers = []
     def inspect(image):
@@ -285,45 +441,74 @@ def flatten_hrs_image(parent_image, base_image, source, target_tag, output, *, b
     try:
         runner('docker', 'pull', parent_image); runner('docker', 'pull', base_image)
         parent, base = inspect(parent_image), inspect(base_image)
+        if profile == OBSERVATION_PROFILE:
+            validate_image_volumes(parent, base)
         require(parent_image in parent.get('RepoDigests', []) and base_image in base.get('RepoDigests', []),
                 'pinned image digest unavailable')
         parent_layers, base_layers = parent['RootFS']['Layers'], base['RootFS']['Layers']
         require(base_layers and len(parent_layers) > len(base_layers)
                 and parent_layers[:len(base_layers)] == base_layers, 'patched parent ancestry mismatch')
         parent_save, merged = output/'parent-save.tar', output/'parent-export.tar'
-        runner('docker', 'image', 'save', '--output', str(parent_save), parent_image)
+        platform = ('--platform', 'linux/amd64') if profile == OBSERVATION_PROFILE else ()
+        runner('docker', 'image', 'save', *platform, '--output', str(parent_save), parent_image)
         original, config_sha = read_saved_config(parent_save)
+        chains = {}
+        if profile == OBSERVATION_PROFILE:
+            runner('docker', 'image', 'save', '--platform', 'linux/amd64', '--output', str(output/'base-save.tar'), base_image)
+            chains['parent'] = capture_descriptor_chain(parent_image, saved_config_bytes(parent_save), raw_reader=raw_reader)
+            chains['base'] = capture_descriptor_chain(base_image, saved_config_bytes(output/'base-save.tar'), raw_reader=raw_reader)
+            parent = normalize_image_inspect(parent, chains['parent'])
+            base = normalize_image_inspect(base, chains['base'])
         require(parent['Id'] == 'sha256:'+config_sha and original['rootfs']['diff_ids'] == parent_layers,
                 'saved parent config identity mismatch')
         identifier = runner('docker', 'create', '--network', 'none', parent_image)
         require(valid_sha(identifier), 'invalid created container identity'); containers.append(identifier)
         runner('docker', 'export', '--output', str(merged), identifier)
-        for relative, expected in build_receipt['hashes'].items():
+        exported = {**build_receipt.get('guards', {})} if profile == OBSERVATION_PROFILE else {}
+        exported.update(build_receipt['hashes'])
+        for relative, expected in exported.items():
             require(hashlib.sha256(exported_file(merged, 'app/'+relative, limit=32*1024*1024)).hexdigest() == expected,
                     'exported source file mismatch')
-        proof = build_flat_archive(parent_save, merged, output/'flat-save.tar', source=source)
+        proof = build_flat_archive(parent_save, merged, output/'flat-save.tar', source=source, profile=profile, target_tag=target_tag if profile == OBSERVATION_PROFILE else None)
+        if profile == OBSERVATION_PROFILE:
+            version = dict(line.split('=',1) for line in exported_file(merged, 'app/VERSION').decode().splitlines())
+            require(version == build_receipt['ci_version'], 'exported complete CI VERSION mismatch')
         require(proof['deploy_id'] == build_receipt['deploy_id'], 'exported deploy ID mismatch')
         runner('docker', 'load', '--input', str(output/'flat-save.tar'))
-        flat = inspect(proof['flat_image_id'])
-        require(flat['Id'] == proof['flat_image_id'] and flat['RootFS']['Layers'] == [proof['flat_diff_id']]
+        flat_locator = target_tag if profile == OBSERVATION_PROFILE else proof['flat_image_id']
+        flat = inspect(flat_locator)
+        if profile == OBSERVATION_PROFILE:
+            validate_image_volumes(flat)
+            require(all(parent.get(k) == flat.get(k) for k in ('Os','Architecture','Variant')), 'loaded flatten platform mismatch')
+        require((profile == OBSERVATION_PROFILE or flat['Id'] == proof['flat_image_id']) and flat['RootFS']['Layers'] == [proof['flat_diff_id']]
                 and runtime_view(flat['Config']) == runtime_view(parent['Config']), 'loaded flat image mismatch')
-        identifier = runner('docker', 'create', '--network', 'none', proof['flat_image_id'])
+        if profile == OBSERVATION_PROFILE:
+            runner('docker', 'image', 'save', '--platform', 'linux/amd64', '--output', str(output/'loaded-flat-save.tar'), flat_locator)
+            require(saved_config_bytes(output/'loaded-flat-save.tar') == saved_config_bytes(output/'flat-save.tar'), 'loaded raw flat config differs from archive')
+        identifier = runner('docker', 'create', '--network', 'none', flat_locator)
         require(valid_sha(identifier), 'invalid created flat container identity'); containers.append(identifier)
         roundtrip = output/'flat-export.tar'
         runner('docker', 'export', '--output', str(roundtrip), identifier)
         require(filesystem_proof(roundtrip) == filesystem_proof(merged), 'flatten filesystem roundtrip mismatch')
-        runner('docker', 'tag', proof['flat_image_id'], target_tag)
+        if profile != OBSERVATION_PROFILE:
+            runner('docker', 'tag', proof['flat_image_id'], target_tag)
         runner('docker', 'push', target_tag)
         flat = inspect(target_tag)
         published = [ref for ref in flat.get('RepoDigests', []) if repo_digest(ref)]
         require(len(published) == 1, 'ambiguous pushed flat digest')
-        proof.update(schema_version=1, profile='risk-watermark', name='hrs',
+        if profile == OBSERVATION_PROFILE:
+            chains['flat'] = capture_descriptor_chain(published[0], saved_config_bytes(output/'flat-save.tar'), raw_reader=raw_reader)
+            flat = normalize_image_inspect(flat, chains['flat'])
+        proof.update(schema_version=1, profile=profile, name='hrs',
             parent_repo_digest=parent_image, parent_layers=parent_layers,
             base_repo_digest=base_image, base_image_id=base['Id'], base_layers=base_layers,
             flat_repo_digest=published[0], target_tag=target_tag,
             source_hashes=build_receipt['hashes'], build_binding_sha256=digest(build_binding(build_receipt)),
             inspected_runtime_config_sha256=digest(runtime_view(parent['Config'])))
-        validate_flatten_proof(proof, build_receipt, parent_inspect=parent, base_inspect=base, flat_inspect=flat)
+        if profile == OBSERVATION_PROFILE:
+            proof['preserved_guards_sha256'] = digest(build_receipt['guards'])
+            proof['descriptor_chains'] = chains
+        validate_flatten_proof(proof, build_receipt, parent_inspect=parent, base_inspect=base, flat_inspect=flat, profile=profile)
         (output/'flatten-receipt.json').write_bytes(canonical(proof)+b'\n')
         return proof
     finally:
@@ -333,6 +518,7 @@ def flatten_hrs_image(parent_image, base_image, source, target_tag, output, *, b
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=tuple(PROFILES), default='risk-watermark')
     parser.add_argument('--receipt', type=Path, required=True)
     parser.add_argument('--parent-image', required=True)
     parser.add_argument('--target-tag', required=True)
@@ -342,7 +528,7 @@ def main():
     require(not args.proof_output.exists(), 'proof output already exists')
     output = args.proof_output.with_name(args.proof_output.stem+'-work')
     proof = flatten_hrs_image(args.parent_image, receipt['base'], receipt['source'],
-                              args.target_tag, output, build_receipt=receipt)
+                              args.target_tag, output, build_receipt=receipt, profile=args.profile)
     args.proof_output.write_bytes(canonical(proof)+b'\n')
     print(json.dumps({'flat_repo_digest': proof['flat_repo_digest']}))
 

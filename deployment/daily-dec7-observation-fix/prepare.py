@@ -84,6 +84,9 @@ def prepare(root, output, plan, env):
         expected = {p: hashlib.sha256((root/p).read_bytes()).hexdigest() for p in service['files']}
         (folder/'expected.json').write_text(json.dumps(expected))
         (folder/'guards.json').write_text(json.dumps(service['guard_files']))
+        (folder/'flatten-receipt.json').write_text(json.dumps(dict(profile='daily-dec7-observation-fix',name='hrs',
+            repository='ghcr.io/bearflower/trading-hrs',base=service['base_image'],source=env['GITHUB_SHA'],deploy_id=deploy_id,
+            hashes=expected,guards=service['guard_files'],ci_version=dict(line.split('=',1) for line in (folder/'VERSION').read_text().splitlines()))))
 
 
 if __name__ == '__main__':
