@@ -1,0 +1,9 @@
+{
+  "executed_on": "local_development_machine",
+  "input_sha256": "ad57f14ba931e8109a14ab2c21460592a908b308126da19bd9c8d84cb8c4105b",
+  "bars": 167,
+  "warmup": 24,
+  "scenarios": 3,
+  "parameters_changed": false,
+  "production_backtest_executed": false
+}

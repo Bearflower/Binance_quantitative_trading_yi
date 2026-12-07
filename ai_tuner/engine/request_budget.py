@@ -13,7 +13,8 @@ import time
 import weakref
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode
+from yarl import URL
 
 import aiohttp
 import structlog
@@ -33,6 +34,7 @@ DEFAULT_PRIORITY = 10
 BACKGROUND_PRIORITY = 20
 _REQUEST_PRIORITY = ContextVar('ai_request_priority', default=DEFAULT_PRIORITY)
 _REQUEST_DEADLINE = ContextVar('ai_request_deadline', default=None)
+_GET_TRANSPORT_SCOPE = ContextVar('ai_get_transport_scope', default=None)
 
 
 @contextmanager
@@ -191,15 +193,59 @@ class _BudgetedRequests:
     async def _init_session(self):
         if self.session is None or self.session.closed:
             trace = aiohttp.TraceConfig()
+            trace.on_request_start.append(self._request_started)
             trace.on_request_end.append(self._observe_response)
             self.session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=30), trace_configs=[trace],
+                request_class=self._read_request_class(),
                 headers={'X-MBX-APIKEY': self._api_key,
                          'Content-Type': 'application/json'})
+
+    def _read_request_class(self):
+        client = self
+
+        class FreshReadRequest(aiohttp.ClientRequest):
+            async def send(self, connection):
+                # Only GET reads change. Write authorization/ambiguity behavior is untouched.
+                scope = _GET_TRANSPORT_SCOPE.get()
+                if self.method == 'GET' and (scope is None or self.url.origin() != scope[0]):
+                    raise ValueError('GET transport origin changed')
+                if self.method == 'GET' and scope[1]:
+                    pairs = list(self.url.query.items())
+                    params = dict(pairs)
+                    if len(params) != len(pairs) or 'timestamp' not in params or 'signature' not in params:
+                        raise ValueError('signed GET origin or parameters invalid')
+                    params.pop('signature')
+                    params['timestamp'] = int(time.time()*1000)
+                    params['signature'] = client._generate_signature(params)
+                    # Match the exact HMAC-encoded bytes, including valid order IDs with / or :.
+                    self.url = URL(str(self.url.with_query(None))+'?'+urlencode(params), encoded=True)
+                    self.original_url = self.url
+                return await super().send(connection)
+
+        return FreshReadRequest
+
+    async def _request_started(self, session, context, params):
+        context.started_monotonic = time.monotonic()
 
     async def _observe_response(self, session, context, params):
         self.request_budget(str(params.url)).observe(
             params.response.status, params.response.headers)
+        if params.method != 'GET' or params.response.status != 400:
+            return
+        try:
+            data = await params.response.json()
+        except (aiohttp.ClientError, ValueError, TypeError):
+            return
+        if isinstance(data, dict) and str(data.get('code')) == '-1021':
+            # Never log URL query, keys, signatures, order IDs or raw response messages.
+            url = params.response.url
+            stamp = url.query.get('timestamp', '')
+            age = int(time.time()*1000)-int(stamp) if stamp.isdecimal() else None
+            started = getattr(context, 'started_monotonic', None)
+            logger.info('签名GET时间窗拒绝诊断', host=url.host, endpoint=url.path,
+                        signed_age_ms=age,
+                        request_elapsed_ms=round((time.monotonic()-started)*1000) if started is not None else None)
 
     async def _request_once(self, method, endpoint, params=None, signed=True):
         if method.upper() != 'GET':
@@ -215,7 +261,13 @@ class _BudgetedRequests:
 
     async def _admitted_read(self, budget, url, method, endpoint, params, signed):
         async with budget.slot(url):
-            return await super()._request_once(method, endpoint, params, signed)
+            # Preserve the original dispatch scope across redirects, even if Location
+            # strips every query parameter; the key must never follow another origin.
+            token = _GET_TRANSPORT_SCOPE.set((URL(url).origin(), bool(signed)))
+            try:
+                return await super()._request_once(method, endpoint, params, signed)
+            finally:
+                _GET_TRANSPORT_SCOPE.reset(token)
 
 
 class BudgetedBinanceClient(_BudgetedRequests, BinanceClient):
