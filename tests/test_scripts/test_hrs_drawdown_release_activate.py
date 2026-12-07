@@ -143,3 +143,68 @@ def test_compose_config_renders_all_profiles_without_starting_services(tmp_path,
     assert command[-3:]==('config','--format','json')
     assert [command[i+1] for i,arg in enumerate(command) if arg=='-f']==files
     assert not any(arg in ('up','start','restart') for arg in command)
+
+
+@pytest.fixture
+def ci_label_stage(tmp_path,monkeypatch):
+    """模拟 Docker create 合并镜像 Labels，保留真实严格运行配置校验器。"""
+    import copy
+    import json
+    import scripts.hrs_drawdown_release as mod
+    ops=object.__new__(mod.ProductionOps)
+    ops.bundle=tmp_path;ops.state=tmp_path/'state';ops.state.mkdir();ops.created_ids=[]
+    ops.source='a'*40
+    variant='hrs-main';ref='ghcr.io/bearflower/trading-hrs@sha256:'+'b'*64
+    base='ghcr.io/bearflower/trading-hrs@sha256:'+'c'*64
+    image_id='sha256:'+'d'*64
+    metadata=dict(Id=image_id,Created='2026-12-07T00:00:00Z',Config=dict(Labels={
+        'org.opencontainers.image.revision':ops.source,'codex.hrs_drawdown_budget.base_image':base}))
+    path='shared/entry_risk_policy.py';expected={path:'e'*64}
+    version='GIT_SHA='+ops.source+'\n'
+    ops.images={variant:ref};ops.manifest=dict(version=version,services={variant:dict(base_image=base,expected=expected)})
+    old=dict(Id='f'*64,Name='/trading_system-hrs',Config=dict(Env=['UNCHANGED=value'],Labels={'user.keep':'original'},
+        Image='old-image',Cmd=['python','-m','strategies.hrs.main']),HostConfig=dict(RestartPolicy={'Name':'unless-stopped','MaximumRetryCount':0}),
+        NetworkSettings=dict(Networks={}),Mounts=[])
+    ops.before={'trading_system-hrs':old}
+    receipts=tmp_path/'release-candidates';receipts.mkdir()
+    (receipts/(variant+'.json')).write_text(json.dumps(dict(image_id=image_id,source_sha=ops.source)))
+    def run(*args,**kwargs):
+        if args[:3]==('docker','image','inspect'):return json.dumps([metadata])
+        if args[:2]==('docker','pull'):return ''
+        if '/app/VERSION' in args:return version
+        if 'sha256sum' in args:return expected[path]+'  /app/'+path
+        raise AssertionError(args)
+    created=[];actual={}
+    def create(name,body):
+        created.append(copy.deepcopy(body))
+        config={k:copy.deepcopy(v) for k,v in body.items() if k not in ('HostConfig','NetworkingConfig')}
+        config['Labels']={**metadata['Config']['Labels'],**config['Labels']}
+        actual.update(Config=config,HostConfig=copy.deepcopy(body['HostConfig']),NetworkSettings=dict(Networks={}))
+        return 'new-candidate'
+    monkeypatch.setattr(mod,'run',run);monkeypatch.setattr(mod,'create_container',create)
+    monkeypatch.setattr(mod,'inspect',lambda ident:copy.deepcopy(actual))
+    row=dict(family='hrs',variant=variant,consumer=dict(container='trading_system-hrs'))
+    return ops,row,metadata,created,actual,old
+
+
+def test_stage_binds_reviewed_ci_base_label_before_exact_docker_validation(ci_label_stage):
+    import copy
+    ops,row,metadata,created,actual,old=ci_label_stage
+    original=copy.deepcopy(old)
+    staged=ops.stage(row)
+    key='codex.hrs_drawdown_budget.base_image'
+    assert created[0]['Labels'][key]==metadata['Config']['Labels'][key]
+    assert actual['Config']['Labels']==staged['body']['Labels']
+    assert staged['body']['Labels']['user.keep']=='original'
+    assert actual['HostConfig']==staged['body']['HostConfig']
+    assert old==original
+
+
+@pytest.mark.parametrize('label',[None,'ghcr.io/bearflower/trading-hrs@sha256:'+'0'*64])
+def test_stage_rejects_missing_or_unreviewed_ci_base_label_before_create(ci_label_stage,label):
+    ops,row,metadata,created,actual,old=ci_label_stage
+    key='codex.hrs_drawdown_budget.base_image'
+    if label is None:metadata['Config']['Labels'].pop(key)
+    else:metadata['Config']['Labels'][key]=label
+    with pytest.raises(RuntimeError,match='candidate reviewed base image label mismatch'):ops.stage(row)
+    assert created==[]
