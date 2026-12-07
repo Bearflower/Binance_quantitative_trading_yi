@@ -21,24 +21,26 @@ def test_short_failure_and_recovery_are_silent_but_status_stays_blocked():
     assert event is None
 
 
-def test_persistent_failure_notifies_once_and_recovers_after_two_healthy_samples():
+def test_persistent_failure_notifies_once_and_recovers_after_stable_fresh_interval():
     state={}
     for at in [0,60000]:
         state,event=step(state,gap(),at); assert event is None
     state,event=step(state,gap(),120000); assert event=='fault'
     state,event=step(state,gap('post_cutoff_fill'),180000,'other'); assert event is None
-    state,event=step(state,dict(status='VERIFIED'),240000); assert event is None
-    state,event=step(state,dict(status='VERIFIED'),300000,'ready'); assert event=='recovery'
-    state,event=step(state,dict(status='VERIFIED'),360000,'ready'); assert event is None
+    for at in range(240000,1140000,60000):
+        state,event=step(state,fresh(at),at); assert event is None
+    state,event=step(state,fresh(1140000),1140000,'ready'); assert event=='recovery'
+    state,event=step(state,fresh(1200000),1200000,'ready'); assert event is None
 
 
 def test_transient_notices_are_limited_across_flapping_episodes_and_restarts():
     state={}
     for at in [0,60000,120000]: state,event=step(state,gap(),at)
     assert event=='fault'
-    for at in [180000,240000]: state,event=step(state,dict(status='VERIFIED'),at)
+    for at in range(180000,1080001,60000): state,event=step(state,fresh(at),at)
+    assert event=='recovery'
     state=deepcopy(state)  # durable state survives process restart
-    for at in [300000,360000,420000]:
+    for at in [1140000,1200000,1260000]:
         state,event=step(state,gap(),at); assert event is None
     state,event=step(state,gap(),3720000); assert event=='fault'
 
@@ -49,9 +51,10 @@ def test_failed_delivery_does_not_acknowledge_fault_or_recovery():
     state,event=advance(state,gap(),'gap',120000); assert event=='fault'
     state,event=advance(state,gap(),'gap',180000); assert event=='fault'
     state=delivered(state,event,'gap',180000)
-    state,event=advance(state,dict(status='VERIFIED'),'ready',240000); assert event is None
-    state,event=advance(state,dict(status='VERIFIED'),'ready',300000); assert event=='recovery'
-    state,event=advance(state,dict(status='VERIFIED'),'ready',360000); assert event=='recovery'
+    for at in range(240000,1140000,60000):
+        state,event=advance(state,fresh(at),'ready',at); assert event is None
+    state,event=advance(state,fresh(1140000),'ready',1140000); assert event=='recovery'
+    state,event=advance(state,fresh(1200000),'ready',1200000); assert event=='recovery'
 
 
 def test_breach_and_unknown_integrity_failure_bypass_delay_and_cooldown():
@@ -291,3 +294,128 @@ def test_raw_collection_error_text_is_not_persisted_in_incident_identity():
     assert len(events)==1
     assert 'private.example' not in json.dumps(state)
     assert 'secret' not in json.dumps(events)
+
+
+import pytest
+
+
+def lifecycle_step(state, summary, stamp, version, acknowledge=True):
+    from ai_tuner.monitor.risk_incidents import advance_events, delivered_event, notification_signature
+    if version == 1:
+        signature=notification_signature(summary)
+        state,event=advance(state,summary,signature,stamp)
+        if event and acknowledge:state=delivered(state,event,signature,stamp)
+        return state,([event] if event else [])
+    state,events=advance_events(state,summary,stamp)
+    if acknowledge:
+        for event in events:state=delivered_event(state,event,stamp)
+    return state,[event['kind'] for event in events]
+
+
+def fresh(stamp,account='default'):
+    return dict(status='VERIFIED',as_of_ms=stamp,account_id=account)
+
+
+def active_transient(version):
+    state={}
+    for at in (0,60000,120000):state,events=lifecycle_step(state,gap(),at,version)
+    assert events==['fault']
+    return state
+
+
+@pytest.mark.parametrize('version',[1,2])
+def test_long_transient_short_recovery_never_reopens_after_cooldown(version):
+    state=active_transient(version)
+    state,events=lifecycle_step(state,gap(),3720000,version);assert events==[]
+    for at in (3780000,3840000):
+        state,events=lifecycle_step(state,fresh(at),at,version);assert events==[]
+    for at in (3900000,3960000,4020000):
+        state,events=lifecycle_step(state,gap(),at,version);assert events==[]
+
+
+@pytest.mark.parametrize('version',[1,2])
+def test_transient_recovery_needs_fifteen_minutes_and_survives_restart(version):
+    import json
+    state=active_transient(version)
+    for at in range(180000,1080000,60000):
+        state,events=lifecycle_step(state,fresh(at),at,version);assert events==[]
+        state=json.loads(json.dumps(state))
+    state,events=lifecycle_step(state,fresh(1080000),1080000,version,False)
+    assert events==['recovery']
+    state,events=lifecycle_step(state,fresh(1140000),1140000,version)
+    assert events==['recovery']  # failed delivery wasn't acknowledged
+    state,events=lifecycle_step(state,fresh(1200000),1200000,version)
+    assert events==[]
+
+
+@pytest.mark.parametrize('version',[1,2])
+@pytest.mark.parametrize('interruption',['repeat','stale','missing','other_account','unavailable','clock_rollback','gap','missing_account','reason','not_ready','unverified'])
+def test_transient_recovery_requires_uninterrupted_fresh_advancing_evidence(version,interruption):
+    state=active_transient(version)
+    for at in range(180000,1020000,60000):
+        state,events=lifecycle_step(state,fresh(at),at,version);assert events==[]
+    at=1020000;summary=fresh(at)
+    if interruption=='repeat':summary['as_of_ms']=960000
+    elif interruption=='stale':summary['as_of_ms']=at-120001
+    elif interruption=='missing':summary.pop('as_of_ms')
+    elif interruption=='other_account':summary['account_id']='other'
+    elif interruption=='unavailable':summary['latest_capture_available']=False
+    elif interruption=='clock_rollback':at=900000;summary=fresh(at)
+    elif interruption=='gap':at=1080001;summary=fresh(at)
+    elif interruption=='missing_account':summary.pop('account_id')
+    elif interruption=='reason':summary['income_attribution']={'reason':'classic_native_watermark_stale'}
+    elif interruption=='not_ready':summary['income_attribution']={'ready':False}
+    elif interruption=='unverified':summary['financial_evidence_verified']=False
+    state,events=lifecycle_step(state,summary,at,version);assert events==[]
+    for at in (1140000,1200000):
+        state,events=lifecycle_step(state,fresh(at),at,version);assert events==[]
+
+
+@pytest.mark.parametrize('version',[1,2])
+def test_safety_event_is_immediate_during_transient_recovery_hold(version):
+    state=active_transient(version)
+    for at in (180000,240000):state,events=lifecycle_step(state,fresh(at),at,version)
+    state,events=lifecycle_step(state,dict(status='SAFETY_REVIEW',known_breach={'ratio':'.08'}),241000,version)
+    assert events==['fault']
+
+
+def test_rejected_attribution_cannot_be_classified_transient():
+    summary=gap();summary['income_attribution']['rejected']=[dict(reason='unknown_order_owner',tran_id=42)]
+    assert transient_failure(summary) is False
+
+
+@pytest.mark.parametrize('version',[1,2])
+def test_undelivered_transient_fault_never_emits_recovery(version):
+    state={}
+    for at in (0,60000,120000):state,events=lifecycle_step(state,gap(),at,version,False)
+    assert events==['fault']
+    for at in range(180000,1200001,60000):
+        state,events=lifecycle_step(state,fresh(at),at,version)
+        assert events==[]
+
+
+@pytest.mark.parametrize('version',[1,2])
+def test_safety_escalation_preserves_existing_transient_recovery_requirement(version):
+    state=active_transient(version)
+    state,events=lifecycle_step(state,dict(status='SAFETY_REVIEW',known_breach={'ratio':'.08'}),180000,version)
+    assert events==['fault']
+    for at in (240000,300000):
+        state,events=lifecycle_step(state,fresh(at),at,version)
+        assert events==[]
+
+
+@pytest.mark.parametrize('version',[1,2])
+def test_rejected_owner_fault_bypasses_transient_hold(version):
+    state=active_transient(version)
+    summary=gap();summary['income_attribution']['rejected']=[dict(reason='unknown_order_owner',tran_id=42)]
+    state,events=lifecycle_step(state,summary,180000,version)
+    assert events==['fault']
+
+
+def test_legacy_active_transient_keeps_hold_across_immediate_safety_escalation():
+    state=dict(version=1,active_alert=True,alert_transient=True,alert_signature='old',last_data_alert_ms=0)
+    state,events=lifecycle_step(state,dict(status='SAFETY_REVIEW',known_breach={'ratio':'.08'}),180000,1)
+    assert events==['fault']
+    for at in (240000,300000):
+        state,events=lifecycle_step(state,fresh(at),at,1)
+        assert events==[]

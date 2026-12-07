@@ -194,6 +194,10 @@ class EvidenceJobs:
                 old_status = json.loads(old_signature)[0]
                 if old_status not in HEALTHY:
                     checkpoint = dict(active_alert=True, alert_signature=old_signature,
+                        # A delivered-only legacy record cannot prove that its
+                        # episode was stable. Preserve delivery, apply the full
+                        # recovery hold without reclassifying any safety fault.
+                        transient_episode_open=True, alert_account=self.budget['account_id'],
                         last_data_alert_ms=int(datetime.fromisoformat(previous['delivered_at']).timestamp()*1000))
         checkpoint, event = advance(checkpoint, summary, signature, now_ms)
         sent = False
@@ -215,7 +219,7 @@ class EvidenceJobs:
         elif event == 'recovery':
             sent = await self.messenger.send_alert(
                 '【AI Tuner 主账户回撤预算恢复】',
-                f"结论: {summary['status']}；连续两轮证据正常，此前阻断已解除\n"
+                f"结论: {summary['status']}；证据已持续满足恢复条件，此前阻断已解除\n"
                 f"最大采样回撤: {summary.get('max_drawdown_ratio')}；预算: {summary.get('limit_ratio')}\n"
                 '只读考核；不改变自动分配审批或其他门禁。', level='info')
         if sent:
@@ -319,7 +323,7 @@ class EvidenceJobs:
                     ids = [f"{event['incident_id']}:{event['first_seen_ms']}:recovery" for event in recoveries]
                     sent = await self.messenger.send_alert(
                         '【AI Tuner 主账户回撤预算恢复】',
-                        f"结论: {summary['status']}；连续两轮证据正常，此前阻断已解除\n"
+                        f"结论: {summary['status']}；证据已持续满足恢复条件，此前阻断已解除\n"
                         f"事件编号: {', '.join(ids)}\n"
                         f"最大采样回撤: {summary.get('max_drawdown_ratio')}；预算: {summary.get('limit_ratio')}\n"
                         '只读考核；不改变自动分配审批或其他门禁。', level='info')

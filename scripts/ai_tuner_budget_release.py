@@ -136,9 +136,49 @@ def use_risk_observation_shadow_plan():
                    'scripts/deploy_full_regression.py', 'scripts/full_regression_build.py')
 
 
+
+RISK_WATERMARK_PLAN = Path('deployment/risk-watermark/plan.json')
+RISK_WATERMARK_NEW_FILE = 'scripts/continuous_execution_facts.py'
+WATERMARK_OLD_CMD = ['/bin/sh', '-c',
+    'rm -f /tmp/execution-facts-last-success; while python -m scripts.collect_execution_facts --days 2; do touch /tmp/execution-facts-last-success; sleep 3600; done; exit 1']
+WATERMARK_OLD_HEALTHCHECK = {
+    'Test': ['CMD', 'python', '-c', "import os,time,sys; p='/tmp/execution-facts-last-success'; age=time.time()-os.path.getmtime(p) if os.path.isfile(p) else float('inf'); sys.exit(0 if 0 <= age < 5400 else 1)"],
+    'Interval': 60000000000, 'Timeout': 5000000000, 'StartPeriod': 180000000000, 'Retries': 2}
+WATERMARK_RUNTIME_OVERRIDE = {
+    'expected': {'Cmd': WATERMARK_OLD_CMD, 'Healthcheck': WATERMARK_OLD_HEALTHCHECK},
+    'replacement': {
+        'Cmd': ['python', '-m', 'scripts.continuous_execution_facts'],
+        'Healthcheck': {'Test': ['CMD', 'python', '-m', 'scripts.continuous_execution_facts', '--healthcheck'],
+                      'Interval': 30000000000, 'Timeout': 10000000000,
+                      'StartPeriod': 90000000000, 'Retries': 3}}}
+
+
+def use_risk_watermark_plan():
+    global TARGETS, PLAN_PATH, BUNDLE_FILES
+    use_collector_diagnostics_plan()  # preserve durable HRS fresh-boot rollback
+    ai = ('ai_tuner/monitor/evidence_jobs.py', 'ai_tuner/monitor/risk_incidents.py')
+    collector = ('scripts/collect_execution_facts.py', RISK_WATERMARK_NEW_FILE)
+    scopes = {'ai-tuner': ai, 'execution-facts': collector, 'hrs': ai + collector}
+    TARGETS = {name: (DIAGNOSTIC_SCOPE[name][0], paths, DIAGNOSTIC_SCOPE[name][2])
+               for name, paths in scopes.items()}
+    PLAN_PATH = RISK_WATERMARK_PLAN
+    BUNDLE_FILES = (str(PLAN_PATH), 'scripts/ai_tuner_budget_release.py', *ai, *collector, *AUDIT_FILES,
+                   'deployment/daily-dec5/activate.py', 'deployment/ai-tuner-risk-alerts/activate.py',
+                   'scripts/deploy_full_regression.py', 'scripts/full_regression_build.py')
+
+
+def validate_runtime_override(row):
+    if PLAN_PATH == RISK_WATERMARK_PLAN and row.get('name') == 'execution-facts':
+        require(row.get('runtime_override') == WATERMARK_RUNTIME_OVERRIDE,
+                'watermark runtime override must match reviewed command and healthcheck')
+        return row['runtime_override']
+    require('runtime_override' not in row, 'runtime override outside reviewed collector scope')
+    return None
+
+
 def allowed_absent_predecessor(path, expected):
-    return (PLAN_PATH == RISK_OBSERVATION_PLAN and path == RISK_OBSERVATION_NEW_FILE
-            and expected is None)
+    return (expected is None and ((PLAN_PATH == RISK_OBSERVATION_PLAN and path == RISK_OBSERVATION_NEW_FILE)
+            or (PLAN_PATH == RISK_WATERMARK_PLAN and path == RISK_WATERMARK_NEW_FILE)))
 
 
 def verify_previous_sources(row):
@@ -367,7 +407,16 @@ def valid_sha(value, length=64):
 def validate_plan(doc):
     require(doc.get('version') == 1 and isinstance(doc.get('targets'), list), 'invalid release plan')
     require(len(doc['targets']) == len(TARGETS) and {r.get('name') for r in doc['targets']} == set(TARGETS), 'target scope mismatch')
+    if PLAN_PATH == RISK_WATERMARK_PLAN:
+        require(set(doc) <= {'version', 'targets', 'inventory_sha256'}, 'unknown watermark plan field')
     for row in doc['targets']:
+        validate_runtime_override(row)
+        if PLAN_PATH == RISK_WATERMARK_PLAN:
+            expected_keys = {'name', 'container', 'files', 'repository', 'old_id', 'old_image',
+                             'base', 'environment', 'modules', 'previous_hashes'}
+            if row['name'] == 'execution-facts':
+                expected_keys.add('runtime_override')
+            require(set(row) == expected_keys, 'unknown watermark target modification')
         name, paths, repository = TARGETS[row['name']]
         require(row.get('container') == name and row.get('files') == list(paths) and row.get('repository') == repository, 'source scope mismatch')
         require(valid_sha(row.get('old_id')) and re.fullmatch(r'sha256:[a-f0-9]{64}', row.get('old_image', '')), 'invalid predecessor identity')
@@ -388,7 +437,15 @@ def validate_plan(doc):
             modules = []
         if row['name'] == 'hrs' and not UID_PROFILE and not DIAGNOSTIC_PROFILE:
             modules = []
-        require(row.get('modules') == modules, 'import scope mismatch')
+        if row['name'] == 'hrs' and PLAN_PATH == RISK_WATERMARK_PLAN:
+            # HRS always compiles all four files. Full collector imports are only
+            # selected in a reviewed plan after predecessor dependencies pass.
+            allowed = [['ai_tuner.monitor.risk_incidents'],
+                       ['ai_tuner.monitor.risk_incidents', 'scripts.collect_execution_facts',
+                        'scripts.continuous_execution_facts']]
+            require(row.get('modules') in allowed, 'import scope mismatch')
+        else:
+            require(row.get('modules') == modules, 'import scope mismatch')
         if row.get('mount_override'):
             spec = row['mount_override']
             require(DIAGNOSTIC_PROFILE and row['name'] == 'mtpcs-direction-shadow'
@@ -509,7 +566,13 @@ def clone_body(old, target, image, source, mount_sources=None):
                         for m in old['Mounts'] if m['Destination'] not in approved), 'runtime mount hides release source')
         require(not any(path == PurePosixPath(b.split(':')[1]) or PurePosixPath(b.split(':')[1]) in path.parents
                         for b in old['HostConfig'].get('Binds') or [] if b.split(':')[1] not in approved), 'code mount hides release source')
+    override = validate_runtime_override(target)
+    if override:
+        require(all(old['Config'].get(key) == value for key, value in override['expected'].items()),
+                'collector predecessor runtime drift')
     body = copy.deepcopy(old['Config'])
+    if override:
+        body.update(copy.deepcopy(override['replacement']))
     body.pop('Hostname', None)
     body.pop('MacAddress', None)
     env = dict(v.split('=', 1) for v in entries)
@@ -924,6 +987,19 @@ print(json.dumps({'health':health,'quotes':quotes}))
             require(time.monotonic() < deadline, 'fresh coherent acceptance business evidence unavailable')
             time.sleep(3)
 
+    def collector_idle(self, row, identifier):
+        module, driver = self.hrs_support()
+        module.collector_idle(driver, identifier)
+        if PLAN_PATH == RISK_WATERMARK_PLAN:
+            # The shell's sleep alone does not exclude a docker-exec monthly
+            # reconciliation writer. Reject it before either stage of cutover.
+            raw = driver.run('docker', 'top', identifier, '-eo', 'pid,comm,etimes,args')
+            rows = [line.split(None, 3) for line in raw.splitlines()[1:]]
+            active = any(len(parts) == 4 and parts[0].isdigit() and parts[1].startswith('python')
+                         and any(name in parts[3] for name in ('reconcile_income_attribution',
+                             'collect_execution_facts', 'continuous_execution_facts')) for parts in rows)
+            require(not active, 'collector has an active income writer')
+
     def rollback(self, row, old, new_id):
         if DIAGNOSTIC_PROFILE and row['name'] == 'hrs':
             module, driver = self.hrs_support()
@@ -951,6 +1027,11 @@ print(json.dumps({'health':health,'quotes':quotes}))
         if value == 'on-failure' and policy['MaximumRetryCount']:
             value += ':' + str(policy['MaximumRetryCount'])
         baseline = inspect(old['Id'])
+        override = validate_runtime_override(row)
+        if override:
+            require(all(baseline['Config'].get(key) == value
+                        for key, value in override['expected'].items()),
+                    'collector rollback predecessor runtime drift')
         if baseline['State']['Running']:
             require(baseline['RestartCount'] == old['RestartCount']
                     and baseline['State']['StartedAt'] == old['State']['StartedAt'],
@@ -1058,8 +1139,7 @@ print(json.dumps({'health':health,'quotes':quotes}))
                 require(tree_digest(spec['source']) == spec['tree_sha256'], 'code mount changed after stage')
                 self.verify_mount(row, json.loads((self.state / (row['name']+'-body.json')).read_text()))
             if DIAGNOSTIC_PROFILE and row['name'] == 'execution-facts':
-                module, driver = self.hrs_support()
-                module.collector_idle(driver, old['Id'])
+                self.collector_idle(row, old['Id'])
             originals[row['name']] = old
         attempted = []
         state = {'source': self.source, 'status': 'activating', 'targets': []}
@@ -1076,8 +1156,7 @@ print(json.dumps({'health':health,'quotes':quotes}))
                     slot = verify_funding_cutover()
                     self.save('funding-cutover.json', {'slot_epoch': slot, 'persisted_success': True})
                 if DIAGNOSTIC_PROFILE and row['name'] == 'execution-facts':
-                    module, driver = self.hrs_support()
-                    module.collector_idle(driver, old['Id'])
+                    self.collector_idle(row, old['Id'])
                 if DIAGNOSTIC_PROFILE and row['name'] == 'mtpcs-direction-shadow':
                     while not 480 <= time.time() % 3600 <= 510:
                         time.sleep(1)
@@ -1154,11 +1233,14 @@ def main():
     profiles.add_argument('--collector-diagnostics', action='store_true')
     profiles.add_argument('--risk-evidence-notices', action='store_true')
     profiles.add_argument('--risk-observation-shadow', action='store_true')
+    profiles.add_argument('--risk-watermark', action='store_true')
     profiles.add_argument('--uid-reconnect', action='store_true')
     profiles.add_argument('--timing-grid', action='store_true')
     args = parser.parse_args()
     if args.uid_prewarm:
         use_uid_prewarm_plan()
+    elif args.risk_watermark:
+        use_risk_watermark_plan()
     elif args.risk_observation_shadow:
         use_risk_observation_shadow_plan()
     elif args.timing_grid:

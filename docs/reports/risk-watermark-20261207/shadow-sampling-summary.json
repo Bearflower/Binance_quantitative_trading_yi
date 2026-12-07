@@ -1,0 +1,25 @@
+{
+  "status": "pass",
+  "scope": "raw_classic_observation_sampling_only",
+  "start_ms": 1796517666616,
+  "end_ms": 1796637000000,
+  "generated_at_ms": 1796637230016,
+  "minimum_hours": 24,
+  "observed_span_hours": 33.14472833333333,
+  "valid_sample_count": 1992,
+  "invalid_sample_count": 0,
+  "intervals": {
+    "count": 1993,
+    "maximum_seconds": 121.015,
+    "observed_p99_seconds": 65.065,
+    "p99_seconds": 65.065,
+    "percentile_method": "nearest_rank_including_boundaries"
+  },
+  "gaps_over_300_seconds": [],
+  "failure_reasons": [],
+  "insufficient_reasons": [],
+  "limitations": [
+    "raw_facts_pending_financial_verification",
+    "sparse_risk_health_cannot_prove_attribution_availability"
+  ]
+}
