@@ -20,6 +20,22 @@ def job(tmp_path):
     return m.EvidenceJobs(None, None, None, SimpleNamespace(send_alert=AsyncMock(return_value=True)),config(),tmp_path)
 
 
+@pytest.mark.asyncio
+async def test_v1_notified_only_upgrade_requires_full_recovery_window(tmp_path, monkeypatch):
+    clock = [time.time()]
+    monkeypatch.setattr(m.time, 'time', lambda: clock[0])
+    obj = job(tmp_path)
+    obj.config['account_risk']['event_notifications_v2'] = False
+    signature = json.dumps(['BLOCKED_DATA', ['classic_risk_collection_failed:TimeoutError']])
+    m.NotificationState(tmp_path/'account-risk-notified.json').mark_delivered(
+        signature, datetime.fromtimestamp(clock[0]-3600, BEIJING))
+    for minute in range(16):
+        await obj._notify_risk(dict(status='VERIFIED', reasons=[], account_id='default',
+                                   as_of_ms=int(clock[0]*1000)))
+        assert obj.messenger.send_alert.await_count == (1 if minute == 15 else 0)
+        clock[0] += 60
+
+
 def test_latest_risk_rejects_other_budget_or_stale_evidence(tmp_path):
     obj=job(tmp_path)
     for stamp,budget in ((int(time.time()*1000)-180000,'budget'),(int(time.time()*1000),'other')):
@@ -334,13 +350,15 @@ async def test_transient_risk_does_not_flood_but_remains_blocked_across_restart(
     clock[0]+=60
     await obj.sample_risk()
     obj.messenger.send_alert.assert_awaited_once()
-    collect.return_value=dict(status='VERIFIED',reasons=[])
-    clock[0]+=60
-    await obj.sample_risk()
-    assert obj.messenger.send_alert.await_count==1
-    clock[0]+=60
-    await obj.sample_risk()
+    for minute in range(16):
+        clock[0] += 60
+        collect.return_value=dict(status='VERIFIED',reasons=[], account_id='default',
+                                  as_of_ms=int(clock[0]*1000))
+        await obj.sample_risk()
+        if minute < 15:
+            assert obj.messenger.send_alert.await_count == 1
     assert obj.messenger.send_alert.await_count==2
+    assert '证据已持续满足恢复条件' in obj.messenger.send_alert.await_args.args[1]
 
 
 @pytest.mark.asyncio

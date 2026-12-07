@@ -1,0 +1,70 @@
+{
+  "source": "ecc88ada119a2f7552317973cd8b66538b08961e",
+  "ci_run": 47588498269,
+  "services": [
+    {
+      "name": "ai-tuner",
+      "id": "803a321d964600edafa320c67dbaef3014050e298fb7f75eb120ac1b093ff280",
+      "image": "sha256:d5e6d7b64204393eb3f5818c6fad0f7b4d8140a1fa55b895c22f8c616b291138",
+      "created": "2026-12-06T00:35:51.620689952Z",
+      "started": "2026-12-06T00:40:56.412182821Z",
+      "healthy": true,
+      "version": "GIT_SHA=ecc88ada119a2f7552317973cd8b66538b08961e\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47588498269\n",
+      "md5": {
+        "ai_tuner/monitor/evidence_jobs.py": "8666ccc86ca0c14fbea8a42f16344820",
+        "ai_tuner/monitor/risk_incidents.py": "8b55aebeca53f2699f4a833d360a7bc8",
+        "ai_tuner/monitor/classic_account_risk.py": "dab8d62368446b3cd4ec4210b984dfcf",
+        "ai_tuner/monitor/classic_observation.py": "442c69e141fe30d58046dbe30eb33de2",
+        "ai_tuner/engine/request_budget.py": "64cd3e4b73e2f0d6b86c8f16dd088797"
+      }
+    },
+    {
+      "name": "hrs",
+      "id": "57efe40329f23bc99bc65072ed430e61148a6d85f65a0ad752a74c229a0d0dca",
+      "image": "sha256:43543524098b224b9efa3af8f15b79dfa1305a6cfe5ef9d151ed3a3f54111bdf",
+      "created": "2026-12-06T00:35:43.438170618Z",
+      "started": "2026-12-06T00:38:53.752777773Z",
+      "healthy": true,
+      "version": "GIT_SHA=ecc88ada119a2f7552317973cd8b66538b08961e\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47588498269\n",
+      "md5": {
+        "ai_tuner/monitor/evidence_jobs.py": "8666ccc86ca0c14fbea8a42f16344820",
+        "ai_tuner/monitor/risk_incidents.py": "8b55aebeca53f2699f4a833d360a7bc8",
+        "ai_tuner/monitor/classic_account_risk.py": "dab8d62368446b3cd4ec4210b984dfcf",
+        "ai_tuner/monitor/classic_observation.py": "442c69e141fe30d58046dbe30eb33de2",
+        "ai_tuner/engine/request_budget.py": "64cd3e4b73e2f0d6b86c8f16dd088797"
+      }
+    }
+  ],
+  "shadow_only": true,
+  "business": {
+    "raw_count": 2,
+    "points": [
+      {
+        "sample_id": "0a72e366ae70be2aceaad055d249f0042aa6b539035369f8c7402ed275398915",
+        "observed_at_ms": 1796517666616,
+        "status": "PENDING_VERIFICATION",
+        "snapshot_checks_passed": true,
+        "financial_evidence_verified": false,
+        "shadow_only": true
+      },
+      {
+        "sample_id": "4859fac174a4042e4192b380129b31046df9dfaed8e806c26e14b6f2234fb45c",
+        "observed_at_ms": 1796517729578,
+        "status": "PENDING_VERIFICATION",
+        "snapshot_checks_passed": true,
+        "financial_evidence_verified": false,
+        "shadow_only": true
+      }
+    ],
+    "failures": [],
+    "risk": {
+      "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+      "reasons": [],
+      "policy_revision": 3,
+      "as_of_ms": 1796517692768
+    },
+    "v2_enabled": false
+  },
+  "kline_monitor": "healthy",
+  "observed_at": "2026-12-06T00:42:20.575616+00:00"
+}

@@ -1,0 +1,329 @@
+import asyncio
+from contextlib import asynccontextmanager
+import importlib
+from types import SimpleNamespace
+
+import pytest
+
+
+def module():
+    return importlib.import_module('scripts.continuous_execution_facts')
+
+
+def cursor(kind=None, symbol=None, left=1000, right=90000, complete=True):
+    return dict(source='fapi/userTrades' if symbol else 'fapi/income', account_id='default',
+        income_type=kind, symbol=symbol, window_start_ms=left, covered_until_ms=right,
+        page_complete=complete, request_status='ok' if complete else 'error')
+
+
+class DB:
+    def __init__(self, rows, symbols=('OLDUSDT',)):
+        self.rows, self.symbols, self.sqls = rows, symbols, []
+    async def fetch_all(self, sql, *args):
+        self.sqls.append(sql)
+        if 'execution_fact_cursor' in sql:
+            return list(self.rows)
+        return [dict(symbol=s) for s in self.symbols]
+
+
+class Exporter:
+    account_id = 'default'
+    def __init__(self, db):
+        self.db, self.calls = db, []
+    async def export_income(self, start, end, income_type):
+        return await self.export(start, end, income_type, None)
+    async def export_fills(self, symbol, start, end):
+        return await self.export(start, end, None, symbol)
+    async def export(self, start, end, kind, symbol):
+        self.calls.append((kind,symbol,start,end))
+        self.db.rows.append(cursor(kind,symbol,start,end))
+        return SimpleNamespace(page_complete=True, errors=[], records=[])
+
+
+@pytest.fixture(autouse=True)
+def config(monkeypatch):
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS', '1000')
+    monkeypatch.setenv('TRADE_ACCOUNT_ID', 'default')
+
+
+@pytest.mark.asyncio
+async def test_incremental_cycle_includes_dormant_symbol_and_real_contiguous_hole():
+    m=module()
+    rows=[cursor(k) for k in ('REALIZED_PNL','COMMISSION','FUNDING_FEE')]
+    rows += [cursor(symbol='OLDUSDT',right=5000), cursor(symbol='OLDUSDT',left=6000,right=99000)]
+    db=DB(rows); exp=Exporter(db)
+    report=await m.collect_cycle(exp,db,cutover_ms=1000,target_ms=100000,overlap_ms=1000)
+    fill=[r for r in exp.calls if r[1]=='OLDUSDT'][0]
+    assert fill[2] == 4000  # true prefix, not MAX=99000
+    assert all(r[2] == 89000 for r in exp.calls if r[0])
+    assert report['complete'] is True
+    assert report['common_covered_until_ms'] == 100000
+    assert report['required_symbols'] == ['OLDUSDT']
+    sql=' '.join(db.sqls)
+    assert 'execution_fact_fill' in sql and 'execution_fact_income' in sql and 'trade_records' in sql
+
+
+@pytest.mark.asyncio
+async def test_failed_stream_does_not_claim_success_or_stop_others():
+    m=module(); db=DB([]); exp=Exporter(db)
+    async def broken(symbol,start,end):
+        raise TimeoutError('must not leak secret')
+    exp.export_fills=broken
+    report=await m.collect_cycle(exp,db,cutover_ms=1000,target_ms=100000)
+    assert report['complete'] is False
+    assert report['common_covered_until_ms'] == 1000
+    assert any(r.get('error_type') == 'TimeoutError' for r in report['attempts'])
+    assert 'secret' not in str(report)
+    assert len(exp.calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_bounded_window_and_rotation_preserve_catchup_gap():
+    m=module();db=DB([]);exp=Exporter(db)
+    report=await m.collect_cycle(exp,db,cutover_ms=1000,target_ms=100000,max_window_ms=10000,overlap_ms=1000,rotation=3)
+    assert exp.calls[0][1]=='OLDUSDT'
+    assert all(end-start<=10000 for _,_,start,end in exp.calls)
+    assert report['complete'] is False
+    assert report['common_covered_until_ms'] < 100000
+
+
+@pytest.mark.asyncio
+async def test_preserving_sink_never_downgrades_successful_cursor():
+    from scripts.collect_execution_facts import CoveragePreservingSink
+    old=SimpleNamespace(**cursor('COMMISSION'),window_end_ms=90000)
+    class Sink:
+        writes=[]
+        async def load_cursor(self,*args): return old
+        async def save_cursor(self,row): self.writes.append(row)
+    sink=Sink();wrapped=CoveragePreservingSink(sink)
+    failed=SimpleNamespace(**cursor('COMMISSION',right=1000,complete=False),window_end_ms=100000)
+    failed._known_transient_request_failure=True
+    await wrapped.save_cursor(failed)
+    shorter=SimpleNamespace(**cursor('COMMISSION',right=80000),window_end_ms=80000)
+    await wrapped.save_cursor(shorter)
+    assert sink.writes==[]
+    longer=SimpleNamespace(**cursor('COMMISSION',right=100000),window_end_ms=100000)
+    await wrapped.save_cursor(longer)
+    assert sink.writes==[longer]
+
+
+@pytest.mark.asyncio
+async def test_account_lock_busy_and_cancellation_release():
+    from scripts.collect_execution_facts import collector_writer_lock
+    class Conn:
+        unlocked=False
+        async def fetchval(self,sql,*args): return True
+        async def execute(self,sql,*args): self.unlocked=True
+    conn=Conn()
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self): yield conn
+    db=SimpleNamespace(pool=Pool())
+    with pytest.raises(asyncio.CancelledError):
+        async with collector_writer_lock(db,'default'):
+            raise asyncio.CancelledError()
+    assert conn.unlocked
+    async def busy(*args):return False
+    conn.fetchval=busy
+    with pytest.raises(RuntimeError,match='writer_busy'):
+        async with collector_writer_lock(db,'default'):pass
+
+
+def test_fixed_cadence_skips_missed_ticks_without_drift():
+    m=module()
+    assert m.next_tick(100,105,30)==130
+    assert m.next_tick(100,165,30)==190
+
+
+@pytest.mark.asyncio
+async def test_preservation_read_failure_cannot_overwrite_existing_proof():
+    from scripts.collect_execution_facts import CoveragePreservingSink
+    class Sink:
+        writes=[]
+        class DB:
+            async def fetch_one(self,*args):raise OSError('database read failed')
+        db=DB()
+        async def load_cursor(self,*args):return None  # production legacy suppresses failures
+        async def save_cursor(self,row):self.writes.append(row)
+    sink=Sink()
+    with pytest.raises(OSError):
+        await CoveragePreservingSink(sink).save_cursor(SimpleNamespace(**cursor('COMMISSION')))
+    assert sink.writes==[]
+
+
+@pytest.mark.asyncio
+async def test_partial_cursor_does_not_resume_shorter_bounded_request():
+    from scripts.collect_execution_facts import CoveragePreservingSink
+    old=SimpleNamespace(**cursor('COMMISSION',right=80000,complete=False),window_end_ms=100000)
+    class Sink:
+        async def load_cursor(self,*args):return old
+    wrapped=CoveragePreservingSink(Sink(), replay_partial=False)
+    assert await wrapped.load_cursor('fapi/income','default','COMMISSION',None,1000) is None
+
+
+@pytest.mark.asyncio
+async def test_page_budget_failure_is_explicit_for_adaptive_bound():
+    m=module();db=DB([]);exp=Exporter(db)
+    async def full(start,end,income_type):
+        return SimpleNamespace(page_complete=False,errors=['max pages'],records=[],
+                               cursor=SimpleNamespace(request_status='partial'))
+    exp.export_income=full
+    report=await m.collect_cycle(exp,db,cutover_ms=1000,target_ms=100000)
+    assert all(r.get('error_type')=='IncompletePageBudget' for r in report['attempts'] if r['income_type'])
+
+
+def test_health_requires_real_current_complete_prefix(tmp_path):
+    m=module();path=tmp_path/'health.json'
+    m.write_health(path,dict(complete=True,observed_at_ms=200000,common_covered_until_ms=199000))
+    assert m.healthy(path,now_ms=200000)
+    assert not m.healthy(path,now_ms=300001)
+    m.write_health(path,dict(complete=True,observed_at_ms=200000,common_covered_until_ms=1000))
+    assert not m.healthy(path,now_ms=200000)
+    m.write_health(path,dict(complete=False,observed_at_ms=200000,common_covered_until_ms=199000))
+    assert not m.healthy(path,now_ms=200000)
+
+
+@pytest.mark.asyncio
+async def test_malformed_native_refresh_invalidates_prior_cursor():
+    from scripts.collect_execution_facts import CoveragePreservingSink
+    from scripts.export_execution_facts import ExecutionFactExporter, CursorRecord
+    old=CursorRecord('fapi/income','default','REALIZED_PNL',None,1000,
+                     window_end_ms=2000,covered_until_ms=2000,page_complete=True,request_status='ok')
+    class Sink:
+        saved=old
+        async def load_cursor(self,*args):return self.saved
+        async def save_cursor(self,row):self.saved=row
+        async def upsert_income(self,rows):pass
+    class Client:
+        use_unified_account=False
+        async def get_income_history(self,**kwargs):
+            return [dict(incomeType='COMMISSION',income='1',asset='USDT',tranId=1,time=1500)]
+    sink=Sink();exporter=ExecutionFactExporter('default',Client(),CoveragePreservingSink(sink),refresh_completed=True)
+    result=await exporter.export_income(1000,2000,income_type='REALIZED_PNL')
+    assert result.errors and not result.page_complete
+    assert sink.saved.page_complete is False
+
+
+@pytest.mark.asyncio
+async def test_missing_prefix_outside_retention_is_not_requested():
+    m=module();db=DB([]);exp=Exporter(db)
+    report=await m.collect_cycle(exp,db,cutover_ms=1000,target_ms=1000+90*86400000)
+    assert exp.calls==[]
+    assert report['complete'] is False
+    assert all(r['error_type']=='NativeRetentionGap' for r in report['attempts'])
+
+
+@pytest.mark.asyncio
+async def test_hung_pool_admission_is_bounded():
+    from scripts.collect_execution_facts import collector_writer_lock
+    class Pool:
+        @asynccontextmanager
+        async def acquire(self):
+            await asyncio.Event().wait()
+            yield None
+    with pytest.raises(asyncio.TimeoutError):
+        async with collector_writer_lock(SimpleNamespace(pool=Pool()),'default',wait_seconds=.01):pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error,kept', [(TimeoutError(),True),(ValueError('invalid native response'),False)])
+async def test_only_known_transport_failures_preserve_complete_cursor(error,kept):
+    from scripts.collect_execution_facts import CoveragePreservingSink, CollectorExporter
+    from scripts.export_execution_facts import CursorRecord
+    old=CursorRecord('fapi/income','default','REALIZED_PNL',None,1000,
+                     window_end_ms=2000,covered_until_ms=2000,page_complete=True,request_status='ok')
+    class Sink:
+        saved=old
+        async def load_cursor(self,*args):return self.saved
+        async def save_cursor(self,row):self.saved=row
+        async def upsert_income(self,rows):pass
+    class Client:
+        use_unified_account=False
+        async def get_income_history(self,**kwargs):raise error
+    sink=Sink();exporter=CollectorExporter('default',Client(),CoveragePreservingSink(sink),refresh_completed=True)
+    result=await exporter.export_income(1000,2000,income_type='REALIZED_PNL')
+    assert not result.page_complete
+    assert sink.saved.page_complete is kept
+
+
+@pytest.mark.asyncio
+async def test_new_income_symbol_enters_health_scope_immediately():
+    m=module();db=DB([],symbols=());exp=Exporter(db)
+    original=exp.export_income
+    async def income(start,end,income_type):
+        result=await original(start,end,income_type)
+        db.symbols=('NEWUSDT',)
+        return result
+    exp.export_income=income
+    report=await m.collect_cycle(exp,db,cutover_ms=1000,target_ms=100000)
+    assert report['required_symbols']==['NEWUSDT']
+    assert report['complete'] is False
+    assert report['common_covered_until_ms']==1000
+
+
+@pytest.mark.asyncio
+async def test_hung_lock_query_times_out_and_releases_session():
+    from scripts.collect_execution_facts import collector_writer_lock
+    class Conn:
+        unlocked=False
+        async def fetchval(self,*args):await asyncio.Event().wait()
+        async def execute(self,*args):self.unlocked=True
+    conn=Conn()
+    class Pool:
+        released=False
+        @asynccontextmanager
+        async def acquire(self):
+            try:yield conn
+            finally:self.released=True
+    pool=Pool()
+    with pytest.raises(asyncio.TimeoutError):
+        async with collector_writer_lock(SimpleNamespace(pool=pool),'default',wait_seconds=.01):pass
+    assert pool.released and conn.unlocked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', [False,True])
+async def test_startup_invalidates_prior_health_before_database_wait(tmp_path,monkeypatch,failure):
+    m=module();path=tmp_path/'health.json';now=int(m.time.time()*1000)
+    m.write_health(path,dict(complete=True,observed_at_ms=now,common_covered_until_ms=now-1000))
+    assert m.healthy(path)
+    monkeypatch.setenv('EXECUTION_FACTS_DB_WRITE','true')
+    entered=asyncio.Event()
+    async def open_db():
+        entered.set()
+        if failure:raise OSError('database unavailable')
+        await asyncio.Event().wait()
+    monkeypatch.setattr(m,'_maybe_open_sink',open_db)
+    task=asyncio.create_task(m._run(SimpleNamespace(health_path=str(path))))
+    await entered.wait()
+    try:
+        assert not m.healthy(path)
+        row=__import__('json').loads(path.read_text())
+        assert row['complete'] is False and row['status']=='STARTING'
+        assert 'common_covered_until_ms' not in row
+    finally:
+        if failure:
+            with pytest.raises(OSError):await task
+        else:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):await task
+
+
+@pytest.mark.asyncio
+async def test_failed_startup_configuration_also_invalidates_prior_health(tmp_path,monkeypatch):
+    m=module();path=tmp_path/'health.json';now=int(m.time.time()*1000)
+    m.write_health(path,dict(complete=True,observed_at_ms=now,common_covered_until_ms=now-1000))
+    monkeypatch.delenv('EXECUTION_FACTS_DB_WRITE',raising=False)
+    with pytest.raises(RuntimeError,match='continuous_db_write_required'):
+        await m._run(SimpleNamespace(health_path=str(path)))
+    assert not m.healthy(path)
+
+
+def test_healthcheck_cli_never_mutates_report(tmp_path,monkeypatch):
+    m=module();path=tmp_path/'health.json';now=int(m.time.time()*1000)
+    m.write_health(path,dict(complete=True,observed_at_ms=now,common_covered_until_ms=now-1000))
+    before=path.read_bytes();mtime=path.stat().st_mtime_ns
+    monkeypatch.setattr('sys.argv',['collector','--healthcheck','--health-path',str(path)])
+    with pytest.raises(SystemExit) as result:m.main()
+    assert result.value.code==0
+    assert path.read_bytes()==before and path.stat().st_mtime_ns==mtime

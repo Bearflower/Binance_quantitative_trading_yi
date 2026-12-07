@@ -11,6 +11,8 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import hashlib
+from contextlib import asynccontextmanager
 
 from shared.accounting.account_cutover import account_cutover_ms, collection_window, coverage_watermark, FILL_SOURCES
 from shared.accounting.collector_recovery import verify_collector_ledger
@@ -40,6 +42,128 @@ _HISTORICAL_FILL_SYMBOL_SQL = """SELECT DISTINCT symbol FROM trading.execution_f
 _FILL_COVERAGE_SQL = """SELECT source,account_id,income_type,symbol,window_start_ms,
     covered_until_ms,page_complete,request_status FROM trading.execution_fact_cursor
     WHERE account_id=$1 AND symbol=$2 AND income_type IS NULL"""
+
+
+
+@asynccontextmanager
+async def collector_writer_lock(db, account_id, *, wait_seconds=0):
+    """All upgraded collector entry points share one account writer lease.
+
+    Deployment must stop legacy processes/host jobs which do not use this lock.
+    The session connection stays acquired until the bounded collection ends.
+    """
+    key = int.from_bytes(hashlib.sha256(('execution-facts-writer:'+account_id).encode()).digest()[:8],
+                         'big', signed=True)
+    budget = wait_seconds if wait_seconds > 0 else 5.0
+    deadline = asyncio.get_running_loop().time() + budget
+    manager = db.pool.acquire()
+    connection = await asyncio.wait_for(manager.__aenter__(), timeout=budget)
+    try:
+        while True:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise RuntimeError('execution_facts_writer_busy')
+            acquired = await asyncio.wait_for(
+                connection.fetchval('SELECT pg_try_advisory_lock($1::bigint)', key), timeout=remaining)
+            if acquired:
+                break
+            if wait_seconds <= 0:
+                raise RuntimeError('execution_facts_writer_busy')
+            await asyncio.sleep(min(.25, max(0, deadline-asyncio.get_running_loop().time())))
+        yield
+    finally:
+        try:
+            # Also unlock when a canceled SQL response leaves acquisition unknown.
+            await asyncio.wait_for(connection.execute('SELECT pg_advisory_unlock($1::bigint)', key), 2)
+        except BaseException:
+            if hasattr(connection, 'terminate'):
+                connection.terminate()
+            raise
+        finally:
+            await asyncio.wait_for(manager.__aexit__(None, None, None), 2)
+
+
+
+class CoveragePreservingSink:
+    """Keep a previously complete proof when a refresh fails or is shorter.
+
+    Used under the account writer lease. New failure cursors remain visible;
+    refreshing an existing completed key must not erase its proven prefix.
+    ExportResult still reports the new attempt failure independently.
+    """
+    def __init__(self, sink, *, replay_partial=True):
+        self.sink = sink
+        self.replay_partial = replay_partial
+        self.write_failed = False
+
+    def __getattr__(self, name):
+        return getattr(self.sink, name)
+
+    async def _write(self, method, facts):
+        try:
+            await getattr(self.sink, method)(facts)
+        except BaseException:
+            self.write_failed = True
+            raise
+
+    async def upsert_income(self, facts):
+        await self._write('upsert_income', facts)
+
+    async def upsert_fills(self, facts):
+        await self._write('upsert_fills', facts)
+
+    async def _load_strict(self, *args):
+        if hasattr(self.sink, 'db'):
+            # The legacy sink loader swallows DB read errors. A preservation
+            # decision must fail closed instead of treating that as no old proof.
+            from shared.execution_facts_sink import _SQL_CURSOR_LOAD, _cursor_from_row
+            row = await self.sink.db.fetch_one(_SQL_CURSOR_LOAD, *args)
+            return _cursor_from_row(row) if row is not None else None
+        return await self.sink.load_cursor(*args)
+
+    async def load_cursor(self, *args):
+        old = await self._load_strict(*args)
+        if not self.replay_partial and old is not None and not old.page_complete:
+            return None
+        return old
+
+    async def save_cursor(self, cursor):
+        old = await self._load_strict(cursor.source, cursor.account_id, cursor.income_type,
+                                      cursor.symbol, cursor.window_start_ms)
+        try:
+            if old is not None and old.page_complete and old.request_status == 'ok':
+                transient = getattr(cursor, '_known_transient_request_failure', False)
+                page_budget = cursor.request_status == 'partial'
+                shorter_success = (cursor.page_complete and cursor.request_status == 'ok'
+                    and cursor.covered_until_ms is not None and old.covered_until_ms is not None
+                    and old.covered_until_ms >= cursor.covered_until_ms)
+                if not self.write_failed and (transient or page_budget or shorter_success):
+                    return
+            await self.sink.save_cursor(cursor)
+        finally:
+            self.write_failed = False
+
+
+class CollectorExporter(ExecutionFactExporter):
+    """Tag only recognized transport/ban failures, never generic parser errors."""
+    async def _try_fetch_page(self, api_call_coro, **kwargs):
+        import aiohttp
+        from shared.binance_api import BinanceAPIError
+        transient = False
+        async def request():
+            nonlocal transient
+            try:
+                return await api_call_coro
+            except (asyncio.TimeoutError, aiohttp.ClientConnectionError):
+                transient = True
+                raise
+            except BinanceAPIError as exc:
+                transient = exc.code in (-1003, -1001)
+                raise
+        result = await super()._try_fetch_page(request(), **kwargs)
+        if transient and not isinstance(result, list):
+            result._known_transient_request_failure = True
+        return result
 
 
 def _windows(start_ms: int, end_ms: int):
@@ -174,8 +298,8 @@ async def _run(args) -> int:
         client, code = _build_client_from_env(read_only=True)
         if client is None:
             raise RuntimeError(f"币安客户端初始化失败，exit={code}")
-        exporter = ExecutionFactExporter(
-            account_id=args.account_id, api_client=client, sink=sink,
+        exporter = CollectorExporter(
+            account_id=args.account_id, api_client=client, sink=CoveragePreservingSink(sink),
             page_limit=args.page_limit, refresh_completed=True,
         )
         expected_account = os.environ.get("TRADE_ACCOUNT_ID", "default")
@@ -187,9 +311,10 @@ async def _run(args) -> int:
         start_ms, end_ms = collection_window(start_ms, end_ms, client.use_unified_account, cutover)
         if requested != (start_ms, end_ms) and args.start_ms is not None:
             raise ValueError("显式采集窗口跨越账户模式切点，请分两段采集")
-        report = await collect_window(
-            exporter, db, start_ms, end_ms, pause_seconds=args.pause_seconds,
-        )
+        async with collector_writer_lock(db, args.account_id, wait_seconds=30):
+            report = await collect_window(
+                exporter, db, start_ms, end_ms, pause_seconds=args.pause_seconds,
+            )
         report.update(account_mode="pm" if client.use_unified_account else "classic", cutover_ms=cutover)
         if recovery_pin:
             report["collector_recovery_sha256"] = recovery_pin

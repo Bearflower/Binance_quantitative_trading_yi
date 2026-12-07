@@ -1,0 +1,237 @@
+"""Single-writer native fact collector: bounded incremental 30-second cycles.
+
+This replaces the hourly process, never runs alongside uncoordinated old host
+jobs. Old CLI shares the same advisory lock. No fabricated cursor, dropped dormant
+symbol, or relaxed coverage gate. Existing native API client honors transport
+cooldowns; this process is not a distributed IP budget controller.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+from datetime import datetime, timezone
+import json
+import math
+import os
+from pathlib import Path
+import tempfile
+import time
+
+from scripts.collect_execution_facts import (
+    BEIJING, CoveragePreservingSink, collector_writer_lock,
+    CollectorExporter, _build_client_from_env, _maybe_open_sink, _maybe_close_sink,
+)
+from shared.accounting.account_cutover import (
+    account_cutover_ms, coverage_watermark, INCOME_SOURCES, FILL_SOURCES,
+)
+from shared.accounting.collector_recovery import verify_collector_ledger
+from shared.accounting.economic_ledger import income_windows
+from shared.accounting.equity_bridge import signed_spot_uid_sha256
+from shared.binance_account_mode import verify_trading_mode
+
+_CURSOR_SQL = '''SELECT source,account_id,income_type,symbol,window_start_ms,
+    covered_until_ms,page_complete,request_status FROM trading.execution_fact_cursor
+    WHERE account_id=$1 AND covered_until_ms >= $2'''
+_SYMBOL_SQL = '''SELECT symbol FROM trading.execution_fact_income
+    WHERE account_id=$1 AND event_time_utc >= $2 AND event_time_utc <= $3
+    UNION SELECT symbol FROM trading.execution_fact_fill
+    WHERE account_id=$1 AND trade_time_utc >= $2 AND trade_time_utc <= $3
+    UNION SELECT symbol FROM trading.trade_records
+    WHERE (account_id=$1 OR account_id IS NULL) AND executed_at >= $4 AND executed_at <= $5'''
+
+
+async def _symbols(db, account, start, target):
+    left, right = (datetime.fromtimestamp(t/1000, timezone.utc) for t in (start, target))
+    rows = await db.fetch_all(_SYMBOL_SQL, account, left, right,
+        left.astimezone(BEIJING).replace(tzinfo=None), right.astimezone(BEIJING).replace(tzinfo=None))
+    return sorted({str(row['symbol']) for row in rows if row.get('symbol')})
+
+
+def _streams(cutover, target, symbols):
+    return [(kind, None, left) for kind,left in income_windows(cutover,target)] + [
+        (None,symbol,cutover) for symbol in symbols]
+
+
+def _frontier(rows, account, stream, target):
+    kind,symbol,start=stream
+    return coverage_watermark(rows,account,start,target,
+        INCOME_SOURCES if kind else FILL_SOURCES,kind,symbol)
+
+
+def next_tick(previous, now, period):
+    return previous + max(1, math.floor((now-previous)/period)+1)*period
+
+
+async def collect_cycle(exporter, db, *, cutover_ms, target_ms, overlap_ms=60000,
+                        max_window_ms=604799999, rotation=0, cycle_seconds=25,
+                        stream_seconds=8, window_limits=None):
+    """Advance each stream from its real prefix, including inactive symbols."""
+    if not 0 < cutover_ms < target_ms or not 0 <= overlap_ms < max_window_ms:
+        raise ValueError('continuous_window_invalid')
+    if min(cycle_seconds,stream_seconds) <= 0:
+        raise ValueError('continuous_deadline_invalid')
+    account=exporter.account_id
+    started=time.monotonic(); deadline=started+cycle_seconds
+    symbols=await _symbols(db,account,cutover_ms,target_ms)
+    cursors=await db.fetch_all(_CURSOR_SQL,account,cutover_ms)
+    streams=_streams(cutover_ms,target_ms,symbols)
+    offset=rotation%len(streams)
+    ordered=streams[offset:]+streams[:offset]
+    attempts=[]
+    for stream in ordered:
+        remaining=deadline-time.monotonic()
+        if remaining<=0: break
+        kind,symbol,start=stream
+        frontier=_frontier(cursors,account,stream,target_ms)
+        retention_floor=target_ms-89*86400000
+        if frontier < retention_floor:
+            attempts.append(dict(income_type=kind,symbol=symbol,complete=False,
+                previous_covered_until_ms=frontier,error_type='NativeRetentionGap'))
+            continue
+        left=max(start,frontier-overlap_ms)
+        cap=(window_limits or {}).get((kind,symbol),max_window_ms)
+        # Backfill must make progress beyond the overlap even with a small cap.
+        left=max(start,retention_floor,frontier-min(overlap_ms,max(0,cap//2)))
+        right=min(target_ms,left+cap)
+        if frontier>=target_ms:
+            continue
+        attempt=dict(income_type=kind,symbol=symbol,previous_covered_until_ms=frontier,
+                     start_ms=left,end_ms=right)
+        tick=time.monotonic()
+        try:
+            # A narrowed retry cannot inherit a larger partial window's fromId.
+            getattr(exporter, '_cursor_store', {}).clear()
+            operation=(exporter.export_income(left,right,income_type=kind) if kind else
+                       exporter.export_fills(symbol,left,right))
+            result=await asyncio.wait_for(operation,timeout=min(stream_seconds,remaining))
+            attempt.update(complete=result.page_complete and not result.errors,
+                           row_count=len(result.records),error_count=len(result.errors))
+            if result.errors: attempt['error_type']='ExportErrors'
+            if (not result.page_complete and
+                    (not result.errors or getattr(getattr(result,'cursor',None),'request_status',None)=='partial')):
+                attempt['error_type']='IncompletePageBudget'
+        except Exception as exc:
+            attempt.update(complete=False,error_type=type(exc).__name__)
+        attempt['duration_ms']=round((time.monotonic()-tick)*1000)
+        attempts.append(attempt)
+    # New symbols discovered by this cycle's income must be in the health gate,
+    # even when the remaining deadline leaves their fill collection to next tick.
+    symbols=await _symbols(db,account,cutover_ms,target_ms)
+    rows=await db.fetch_all(_CURSOR_SQL,account,cutover_ms)
+    statuses=[]
+    for stream in _streams(cutover_ms,target_ms,symbols):
+        kind,symbol,left=stream
+        frontier=_frontier(rows,account,stream,target_ms)
+        statuses.append(dict(income_type=kind,symbol=symbol,covered_until_ms=frontier,
+                             lag_ms=target_ms-frontier))
+    common=min(r['covered_until_ms'] for r in statuses)
+    return dict(account_id=account,account_mode='classic',target_ms=target_ms,
+        observed_at_ms=int(time.time()*1000),common_covered_until_ms=common,
+        complete=common>=target_ms and all(r['complete'] for r in attempts),
+        required_symbols=symbols,streams=statuses,attempts=attempts,
+        cycle_duration_ms=round((time.monotonic()-started)*1000),
+        next_rotation=rotation+max(1,len(attempts)))
+
+
+def write_health(path, report):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent,mode='w',prefix='.health-',delete=False) as handle:
+        temporary=Path(handle.name)
+        try:
+            json.dump(report,handle,sort_keys=True,allow_nan=False)
+            handle.flush();os.fsync(handle.fileno())
+            os.replace(temporary,path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def healthy(path, now_ms=None):
+    try:
+        row=json.loads(Path(path).read_text())
+        now_ms=int(time.time()*1000) if now_ms is None else now_ms
+        return (row.get('complete') is True and type(row.get('observed_at_ms')) is int
+                and 0<=now_ms-row['observed_at_ms']<=90000
+                and type(row.get('common_covered_until_ms')) is int
+                and 0<=now_ms-row['common_covered_until_ms']<=120000)
+    except (OSError,ValueError,TypeError):
+        return False
+
+
+async def _run(args):
+    # A previous process's recent report cannot certify this process before its
+    # configuration, database and signed identity have been verified. This is
+    # synchronous and precedes every validation/await in the runtime entrypoint.
+    write_health(args.health_path, dict(complete=False, status='STARTING',
+        observed_at_ms=int(time.time()*1000)))
+    if os.environ.get('EXECUTION_FACTS_DB_WRITE','').lower() not in {'true','1','yes','on'}:
+        raise RuntimeError('continuous_db_write_required')
+    account=os.environ.get('TRADE_ACCOUNT_ID','default')
+    cutover=account_cutover_ms(account)
+    if not account.strip() or cutover is None:
+        raise ValueError('continuous_classic_cutover_required')
+    sink,db=await _maybe_open_sink();client=None
+    try:
+        client,code=_build_client_from_env(read_only=True)
+        if client is None or code or client.use_unified_account or client.testnet:
+            raise ValueError('continuous_classic_readonly_client_required')
+        async with collector_writer_lock(db,account,wait_seconds=30):
+            await verify_trading_mode(client)
+            uid=await signed_spot_uid_sha256(client,require_classic_trading=True)
+            if not isinstance(uid,str) or len(uid)!=64:
+                raise ValueError('continuous_uid_invalid')
+            pin=await verify_collector_ledger(client,db,account,cutover,int(time.time()*1000))
+        exporter=CollectorExporter(account_id=account,api_client=client,
+            sink=CoveragePreservingSink(sink,replay_partial=False),refresh_completed=True,
+            page_limit=1000,max_pages=args.max_pages)
+        rotation=0;scheduled=time.monotonic();limits={}
+        while True:
+            deferred=False
+            try:
+                async with collector_writer_lock(db,account):
+                    report=await asyncio.wait_for(collect_cycle(exporter,db,cutover_ms=cutover,
+                        target_ms=int(time.time()*1000)-1000,overlap_ms=args.overlap_ms,
+                        max_window_ms=args.max_window_ms,rotation=rotation,
+                        cycle_seconds=args.cycle_seconds,stream_seconds=args.stream_seconds,
+                        window_limits=limits),timeout=args.cycle_seconds)
+                rotation=report.pop('next_rotation')
+                for attempt in report['attempts']:
+                    if attempt.get('error_type')=='IncompletePageBudget':
+                        key=(attempt['income_type'],attempt['symbol'])
+                        limits[key]=max(1000,(attempt['end_ms']-attempt['start_ms'])//2)
+                report.update(uid_sha256=uid,collector_recovery_sha256=pin)
+            except Exception as exc:
+                deferred=isinstance(exc,RuntimeError) and str(exc)=='execution_facts_writer_busy'
+                rotation+=1
+                report=dict(account_id=account,complete=False,observed_at_ms=int(time.time()*1000),
+                            error_type=type(exc).__name__,deferred=deferred)
+            if not deferred:
+                write_health(args.health_path,report)
+            print(json.dumps(report,sort_keys=True),flush=True)
+            if args.once:return 0 if report['complete'] else 2
+            scheduled=next_tick(scheduled,time.monotonic(),args.interval_seconds)
+            await asyncio.sleep(max(0,scheduled-time.monotonic()))
+    finally:
+        if client is not None:await client.close()
+        await _maybe_close_sink(db)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--interval-seconds',type=float,default=30)
+    parser.add_argument('--cycle-seconds',type=float,default=25)
+    parser.add_argument('--stream-seconds',type=float,default=8)
+    parser.add_argument('--max-pages',type=int,default=2)
+    parser.add_argument('--max-window-ms',type=int,default=604799999)
+    parser.add_argument('--overlap-ms',type=int,default=60000)
+    parser.add_argument('--health-path',default='/app/logs/execution-facts-health.json')
+    parser.add_argument('--healthcheck',action='store_true')
+    parser.add_argument('--once',action='store_true')
+    args=parser.parse_args()
+    if args.healthcheck:raise SystemExit(0 if healthy(args.health_path) else 1)
+    if (args.interval_seconds<=0 or args.cycle_seconds<=0 or args.stream_seconds<=0
+            or args.max_pages<1 or not 0<=args.overlap_ms<args.max_window_ms<=604799999):
+        parser.error('invalid continuous collector bounds')
+    raise SystemExit(asyncio.run(_run(args)))
+
+
+if __name__=='__main__':main()

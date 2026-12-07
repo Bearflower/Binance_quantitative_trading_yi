@@ -35,10 +35,13 @@ def test_execution_facts_mode_builds_only_hrs():
     assert 'echo "should_build=false" >> "$GITHUB_OUTPUT"' in decision
 
 
-def test_collector_failure_exits_for_restart():
+def test_collector_runs_continuously_with_evidence_health():
     import yaml
 
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
     service = compose["services"]["execution-facts-collector"]
     assert service["restart"] == "unless-stopped"
-    assert service["command"][-1].endswith("done; exit 1")
+    assert service["command"] == ["python", "-m", "scripts.continuous_execution_facts"]
+    assert service["healthcheck"]["test"] == [
+        "CMD", "python", "-m", "scripts.continuous_execution_facts", "--healthcheck"]
+    assert service["healthcheck"]["interval"] == "30s"

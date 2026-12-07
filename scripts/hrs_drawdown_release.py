@@ -258,6 +258,9 @@ class ProductionOps:
         actual=run('docker','run','--rm','--network','none','--read-only','--entrypoint','sha256sum',ref,*['/app/'+p for p in expected])
         require({p.removeprefix('/app/'):h for h,p in (line.split() for line in actual.splitlines())}==expected,'candidate source hash mismatch')
         old=self.before[consumer['container']];body=clone_body(old,metadata['Id'],self.source,expected)
+        base_label=metadata['Config'].get('Labels',{}).get('codex.hrs_drawdown_budget.base_image')
+        require(base_label==self.manifest['services'][variant]['base_image'],'candidate reviewed base image label mismatch')
+        body['Labels']['codex.hrs_drawdown_budget.base_image']=base_label
         ident=create_container(consumer['container']+'-drawdown-ready-'+self.source[:8],body)
         self.created_ids.append(ident)
         write_private(self.state/(consumer['container']+'-staged.json'),dict(container_id=ident,image=ref,predecessor_id=old['Id'],body_sha256=digest(body)))

@@ -7,15 +7,20 @@ TRANSIENT_ATTRIBUTION = frozenset(('classic_native_watermark_stale', 'post_cutof
 FAILURE_DELAY_MS = 120000  # three minute-spaced observations
 RECOVERY_DELAY_MS = 60000  # two minute-spaced healthy observations
 DATA_ALERT_COOLDOWN_MS = 3600000
+TRANSIENT_RECOVERY_MS = 15 * 60000
+RECOVERY_MAX_GAP_MS = 120000
 
 
 def transient_failure(summary):
-    if summary.get('status') != 'BLOCKED_DATA' or summary.get('known_breach'):
+    if (summary.get('status') != 'BLOCKED_DATA' or summary.get('known_breach')
+            or (summary.get('income_attribution') or {}).get('rejected')):
         return False
     reasons = summary.get('reasons', [])
     if reasons == ['current_income_attribution_pending']:
         attribution = summary.get('income_attribution') or {}
         pending = attribution.get('pending', [])
+        if attribution.get('rejected'):
+            return False
         if any(not isinstance(r, str) for r in pending):
             return False
         details = set(pending)
@@ -60,12 +65,70 @@ def notification_signature(summary, *, details=None, symbols=None):
     return json.dumps(parts,sort_keys=True)
 
 
+
+def _account(summary):
+    return summary.get('account_id') or summary.get('account_identity') or 'default'
+
+
+def _healthy_summary(summary):
+    attribution = summary.get('income_attribution') or {}
+    return (summary.get('status') in HEALTHY and not summary.get('known_breach')
+            and not summary.get('reasons') and not summary.get('unresolved_sampling_gap_through_ms')
+            and not attribution.get('pending') and not attribution.get('rejected')
+            and not attribution.get('reason') and attribution.get('ready') is not False
+            and summary.get('financial_evidence_verified') is not False
+            and summary.get('capture_available') is not False
+            and summary.get('latest_capture_available') is not False)
+
+
+def _reset_transient_recovery(record):
+    record.update(recovery_first_ms=None, recovery_last_observed_ms=None,
+                  recovery_last_as_of_ms=None)
+
+
+def _transient_recovery_ready(record, summary, now_ms, account):
+    """A persisted fifteen-minute run of fresh, distinct observations.
+
+    A restart preserves progress only when the next observation remains within
+    the continuity bound. Wall-clock elapsed time alone never proves recovery.
+    """
+    as_of = summary.get('as_of_ms')
+    if (not _healthy_summary(summary)
+            or not isinstance(summary.get('account_id'), str) or not summary['account_id'].strip()
+            or _account(summary) != account
+            or type(as_of) is not int or not 0 <= now_ms-as_of <= RECOVERY_MAX_GAP_MS):
+        _reset_transient_recovery(record)
+        return False
+    last = record.get('recovery_last_observed_ms')
+    last_as_of = record.get('recovery_last_as_of_ms')
+    if (last is not None and (now_ms <= last or now_ms-last > RECOVERY_MAX_GAP_MS)
+            or last_as_of is not None and as_of <= last_as_of):
+        _reset_transient_recovery(record)
+        # The repeated/stale observation cannot seed a fresh recovery interval.
+        if last_as_of is not None and as_of <= last_as_of:
+            return False
+    if record.get('recovery_first_ms') is None:
+        record['recovery_first_ms'] = now_ms
+    record.update(recovery_last_observed_ms=now_ms, recovery_last_as_of_ms=as_of)
+    return now_ms-record['recovery_first_ms'] >= TRANSIENT_RECOVERY_MS
+
+
 def advance(previous, summary, signature, now_ms):
     """Return checkpoint and optional event; only delivered() acknowledges sends."""
     state = deepcopy(previous)
     state['version'] = 1
-    if summary.get('status') in HEALTHY and not summary.get('known_breach'):
+    if state.get('active_alert') and state.get('alert_transient'):
+        state['transient_episode_open'] = True
+    if (summary.get('status') in HEALTHY and not summary.get('known_breach')
+            and not _healthy_summary(summary)):
+        _reset_transient_recovery(state)
+        state.update(healthy_count=0, first_healthy_ms=None)
+        return state, None
+    if _healthy_summary(summary):
         state.update(failure_count=0, first_failure_ms=None)
+        if state.get('active_alert') and (state.get('alert_transient') or state.get('transient_episode_open')):
+            ready = _transient_recovery_ready(state, summary, now_ms, state.get('alert_account', 'default'))
+            return state, 'recovery' if ready else None
         first = state.get('first_healthy_ms')
         if first is None or now_ms < first:
             state.update(first_healthy_ms=now_ms, healthy_count=0)
@@ -74,7 +137,9 @@ def advance(previous, summary, signature, now_ms):
                 and now_ms-state['first_healthy_ms'] >= RECOVERY_DELAY_MS):
             return state, 'recovery'
         return state, None
+    _reset_transient_recovery(state)
     state.update(healthy_count=0, first_healthy_ms=None)
+    state['observation_account'] = _account(summary)
     first = state.get('first_failure_ms')
     if first is None or now_ms < first:
         state.update(first_failure_ms=now_ms, failure_count=0)
@@ -100,11 +165,13 @@ def delivered(previous, event, signature, now_ms):
     state = deepcopy(previous)
     if event == 'fault':
         state.update(active_alert=True, alert_signature=signature,
-                     alert_transient=bool(state.get('transient')))
+                     alert_transient=bool(state.get('transient')),
+                     alert_account=state.get('observation_account', 'default'))
+        state['transient_episode_open'] = bool(state.get('transient_episode_open') or state.get('transient'))
         if state.get('transient'):
             state['last_data_alert_ms'] = now_ms
     elif event == 'recovery':
-        state.update(active_alert=False, alert_signature=None)
+        state.update(active_alert=False, alert_signature=None, transient_episode_open=False)
     else:
         raise ValueError('unknown risk incident event')
     state['last_delivered_ms'] = now_ms
@@ -217,7 +284,7 @@ def advance_events(previous, summary, now_ms):
     """Pure event-set transition; persist returned state before sending notices.
 
     A missing observation is not evidence of recovery. Recovery currently requires
-    two fully healthy, fresh observations, so a partial repair never announces
+    stable fresh observations (fifteen minutes for transient issues), so a partial repair never announces
     that the account recovered while other evidence remains blocked.
     """
     state = migrate_v1(previous, summary)
@@ -226,7 +293,7 @@ def advance_events(previous, summary, now_ms):
     capture_available = (summary.get('capture_available') is not False
         and summary.get('latest_capture_available') is not False
         and not any(str(r).startswith('classic_risk_collection_failed:') for r in summary.get('reasons', [])))
-    healthy = summary.get('status') in HEALTHY and not current and capture_available
+    healthy = _healthy_summary(summary) and not current and capture_available
     events = []
     for identity, issue in current.items():
         record = incidents.get(identity)
@@ -237,6 +304,7 @@ def advance_events(previous, summary, now_ms):
         first = record.get('first_failure_ms')
         if first is None or now_ms < first:
             record.update(first_failure_ms=now_ms, failure_count=0)
+        _reset_transient_recovery(record)
         record.update(last_seen_ms=now_ms, healthy_count=0, first_healthy_ms=None)
         record['failure_count'] += 1
         if record.get('fault_delivered'):
@@ -259,9 +327,14 @@ def advance_events(previous, summary, now_ms):
         record.update(failure_count=0, first_failure_ms=None)
         account = summary.get('account_id') or summary.get('account_identity') or 'default'
         if not healthy or record.get('account', account) != account:
+            _reset_transient_recovery(record)
             record.update(healthy_count=0, first_healthy_ms=None)
             continue
         if not record.get('fault_delivered') or record.get('recovery_delivered'):
+            continue
+        if record.get('transient'):
+            if _transient_recovery_ready(record, summary, now_ms, record.get('account', 'default')):
+                events.append(dict(record, kind='recovery'))
             continue
         first = record.get('first_healthy_ms')
         if first is None or now_ms < first:
@@ -269,6 +342,13 @@ def advance_events(previous, summary, now_ms):
         record['healthy_count'] = record.get('healthy_count', 0) + 1
         if record['healthy_count'] >= 2 and now_ms-record['first_healthy_ms'] >= RECOVERY_DELAY_MS:
             events.append(dict(record, kind='recovery'))
+    recovering = {event['incident_id'] for event in events if event['kind'] == 'recovery'}
+    if any(record.get('transient') and record.get('fault_delivered')
+           and not record.get('recovery_delivered') and identity not in recovering
+           for identity, record in incidents.items()):
+        # The caller aggregates recovery as an account-level message. Do not
+        # announce it while an acknowledged transient episode is still open.
+        events = [event for event in events if event['kind'] != 'recovery']
     return state, events
 
 
