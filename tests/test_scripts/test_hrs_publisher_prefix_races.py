@@ -12,7 +12,7 @@ import asyncpg
 import pytest
 import pytest_asyncio
 
-from scripts.hrs_entry_protocol_publish import _counts_sql
+from scripts.hrs_entry_protocol_publish import _counts_sql, _observation_counts
 
 DSN=os.getenv('HRS_PUBLISHER_TEST_DSN','')
 if DSN:
@@ -54,6 +54,49 @@ async def counts(conn):
 
 async def fence(conn):
     await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('default',7183))")
+
+
+async def observation_counts(conn):
+    class SQL:
+        def query_json(self, sql):
+            return sql
+    return json.loads(await conn.fetchval(_observation_counts(SQL(), 'default')))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('key', ['facts', 'admissions', 'events'])
+async def test_observation_read_before_fence_detects_low_id_late_append(connections, key):
+    reader, writer, _ = connections
+    table = TABLES[key]
+    await reader.execute(f"INSERT INTO trading.{table}(id,account_id,kind) VALUES(1000,'default','capture_boundary')")
+    # The expensive observation SELECT can finish without the account fence.
+    original = await observation_counts(reader)
+    async with writer.transaction():
+        await fence(writer)
+        await writer.execute(f"INSERT INTO trading.{table}(id,account_id,kind) VALUES(1,'default',$1)",
+                             'capture_boundary' if key == 'facts' else 'continuity_gap')
+    async with reader.transaction():
+        await fence(reader)
+        current = await observation_counts(reader)
+        assert current[key] == original[key] + 1
+        assert await reader.fetchval(f'SELECT max(id) FROM trading.{table}') == 1000
+        # A mismatching prefix must be retried before inspecting Docker.
+        assert current != original
+
+
+@pytest.mark.asyncio
+async def test_observation_prefix_ignores_unrelated_facts_and_other_accounts(connections):
+    reader, writer, _ = connections
+    original = await observation_counts(reader)
+    async with writer.transaction():
+        await fence(writer)
+        for key, table in TABLES.items():
+            await writer.execute(f"INSERT INTO trading.{table}(account_id,kind) VALUES('other','capture_boundary')")
+            if key not in ('admissions', 'events'):
+                await writer.execute(f"INSERT INTO trading.{table}(account_id,kind) VALUES('default','intent')")
+    async with reader.transaction():
+        await fence(reader)
+        assert await observation_counts(reader) == original
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('key',list(TABLES))

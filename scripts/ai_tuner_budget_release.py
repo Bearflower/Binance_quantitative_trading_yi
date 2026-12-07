@@ -108,6 +108,17 @@ def use_risk_evidence_plan():
                    'scripts/deploy_full_regression.py','scripts/full_regression_build.py')
 
 
+def use_timing_grid_plan():
+    global TARGETS, PLAN_PATH, BUNDLE_FILES
+    use_risk_evidence_plan()
+    paths = ('ai_tuner/engine/request_budget.py','ai_tuner/adapters/grid_adapter.py')
+    TARGETS = {name:(container,paths,repo) for name,(container,_,repo) in TARGETS.items()}
+    PLAN_PATH = Path('deployment/timing-grid/plan.json')
+    BUNDLE_FILES = (str(PLAN_PATH),'scripts/ai_tuner_budget_release.py',*paths,*AUDIT_FILES,
+                   'deployment/daily-dec5/activate.py','deployment/ai-tuner-risk-alerts/activate.py',
+                   'scripts/deploy_full_regression.py','scripts/full_regression_build.py')
+
+
 RISK_OBSERVATION_PLAN = Path('deployment/risk-observation-shadow/plan.json')
 RISK_OBSERVATION_NEW_FILE = 'ai_tuner/monitor/classic_observation.py'
 
@@ -371,6 +382,10 @@ def validate_plan(doc):
             # This service carries monitor sources, but does not run the AI scheduler.
             # Compile both; import the dependency-free notification module.
             modules = ['ai_tuner.monitor.risk_incidents']
+        if row['name'] == 'hrs' and PLAN_PATH == Path('deployment/timing-grid/plan.json'):
+            # HRS carries these AI sources but has no AI scheduler/runtime packages.
+            # Both files still compile and hash-check; its real HRS startup is verified.
+            modules = []
         if row['name'] == 'hrs' and not UID_PROFILE and not DIAGNOSTIC_PROFILE:
             modules = []
         require(row.get('modules') == modules, 'import scope mismatch')
@@ -828,6 +843,23 @@ class Release:
             time.sleep(2)
         raise ReleaseError('candidate healthcheck timed out')
 
+    def healthy_predecessor(self, baseline):
+        """Accept recorded history, but reject any new runtime transition."""
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            current = inspect(baseline['Id'])
+            require(current['Id'] == baseline['Id'] and current['Image'] == baseline['Image']
+                    and current['State']['Running'] and not current['State']['OOMKilled']
+                    and current['RestartCount'] == baseline['RestartCount']
+                    and current['State']['StartedAt'] == baseline['State']['StartedAt'],
+                    'predecessor exited, restarted or changed identity')
+            health = current['State'].get('Health', {}).get('Status')
+            if health == 'healthy':
+                return current
+            require(health != 'unhealthy', 'predecessor unhealthy')
+            time.sleep(2)
+        raise ReleaseError('predecessor healthcheck timed out')
+
     def hrs_support(self):
         if not hasattr(self, '_hrs_support'):
             spec = importlib.util.spec_from_file_location('diagnostic_daily_guard', self.bundle/'deployment/daily-dec5/activate.py')
@@ -918,11 +950,18 @@ print(json.dumps({'health':health,'quotes':quotes}))
         value = policy['Name'] or 'no'
         if value == 'on-failure' and policy['MaximumRetryCount']:
             value += ':' + str(policy['MaximumRetryCount'])
-        run('docker', 'update', '--restart=' + value, old['Id'])
-        if not inspect(old['Id'])['State']['Running']:
+        baseline = inspect(old['Id'])
+        if baseline['State']['Running']:
+            require(baseline['RestartCount'] == old['RestartCount']
+                    and baseline['State']['StartedAt'] == old['State']['StartedAt'],
+                    'predecessor runtime changed before rollback')
+        else:
+            run('docker', 'update', '--restart=no', old['Id'])
             run('docker', 'start', old['Id'])
-        restored = self.healthy(old['Id'])
+            baseline = inspect(old['Id'])
+        restored = self.healthy_predecessor(baseline)
         require(restored['Id'] == row['old_id'] and restored['Image'] == row['old_image'], 'rollback identity mismatch')
+        run('docker', 'update', '--restart=' + value, old['Id'])
 
     def reconcile_rollback(self, staged, failures):
         ids = run('docker', 'ps', '-aq').split()
@@ -1116,11 +1155,14 @@ def main():
     profiles.add_argument('--risk-evidence-notices', action='store_true')
     profiles.add_argument('--risk-observation-shadow', action='store_true')
     profiles.add_argument('--uid-reconnect', action='store_true')
+    profiles.add_argument('--timing-grid', action='store_true')
     args = parser.parse_args()
     if args.uid_prewarm:
         use_uid_prewarm_plan()
     elif args.risk_observation_shadow:
         use_risk_observation_shadow_plan()
+    elif args.timing_grid:
+        use_timing_grid_plan()
     elif args.uid_reconnect:
         use_uid_reconnect_plan()
     elif args.risk_evidence_notices:

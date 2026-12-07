@@ -343,3 +343,94 @@ def test_nested_priority_scopes_cannot_extend_deadline():
             assert m._REQUEST_PRIORITY.get() == m.OBSERVATION_PRIORITY
         assert m._REQUEST_PRIORITY.get() == m.BACKGROUND_PRIORITY
     assert m._REQUEST_DEADLINE.get() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('client_id',['test-id','test/a:b-c'])
+async def test_signed_get_reconnects_are_signed_after_connection_not_just_admission(monkeypatch,client_id):
+    import aiohttp,hashlib,hmac
+    from aiohttp import web,TraceConfig
+    from urllib.parse import urlencode
+    m=load();clock=[1700000000.0];calls=[]
+    async def handle(request):
+        p=dict(request.query);signature=p.pop('signature');calls.append(p)
+        raw=request.raw_path.split('?',1)[1].rsplit('&signature=',1)[0]
+        assert signature==hmac.new(b'secret',raw.encode(),hashlib.sha256).hexdigest()
+        if int(clock[0]*1000)-int(p['timestamp'])>5000:return web.json_response({'code':-1021,'msg':'Timestamp outside recvWindow'},status=400)
+        return web.json_response({'ok':True})
+    app=web.Application();app.router.add_get('/fapi/v1/order',handle)
+    runner=web.AppRunner(app);await runner.setup();site=web.TCPSite(runner,'127.0.0.1',0);await site.start()
+    url=f'http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}'
+    client=m.BudgetedReadOnlyBinanceClient('key','secret',base_url=url,use_unified_account=False)
+    monkeypatch.setattr(m.binance_api.time,'time',lambda:clock[0])
+    # Inject a real reconnect delay on the session created by the implementation.
+    await client._init_session()
+    trace=TraceConfig()
+    async def reconnect(*args):clock[0]+=6
+    trace.on_connection_create_end.append(reconnect);trace.freeze()
+    client.session._trace_configs.append(trace)
+    try:
+        result=await client._request_once('GET','/fapi/v1/order',{'symbol':'ETHUSDT','origClientOrderId':client_id})
+        assert result=={'ok':True} and len(calls)==1
+        assert int(calls[0].get('recvWindow',5000))<=5000
+    finally:await client.close();await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_timestamp_rejection_diagnostics_are_safe_and_original_error_still_raises(monkeypatch):
+    from aiohttp import web
+    from unittest.mock import Mock
+    import json
+    m=load();sink=Mock();monkeypatch.setattr(m.logger,'info',sink)
+    async def reject(request):return web.json_response({'code':-1021,'msg':'Timestamp outside recvWindow'},status=400)
+    app=web.Application();app.router.add_get('/fapi/v1/order',reject)
+    runner=web.AppRunner(app);await runner.setup();site=web.TCPSite(runner,'127.0.0.1',0);await site.start()
+    url=f'http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}'
+    client=m.BudgetedReadOnlyBinanceClient('private-api-key','private-secret',base_url=url,use_unified_account=False)
+    try:
+        with pytest.raises(m.BinanceAPIError) as caught:
+            await client._request_once('GET','/fapi/v1/order',{'origClientOrderId':'private-order-id'})
+        assert caught.value.code==-1021
+        diag=[c for c in sink.call_args_list if c.args[0]=='签名GET时间窗拒绝诊断'];assert len(diag)==1
+        fields=diag[0].kwargs
+        assert fields['endpoint']=='/fapi/v1/order' and fields['signed_age_ms'] is not None
+        text=json.dumps(fields)
+        assert all(secret not in text for secret in ('private-api-key','private-secret','private-order-id','signature','timestamp='))
+    finally:await client.close();await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_timing_repair_leaves_post_signing_and_transport_order_unchanged(monkeypatch):
+    from aiohttp import web,TraceConfig
+    m=load();clock=[1700000000.0];seen=[]
+    async def handler(request):seen.append(dict(request.query));return web.json_response({'ok':True})
+    app=web.Application();app.router.add_post('/probe',handler)
+    runner=web.AppRunner(app);await runner.setup();site=web.TCPSite(runner,'127.0.0.1',0);await site.start()
+    url=f'http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}'
+    client=m.BudgetedBinanceClient('key','secret',base_url=url,use_unified_account=False)
+    monkeypatch.setattr(m.binance_api.time,'time',lambda:clock[0]);await client._init_session()
+    trace=TraceConfig()
+    async def reconnect(*args):clock[0]+=6
+    trace.on_connection_create_end.append(reconnect);trace.freeze();client.session._trace_configs.append(trace)
+    try:
+        assert await client._request_once('POST','/probe',{'symbol':'ETHUSDT'})=={'ok':True}
+        assert int(seen[0]['timestamp'])==1700000000000
+    finally:await client.close();await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('signed',[False,True])
+async def test_get_redirect_without_query_cannot_forward_api_key_to_other_origin(signed):
+    from aiohttp import web
+    m=load();received=[]
+    async def target(request):received.append(dict(request.headers));return web.json_response({'ok':True})
+    app2=web.Application();app2.router.add_get('/target',target);r2=web.AppRunner(app2);await r2.setup();s2=web.TCPSite(r2,'127.0.0.1',0);await s2.start()
+    target_url=f'http://127.0.0.1:{s2._server.sockets[0].getsockname()[1]}/target'
+    async def redirect(request):raise web.HTTPFound(target_url)
+    app1=web.Application();app1.router.add_get('/source',redirect);r1=web.AppRunner(app1);await r1.setup();s1=web.TCPSite(r1,'127.0.0.1',0);await s1.start()
+    source_url=f'http://127.0.0.1:{s1._server.sockets[0].getsockname()[1]}'
+    client=m.BudgetedReadOnlyBinanceClient('dummy-private-key','dummy-secret',base_url=source_url,use_unified_account=False)
+    try:
+        with pytest.raises(ValueError):await client._request_once('GET','/source',signed=signed)
+        assert received==[]
+    finally:await client.close();await r1.cleanup();await r2.cleanup()

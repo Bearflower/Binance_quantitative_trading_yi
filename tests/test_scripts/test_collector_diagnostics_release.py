@@ -291,7 +291,7 @@ def test_funding_rollback_protects_healthy_capture_without_blocking_known_failur
     monkeypatch.setattr(r,'inspect',lambda ident:objects[ident]);monkeypatch.setattr(r,'run',run)
     monkeypatch.setattr(r,'funding_cutover_window',lambda now:True)
     monkeypatch.setattr(r,'verify_funding_cutover',lambda:calls.append(('funding_gate',)))
-    release.healthy=lambda ident:objects[ident]
+    release.healthy_predecessor=lambda baseline:objects[baseline['Id']]
     if gate is None:
         with pytest.raises(r.ReleaseError,match='health evidence'):release.rollback(row,old,new['Id'])
         assert not calls
@@ -428,3 +428,76 @@ def test_uid_reconnect_prepare_patches_each_pinned_base_and_checks_derived_hash(
     assert (tmp_path/'ok/app'/path).read_text()==after
     row['expected_hashes'][path]='0'*64
     with pytest.raises(r.ReleaseError,match='patched output'):r.prepare('ai-tuner',tmp_path/'bad','a'*40,'00000101')
+
+
+def test_timing_grid_profile_is_two_services_two_files_and_preserves_hrs_guards():
+    r=load();assert hasattr(r,'use_timing_grid_plan')
+    r.use_timing_grid_plan();doc=r.read_plan(ROOT/r.PLAN_PATH)
+    assert r.DIAGNOSTIC_PROFILE and set(r.TARGETS)=={'ai-tuner','hrs'}
+    paths={'ai_tuner/engine/request_budget.py','ai_tuner/adapters/grid_adapter.py'}
+    for row in doc['targets']:
+        assert set(row['files'])==paths and row['environment']=={}
+        if row['name']=='hrs':assert row['modules']==[]
+        else:assert len(row['modules'])==2
+    assert 'deployment/daily-dec5/activate.py' in r.BUNDLE_FILES
+
+
+@pytest.mark.parametrize('change,accepted',[({},True),({'RestartCount':3},False),({'State':{'StartedAt':'changed'}},False),({'State':{'OOMKilled':True}},False)])
+def test_rollback_old_runtime_accepts_recorded_restart_history_but_rejects_new_events(monkeypatch,change,accepted):
+    r=load();release=object.__new__(r.Release);assert hasattr(release,'healthy_predecessor')
+    before=dict(Id='a'*64,Image='sha256:'+'b'*64,RestartCount=2,
+                State=dict(Running=True,OOMKilled=False,StartedAt='previous-start',Health={'Status':'healthy'}))
+    now=copy.deepcopy(before)
+    for key,value in change.items():
+        if key=='State':now[key].update(value)
+        else:now[key]=value
+    monkeypatch.setattr(r,'inspect',lambda ident:now)
+    if accepted:assert release.healthy_predecessor(before)['RestartCount']==2
+    else:
+        with pytest.raises(r.ReleaseError):release.healthy_predecessor(before)
+
+
+def test_old_rollback_restart_during_health_wait_is_not_hidden(monkeypatch):
+    r=load();release=object.__new__(r.Release);assert hasattr(release,'healthy_predecessor')
+    before=dict(Id='a'*64,Image='sha256:'+'b'*64,RestartCount=2,
+                State=dict(Running=True,OOMKilled=False,StartedAt='previous-start',Health={'Status':'starting'}))
+    after=copy.deepcopy(before);after['RestartCount']=3;after['State']['Health']['Status']='healthy'
+    states=iter([before,after]);monkeypatch.setattr(r,'inspect',lambda ident:next(states));monkeypatch.setattr(r.time,'sleep',lambda delay:None)
+    with pytest.raises(r.ReleaseError):release.healthy_predecessor(before)
+
+
+@pytest.mark.parametrize('restarts,accepted',[(2,True),(3,False)])
+def test_running_predecessor_rollback_preserves_historical_restart_baseline(monkeypatch,restarts,accepted):
+    import copy
+    r=load();release=object.__new__(r.Release);release.source='f'*40
+    old={'Id':'a'*64,'Image':'sha256:'+'b'*64,'Name':'/ai-tuner','RestartCount':2,
+         'State':{'Running':True,'OOMKilled':False,'StartedAt':'previous','Health':{'Status':'healthy'}},
+         'HostConfig':{'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0}}}
+    current=copy.deepcopy(old);current['RestartCount']=restarts
+    new={'Id':'c'*64,'Name':'/candidate','State':{'Running':False}}
+    objects={old['Id']:current,new['Id']:new};calls=[]
+    monkeypatch.setattr(r,'inspect',lambda ident:objects[ident])
+    monkeypatch.setattr(r,'run',lambda *args,**kw:calls.append(args))
+    row={'name':'ai-tuner','container':'ai-tuner','old_id':old['Id'],'old_image':old['Image']}
+    if accepted:release.rollback(row,old,new['Id'])
+    else:
+        with pytest.raises(r.ReleaseError,match='runtime changed'):release.rollback(row,old,new['Id'])
+    assert not any(call[:2]==('docker','start') for call in calls)
+
+
+def test_stopped_predecessor_rollback_disables_restart_until_health_verified(monkeypatch):
+    r=load();release=object.__new__(r.Release);release.source='f'*40
+    old={'Id':'a'*64,'Image':'sha256:'+'b'*64,'Name':'/ai-tuner','RestartCount':2,
+         'State':{'Running':False},'HostConfig':{'RestartPolicy':{'Name':'unless-stopped','MaximumRetryCount':0}}}
+    new={'Id':'c'*64,'Name':'/candidate','State':{'Running':False}}
+    objects={old['Id']:old,new['Id']:new};calls=[]
+    monkeypatch.setattr(r,'inspect',lambda ident:objects[ident])
+    def run(*args,**kw):
+        calls.append(args)
+        if args[:2]==('docker','start'):old['State']['Running']=True
+    monkeypatch.setattr(r,'run',run)
+    def healthy(baseline):
+        calls.append(('health',baseline['Id']));return baseline
+    release.healthy_predecessor=healthy
+    release.rollback({'name':'ai-tuner','container':'ai-tuner','old_id':old['Id'],'old_image':old['Image']},old,new['Id'])
+    assert calls.index(('docker','update','--restart=no',old['Id'])) < calls.index(('docker','start',old['Id'])) < calls.index(('health',old['Id'])) < calls.index(('docker','update','--restart=unless-stopped',old['Id']))

@@ -597,7 +597,7 @@ class GridAdapter(BaseAdapter):
         kline_url = self._get_kline_service_url()
         if not kline_url:
             logger.error(
-                "K线数据源不可用：PostgreSQL和K线服务均不可用",
+                "历史K线窗口不完整且未配置降级服务，回测阻断",
                 strategy_id=self.strategy_id,
             )
             return []
@@ -619,18 +619,37 @@ class GridAdapter(BaseAdapter):
                     error=str(e),
                 )
 
-        logger.error("所有K线数据源均不可用，无法执行回测")
+        logger.error("历史K线未覆盖所需完整窗口，回测阻断",
+                     expected_hours=int((week_end-week_start).total_seconds()/3600),
+                     pg_count=len(klines or []), strategy_id=self.strategy_id)
         return []
 
     @staticmethod
+    def _kline_utc(value):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=BEIJING)
+        return value.astimezone(timezone.utc)
+
+    @staticmethod
     def _covers_hours(bars, start, end):
-        expected_count = int((end - start).total_seconds() // 3600)
-        if expected_count <= 0 or len(bars or []) != expected_count:
+        start, end = (GridAdapter._kline_utc(t) for t in (start, end))
+        seconds = (end-start).total_seconds()
+        expected_count = int(seconds // 3600)
+        if seconds <= 0 or seconds % 3600 or len(bars or []) != expected_count:
             return False
         for index, bar in enumerate(bars):
             expected = start + timedelta(hours=index)
             value = bar.get("open_time")
-            if value != expected and value != int(expected.timestamp() * 1000):
+            if isinstance(value, datetime):
+                value = GridAdapter._kline_utc(value)
+            elif type(value) is int:
+                try:
+                    value = datetime.fromtimestamp(value/1000, timezone.utc)
+                except (ValueError, OverflowError, OSError):
+                    return False
+            else:
+                return False
+            if value != expected:
                 return False
         return True
 
@@ -652,12 +671,14 @@ class GridAdapter(BaseAdapter):
         try:
             query = """
                 SELECT open_time, open_price, high_price, low_price, close_price, volume
-                FROM kline_ethusdt_1h
+                FROM btc_eth.kline_ethusdt_1h
                 WHERE open_time >= $1
                   AND open_time < $2
                 ORDER BY open_time ASC
             """
-            rows = await self.db_manager.fetch_all(query, week_start, week_end)
+            # Business weeks are Beijing wall time; stored naive candle times are UTC.
+            left, right = (self._kline_utc(t).replace(tzinfo=None) for t in (week_start, week_end))
+            rows = await self.db_manager.fetch_all(query, left, right)
             if not rows:
                 logger.warning(
                     "PostgreSQL K线表无数据",
@@ -840,7 +861,8 @@ class GridAdapter(BaseAdapter):
         """
         import aiohttp
 
-        hours_needed = int((week_end - week_start).total_seconds() / 3600) + 24
+        left, right = (self._kline_utc(t) for t in (week_start, week_end))
+        hours_needed = int((right-left).total_seconds() / 3600) + 24
         if hours_needed > 100:
             logger.warning("latest 接口无法覆盖历史窗口", symbol=symbol)
             return []
@@ -871,15 +893,19 @@ class GridAdapter(BaseAdapter):
 
                 bars = self._convert_kline_rows(klines_data)
                 return [bar for bar in bars if isinstance(bar["open_time"], int)
-                        and week_start.timestamp() * 1000 <= bar["open_time"] < week_end.timestamp() * 1000]
+                        and left.timestamp() * 1000 <= bar["open_time"] < right.timestamp() * 1000]
 
     @staticmethod
     def _convert_kline_rows(rows: List[Any]) -> List[Dict[str, Any]]:
         """将数据库行或API响应转换为统一的K线字典格式"""
         klines = []
         for row in rows:
+            stamp = row.get("open_time") if isinstance(row, dict) else getattr(row, "open_time", None)
+            if isinstance(stamp, datetime):
+                # PG timezone-free timestamps describe UTC, unlike business window inputs.
+                stamp = stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
             klines.append({
-                "open_time": row.get("open_time") if isinstance(row, dict) else getattr(row, "open_time", None),
+                "open_time": stamp,
                 "open": float(row.get("open_price", 0) if isinstance(row, dict) else getattr(row, "open_price", 0)),
                 "high": float(row.get("high_price", 0) if isinstance(row, dict) else getattr(row, "high_price", 0)),
                 "low": float(row.get("low_price", 0) if isinstance(row, dict) else getattr(row, "low_price", 0)),

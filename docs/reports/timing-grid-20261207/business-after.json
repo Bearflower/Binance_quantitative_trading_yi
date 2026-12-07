@@ -1,0 +1,29 @@
+{
+  "checked_at": "2026-12-07T02:02:16.002938+00:00",
+  "read_only": true,
+  "bars": 167,
+  "warmup": 24,
+  "complete": true,
+  "first_time": "2026-11-29 16:00:00+00:00",
+  "last_time": "2026-12-06 14:00:00+00:00",
+  "production_backtest_executed": false,
+  "policy_revision": 3,
+  "receipt_sha256": "06ec701285f2c49f28fb34e6a150948bbc7df9897906f6a21ffc58bfe125cfc1",
+  "risk_limits": [
+    "0.05",
+    "0.03",
+    "0.06"
+  ],
+  "hrs_gate": {
+    "daily_latched": false,
+    "rolling_latched": true,
+    "rolling_latch_scope": "inception_segment",
+    "history_acceptance_revision": 3
+  },
+  "risk": {
+    "status": "VERIFIED_WITH_ACCEPTED_HISTORY",
+    "reasons": [],
+    "max_drawdown_ratio": "0.009419684559387575174846349328",
+    "as_of_ms": 1796608903385
+  }
+}
