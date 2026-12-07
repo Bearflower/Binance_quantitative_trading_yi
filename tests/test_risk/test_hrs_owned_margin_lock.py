@@ -11,6 +11,7 @@ from strategies.hrs.margin_budget import HRS_OWNED
 from strategies.hrs.risk_budget import FLOOR
 from tests.test_risk.test_hrs_scoped_slots import runtime, pytestmark
 from tests.test_risk.test_hrs_min_order_lock import enable,attach_financial_receipt,plan,proposal
+from tests.test_strategies.test_hrs_min_order_http import financial_entry_capture
 
 
 async def enable_owned(r, **fields):
@@ -58,6 +59,9 @@ async def test_foreign_margin_exceeding_quota_allows_minimum_and_nested_decision
     assert decision.quantity==decision.minimum_quantity
     monkeypatch.setenv('TRADE_ACCOUNT_ID','test')
     assert await entry_allowed(SimpleNamespace(db=SimpleNamespace(pool=r.pool)),'hrs',risk_decision=decision,quantity=decision.quantity)
+    import shared.order_submission_authorization as transport_authorization
+    final_authorizer=AsyncMock(wraps=transport_authorization.authorize_submission)
+    monkeypatch.setattr(transport_authorization,'authorize_submission',final_authorizer)
     client=BinanceClient('test_api_key_12345','test_api_secret_67890')
     client.use_unified_account=False;client._init_session=AsyncMock();client.session=MagicMock()
     client.get_symbol_info=AsyncMock(return_value={'stepSize':'.1','tickSize':D('.01')});client.rate_limiter.acquire=AsyncMock()
@@ -66,6 +70,7 @@ async def test_foreign_margin_exceeding_quota_allows_minimum_and_nested_decision
     executor=SimpleNamespace(db=SimpleNamespace(pool=r.pool),binance_api=client,order_type_entry='LIMIT')
     with pytest.raises(Boundary):await TradingExecutor._submit_reserved_hrs_entry(executor,'A','BUY',decision.quantity,sized.price,decision)
     assert client.session.request.call_args.args[0]=='POST'
+    final_authorizer.assert_awaited_once()
 
 
 @pytest.mark.asyncio

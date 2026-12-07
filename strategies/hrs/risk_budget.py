@@ -11,6 +11,14 @@ FLOOR = "hrs_minimum_executable_v1"
 BudgetVersion = Literal["hrs_percent_v1", "hrs_minimum_executable_v1"]
 
 
+class _FrozenInputs(dict):
+    """兼容 JSON 和 asdict 的不可变预算快照。"""
+    def _immutable(self, *args, **kwargs):
+        raise TypeError("immutable HRS risk budget inputs")
+
+    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = __ior__ = _immutable
+
+
 @dataclass(frozen=True)
 class RiskDecision:
     allowed: bool
@@ -31,6 +39,11 @@ class RiskDecision:
     effective_single_limit: Decimal = Decimal("0")
     effective_portfolio_limit: Decimal = Decimal("0")
     budget_inputs: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self):
+        object.__setattr__(self, "budget_inputs", _FrozenInputs({
+            key: tuple(value) if isinstance(value, list) else value
+            for key, value in self.budget_inputs.items()}))
 
 
 def _valid_positive(value: Optional[Decimal]) -> bool:
@@ -78,6 +91,7 @@ def _assess_percent_entry(
     portfolio_risk_ratio: Decimal = Decimal("0.03"),
     take_profit_ratios: Tuple[Decimal, Decimal] = (Decimal("0.30"), Decimal("0.40")),
     take_profit_prices: Optional[Tuple[Decimal, Decimal]] = None,
+    drawdown_risk_limit: Optional[Decimal] = None,
 ) -> RiskDecision:
     """Return a rounded order size whose stressed stop loss fits both budgets.
 
@@ -107,6 +121,8 @@ def _assess_percent_entry(
 
     risk_limit = min(allocation * single_risk_ratio,
                      allocation * portfolio_risk_ratio - existing_open_risk)
+    if drawdown_risk_limit is not None:
+        risk_limit = min(risk_limit, drawdown_risk_limit)
     if risk_limit <= 0:
         return RiskDecision(False, "portfolio_risk_exhausted", risk_limit=risk_limit)
 
@@ -212,7 +228,8 @@ def assess_budget_inputs(inputs: Mapping[str, Any]) -> RiskDecision:
     Callers may replace current allocation, margin and open risk before re-running
     this helper. Unknown/missing fields and ambiguous numeric types are rejected.
     """
-    if not isinstance(inputs, Mapping) or set(inputs) != _INPUT_KEYS:
+    if (not isinstance(inputs, Mapping)
+            or set(inputs) not in (_INPUT_KEYS, _INPUT_KEYS | {"drawdown_risk_limit"})):
         raise ValueError("incomplete HRS risk budget input contract")
     restored = dict(inputs)
 
@@ -227,7 +244,7 @@ def assess_budget_inputs(inputs: Mapping[str, Any]) -> RiskDecision:
             raise ValueError("nonfinite HRS risk budget decimal")
         return result
 
-    for key in _NUMERIC_INPUTS:
+    for key in (*_NUMERIC_INPUTS, *(("drawdown_risk_limit",) if "drawdown_risk_limit" in restored else ())):
         restored[key] = decimal(restored[key])
     for key in ("take_profit_ratios", "take_profit_prices"):
         if key == "take_profit_prices" and restored[key] is None:
@@ -252,11 +269,12 @@ def assess_entry(
     take_profit_ratios: Tuple[Decimal, Decimal] = (Decimal("0.30"), Decimal("0.40")),
     take_profit_prices: Optional[Tuple[Decimal, Decimal]] = None,
     budget_version: BudgetVersion = STRICT,
+    drawdown_risk_limit: Optional[Decimal] = None,
 ) -> RiskDecision:
     """Size against strict percentages or an explicit minimum executable floor.
 
-    Floor mode can raise risk budgets to admit one executable lot; the actual
-    remaining margin remains a physical ceiling. Stops and targets never move.
+    最低可执行逻辑可抬高百分比预算；剩余回撤硬预算在其后限额，始终不可抬高。
+    可用保证金同样约束数量，止损和目标价格不变。
     """
     inputs = dict(allocation=allocation, entry_price=entry_price, stop_price=stop_price,
                   direction=direction, existing_open_risk=existing_open_risk,
@@ -266,12 +284,29 @@ def assess_entry(
                   single_risk_ratio=single_risk_ratio, portfolio_risk_ratio=portfolio_risk_ratio,
                   take_profit_ratios=take_profit_ratios, take_profit_prices=take_profit_prices,
                   budget_version=budget_version)
+    if drawdown_risk_limit is not None:
+        if not _finite_decimal(drawdown_risk_limit):
+            return RiskDecision(False, "invalid_drawdown_risk_limit")
+        inputs["drawdown_risk_limit"] = drawdown_risk_limit
+        if drawdown_risk_limit <= 0:
+            return RiskDecision(False, "drawdown_risk_exhausted", risk_limit=drawdown_risk_limit,
+                                budget_inputs=inputs, budget_version=budget_version)
     if not isinstance(budget_version, str) or budget_version not in (STRICT, FLOOR):
         return RiskDecision(False, "invalid_budget_version")
     arguments = {key: value for key, value in inputs.items() if key != "budget_version"}
     if budget_version == STRICT:
-        # Keep the historical assessor's validation order and numerical behavior.
-        decision = _assess_percent_entry(**arguments)
+        # 无硬上限的历史回放保留原校验顺序及数值行为。
+        if drawdown_risk_limit is not None and _capturable(inputs):
+            with localcontext() as context:
+                values = [inputs[key] for key in _NUMERIC_INPUTS] + [drawdown_risk_limit]
+                values += list(take_profit_ratios) + list(take_profit_prices or ())
+                span = max(value.adjusted() for value in values) - min(
+                    value.as_tuple().exponent for value in values) + 1
+                context.prec = max(context.prec, 4 * span + 16)
+                context.rounding = ROUND_FLOOR
+                decision = _assess_percent_entry(**arguments)
+        else:
+            decision = _assess_percent_entry(**arguments)
         if not _capturable(inputs):
             return decision
         return replace(decision, budget_inputs=inputs,
@@ -305,6 +340,8 @@ def assess_entry(
     try:
         with localcontext() as context:
             values = [inputs[key] for key in _NUMERIC_INPUTS] + list(ratios) + list(tp_prices)
+            if drawdown_risk_limit is not None:
+                values.append(drawdown_risk_limit)
             if any(value.adjusted() > context.Emax for value in values):
                 return invalid
             # Preserve the supplied decimal scales across fee/stop/quantity
@@ -332,11 +369,15 @@ def assess_entry(
             portfolio = max(base_portfolio, existing_open_risk + minimum_risk)
             remaining_risk = max(base_portfolio - existing_open_risk, minimum_risk)
             limit = min(single, remaining_risk)
+            if drawdown_risk_limit is not None:
+                limit = min(limit, drawdown_risk_limit)
             metadata = dict(budget_version=FLOOR, minimum_quantity=minimum,
                             minimum_risk=minimum_risk, base_single_limit=base_single,
                             base_portfolio_limit=base_portfolio, effective_single_limit=single,
                             effective_portfolio_limit=portfolio, risk_limit=limit,
                             budget_inputs=inputs, risk_allocation=allocation)
+            if drawdown_risk_limit is not None and minimum_risk > drawdown_risk_limit:
+                return RiskDecision(False, "minimum_order_exceeds_drawdown_budget", **metadata)
             if minimum * entry_price / leverage > remaining_margin:
                 return RiskDecision(False, "minimum_order_exceeds_margin", **metadata)
             raw = min(limit / per_unit_loss, remaining_margin * leverage / entry_price)
