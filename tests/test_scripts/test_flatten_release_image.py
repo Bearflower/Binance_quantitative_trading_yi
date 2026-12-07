@@ -376,3 +376,67 @@ def test_roundtrip_failure_reports_only_bounded_paths_field_names_and_hashes(tmp
     assert 'source_entry_count' in message and 'flat_tree_sha256' in message
     assert 'app/data' in message and 'mode' in message
     assert '"facts"' not in message and 'K=V' not in message
+
+
+SCAFFOLD_PATHS=('.dockerenv','dev','dev/console','etc','etc/mtab')
+
+
+def scaffold_tar(path, *, stamp=100, mutation=None, pax_mtime=False):
+    with tarfile.open(path,'w',format=tarfile.PAX_FORMAT) as archive:
+        for name in (*SCAFFOLD_PATHS,'app/data'):
+            entry=tarfile.TarInfo(name);entry.mode=0o755;entry.mtime=stamp if name in SCAFFOLD_PATHS else 100
+            data=b''
+            if name in ('dev','etc'):entry.type=tarfile.DIRTYPE
+            elif name=='dev/console':entry.type=tarfile.CHRTYPE;entry.devmajor=5;entry.devminor=1
+            elif name=='etc/mtab':entry.type=tarfile.SYMTYPE;entry.linkname='/proc/mounts'
+            else:data=b'original' if name=='app/data' else b''
+            if pax_mtime:entry.pax_headers['mtime']=str(entry.mtime)+'.125'
+            if mutation and mutation[0]==name:
+                field,value=mutation[1:]
+                if field=='content':data=value
+                elif field=='pax':entry.pax_headers.update(value)
+                else:setattr(entry,field,value)
+            if entry.isreg():entry.size=len(data)
+            archive.addfile(entry,io.BytesIO(data) if entry.isreg() else None)
+    return path
+
+
+def test_only_fixed_docker_scaffold_mtime_is_normalized(tmp_path):
+    from scripts.flatten_release_image import filesystem_proof,require_same_filesystem
+    left=scaffold_tar(tmp_path/'a.tar',stamp=100,pax_mtime=True)
+    right=scaffold_tar(tmp_path/'b.tar',stamp=200,pax_mtime=True)
+    require_same_filesystem(left,right)
+    proof=filesystem_proof(left)
+    assert proof['entry_count']==6
+    assert proof['metadata_normalization']==dict(version=1,mtime_only_paths=list(SCAFFOLD_PATHS),fields=['mtime','pax.mtime'])
+
+
+@pytest.mark.parametrize('path',SCAFFOLD_PATHS)
+def test_scaffold_mode_is_still_checked(tmp_path,path):
+    from scripts.flatten_release_image import require_same_filesystem,FlattenError
+    with pytest.raises(FlattenError):require_same_filesystem(scaffold_tar(tmp_path/'a.tar'),scaffold_tar(tmp_path/'b.tar',stamp=200,mutation=(path,'mode',0o777)))
+
+
+@pytest.mark.parametrize('mutation',[
+    ('.dockerenv','content',b'changed'),('dev','type',tarfile.FIFOTYPE),
+    ('dev/console','devminor',2),('etc','type',tarfile.FIFOTYPE),('etc/mtab','linkname','/wrong'),
+    ('app/data','mtime',200),('dev','pax',{'SCHILY.xattr.security.capability':'changed'}),
+])
+def test_scaffold_nonmtime_metadata_and_application_mtime_stay_strict(tmp_path,mutation):
+    from scripts.flatten_release_image import require_same_filesystem,FlattenError
+    with pytest.raises(FlattenError):require_same_filesystem(scaffold_tar(tmp_path/'a.tar'),scaffold_tar(tmp_path/'b.tar',stamp=200,mutation=mutation))
+
+
+def test_server_rejects_missing_or_broadened_mtime_normalization_policy(tmp_path):
+    from scripts.flatten_release_image import flatten_hrs_image,validate_flatten_proof,FlattenError
+    docker=Docker(tmp_path,modern_ids=True);build=receipt()
+    proof=flatten_hrs_image(PARENT,BASE,SOURCE,TAG,tmp_path/'out',build_receipt=build,runner=docker)
+    inspected={name:json.loads(docker('docker','image','inspect',ref))[0] for name,ref in [('parent',PARENT),('base',BASE),('flat',TAG)]}
+    for change in ('missing','extra_path','extra_field'):
+        altered=copy.deepcopy(proof)
+        if change=='missing':altered.pop('metadata_normalization',None)
+        else:
+            policy=altered.setdefault('metadata_normalization',dict(version=1,mtime_only_paths=list(SCAFFOLD_PATHS),fields=['mtime','pax.mtime']))
+            if change=='extra_path':policy['mtime_only_paths'].append('app/data')
+            else:policy['fields'].append('mode')
+        with pytest.raises(FlattenError):validate_flatten_proof(altered,build,parent_inspect=inspected['parent'],base_inspect=inspected['base'],flat_inspect=inspected['flat'])

@@ -4,7 +4,8 @@
 Docker create/export is used exclusively: no run/start/exec, no import --change,
 no dependency rebuild. All raw image metadata except rootfs/history is retained.
 Source and flattened exports must have identical filesystem semantics, including
-ownership, mode, timestamps, hardlinks, devices and PAX xattrs/capabilities. Only
+ownership, mode, hardlinks, devices and PAX xattrs/capabilities. Timestamps are
+strict except mtime on five fixed Docker init-layer scaffold paths. Only
 Docker-generated etc/{hosts,hostname,resolv.conf} are excluded from comparison.
 A content-addressed receipt binds the source image, its pinned base, source files,
 merged layer and flat config. This is CI preparation, never a production action.
@@ -24,6 +25,15 @@ import tarfile
 
 REPOSITORY = 'ghcr.io/bearflower/trading-hrs'
 EXCLUDED_PATHS = ('etc/hostname', 'etc/hosts', 'etc/resolv.conf')
+# CI 47826863057: only mtime changed on these five Docker-created init-layer
+# paths; all 18,945 entries otherwise matched. Moby creates/unlinks scaffold
+# nodes and updates their parent directories on each container creation:
+# https://raw.githubusercontent.com/moby/moby/master/daemon/initlayer/setup_unix.go
+# This is NOT a path exclusion: content, type, ownership, mode, links, devices
+# and every other PAX attribute remain in the canonical filesystem proof.
+SCAFFOLD_MTIME_PATHS = ('.dockerenv', 'dev', 'dev/console', 'etc', 'etc/mtab')
+METADATA_NORMALIZATION = dict(version=1, mtime_only_paths=list(SCAFFOLD_MTIME_PATHS),
+                              fields=['mtime', 'pax.mtime'])
 FILES = ('ai_tuner/monitor/evidence_jobs.py', 'ai_tuner/monitor/risk_incidents.py',
          'scripts/collect_execution_facts.py', 'scripts/continuous_execution_facts.py')
 
@@ -112,8 +122,12 @@ def filesystem_proof(path, *, include_entries=False):
             # path/linkpath are structural PAX fields, represented canonically by
             # name and link target/group below; preserve every other PAX attribute.
             pax = {k: v for k, v in entry.pax_headers.items() if k not in ('path', 'linkpath')}
+            mtime = entry.mtime
+            if name in SCAFFOLD_MTIME_PATHS:
+                mtime = None
+                pax.pop('mtime', None)  # same timestamp, when encoded via PAX
             record = dict(mode=entry.mode, uid=entry.uid, gid=entry.gid,
-                          uname=entry.uname, gname=entry.gname, mtime=entry.mtime,
+                          uname=entry.uname, gname=entry.gname, mtime=mtime,
                           devmajor=entry.devmajor, devminor=entry.devminor, pax=pax)
             if entry.isreg() or entry.islnk():
                 if root not in contents:
@@ -124,7 +138,8 @@ def filesystem_proof(path, *, include_entries=False):
                 record.update(type=entry.type.decode('ascii'), linkname=entry.linkname,
                               size=entry.size)
             records[name] = record
-    proof = dict(tree_sha256=digest(records), entry_count=len(records), excluded_paths=list(EXCLUDED_PATHS))
+    proof = dict(tree_sha256=digest(records), entry_count=len(records), excluded_paths=list(EXCLUDED_PATHS),
+                 metadata_normalization=copy.deepcopy(METADATA_NORMALIZATION))
     if include_entries:
         proof['entries'] = records
     return proof
@@ -134,7 +149,7 @@ def require_same_filesystem(source_path, flat_path):
     source, flat = filesystem_proof(source_path), filesystem_proof(flat_path)
     if source == flat:
         return
-    # Diagnostic only: never normalize metadata to make a failed roundtrip pass.
+    # Diagnostic only: never broaden the fixed normalization policy after a mismatch.
     left = filesystem_proof(source_path, include_entries=True)['entries']
     right = filesystem_proof(flat_path, include_entries=True)['entries']
     changed = []
@@ -406,7 +421,8 @@ def validate_flatten_proof(proof, build_receipt, *, parent_inspect, base_inspect
             'flatten source label mismatch')
     require(all(valid_sha(proof.get(key)) for key in ('tree_sha256', 'runtime_config_sha256',
             'preserved_metadata_sha256', 'version_sha256')) and proof.get('entry_count', 0) > 0
-            and proof.get('excluded_paths') == list(EXCLUDED_PATHS), 'flatten filesystem evidence incomplete')
+            and proof.get('excluded_paths') == list(EXCLUDED_PATHS)
+            and proof.get('metadata_normalization') == METADATA_NORMALIZATION, 'flatten filesystem evidence incomplete')
     return proof
 
 
