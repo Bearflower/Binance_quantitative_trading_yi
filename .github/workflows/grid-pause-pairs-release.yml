@@ -1,0 +1,83 @@
+name: Publish grid pause reducing pairs
+on: workflow_dispatch
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: grid-pause-pairs-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: executor
+            image: trading-grid
+            base: ghcr.io/bearflower/trading-grid@sha256:4a06c3eafcd3fe0d81ac1af22caaa82d97cd5847a73a0074155bda2710130aff
+            files: strategies/grid/execution/engine.py strategies/grid/execution/exchange.py strategies/grid/execution/fills.py strategies/grid/execution/main.py strategies/grid/execution/store.py strategies/grid/execution/paused_pairs.py
+          - role: signal
+            image: trading-grid
+            base: ghcr.io/bearflower/trading-grid@sha256:7f5066eda92275ad2d407b442287363d543a847d9245973fddd6223a37bd79c2
+            files: strategies/grid/signal_bot.py
+          - role: projector
+            image: trading-grid
+            base: ghcr.io/bearflower/trading-grid@sha256:e49449430a7d1b366e0ae28bf86e164f3d879f2f6b072998b6ae5f7435ec3266
+            files: strategies/grid/execution/pg_projection.py
+          - role: hrs
+            image: trading-hrs
+            base: ghcr.io/bearflower/trading-hrs@sha256:585c8ac7f62fd1c3858a6d518d66f9f455ea575400f6c73bb8f065139e52cc03
+            files: strategies/grid/execution/engine.py strategies/grid/execution/exchange.py strategies/grid/execution/fills.py strategies/grid/execution/main.py strategies/grid/execution/store.py strategies/grid/execution/paused_pairs.py strategies/grid/execution/pg_projection.py strategies/grid/signal_bot.py
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare reviewed source overlay
+        run: |
+          for file in ${{ matrix.files }}; do
+            mkdir -p "runtime-layer/overlay/$(dirname "$file")"
+            cp "$file" "runtime-layer/overlay/$file"
+          done
+          printf 'GIT_SHA=%s\nDEPLOY_ID=%08X\nBUILD_RUN_ID=%s\nBUILD_RUN_ATTEMPT=%s\n' \
+            "$GITHUB_SHA" "$(( (GITHUB_RUN_NUMBER << 8) | GITHUB_RUN_ATTEMPT ))" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > runtime-layer/overlay/VERSION
+          printf '%s\n' 'ARG BASE' 'FROM ${BASE}' 'COPY overlay/ /app/' > runtime-layer/Dockerfile
+          if [ '${{ matrix.role }}' = hrs ]; then
+            printf 'ENV HRS_IMAGE_REVISION=%s\n' "$GITHUB_SHA" >> runtime-layer/Dockerfile
+          fi
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: runtime-layer
+          file: runtime-layer/Dockerfile
+          build-args: BASE=${{ matrix.base }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/bearflower/${{ matrix.image }}:grid-pause-pairs-${{ matrix.role }}-${{ github.sha }}-r${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify file and imports without network
+        env:
+          IMAGE: ghcr.io/bearflower/${{ matrix.image }}@${{ steps.build.outputs.digest }}
+        run: |
+          docker pull "$IMAGE"
+          for file in ${{ matrix.files }}; do
+            expected=$(sha256sum "$file" | cut -d' ' -f1)
+            actual=$(docker run --rm --network none --entrypoint sha256sum "$IMAGE" "/app/$file" | cut -d' ' -f1)
+            test "$actual" = "$expected"
+          done
+          if [ '${{ matrix.role }}' = hrs ]; then
+            docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /app/logs:rw,mode=1777 \
+              --entrypoint python "$IMAGE" -B -c 'import strategies.hrs.equity_service'
+          elif [ '${{ matrix.role }}' = executor ]; then
+            docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /app/logs:rw,mode=1777 \
+              --entrypoint python "$IMAGE" -B -c 'import strategies.grid.execution.main, strategies.grid.execution.paused_pairs'
+          fi
+          printf '%s\n' "$IMAGE" > image-${{ matrix.role }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grid-pause-pairs-${{ matrix.role }}
+          path: image-*.txt

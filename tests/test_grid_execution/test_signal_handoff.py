@@ -83,3 +83,18 @@ async def test_handoff_write_failure_does_not_suppress_existing_notification():
     with pytest.raises(asyncio.CancelledError):
         await bot.run_loop()
     bot._send_with_export.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('state,expected', [
+    (MarketState.EARLY_WARNING_15M, '仅减仓配对'),
+    (MarketState.TREND_ACCELERATING, '仅减仓配对'),
+    (MarketState.VOLATILITY_ABNORMAL, '撤普通挂单'),
+])
+async def test_pause_notification_distinguishes_reducing_pairs(state, expected):
+    bot = GridSignalBot.__new__(GridSignalBot)
+    bot.notification_client = Mock(send=AsyncMock(return_value=True))
+    signal = _signal(0, {})
+    signal.market_analysis.state = state
+    assert await bot._send_notification(signal)
+    assert expected in bot.notification_client.send.call_args.kwargs['message']

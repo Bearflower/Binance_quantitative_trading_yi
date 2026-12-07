@@ -814,7 +814,9 @@ class GridSignalBot:
             message = signal.message
             if signal.symbol == "ETHUSDT":
                 state = signal.market_analysis.state.name
-                if state in PAUSE_EXPOSURE_STATES or state == MarketState.VOLATILITY_ABNORMAL.name:
+                if state in PAUSE_EXPOSURE_STATES:
+                    message += "\n\n实盘规则：停止新增与加仓；核验后保留或恢复仅减仓配对单及原生止损，减仓成交后不反向补单。"
+                elif state == MarketState.VOLATILITY_ABNORMAL.name:
                     message += "\n\n实盘规则：暂停补单，撤普通挂单；已有净仓保留止损保护。"
                 elif state in EXIT_STATES:
                     message += "\n\n实盘规则：结束活动网格，有净仓时执行平仓。"

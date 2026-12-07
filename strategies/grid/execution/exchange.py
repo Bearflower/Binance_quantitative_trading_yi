@@ -27,6 +27,10 @@ class MakerOrderRejected(RuntimeError):
     """Binance explicitly refused this GTX write without creating an order."""
 
 
+class ReduceOnlyOrderRejected(RuntimeError):
+    """The venue explicitly refused a reducing LIMIT without creating it."""
+
+
 class StopCancellationUncertain(RuntimeError):
     pass
 
@@ -106,6 +110,10 @@ class GridExchange:
         except (ReadOnlyViolationError,QuotaDeferred):
             raise  # Known-unsent scheduling must not become an ambiguous POST.
         except Exception as exc:
+            if (isinstance(exc, BinanceAPIError) and exc.code == -2022
+                    and not algo and params.get("type") == "LIMIT"
+                    and params.get("reduceOnly") == "true"):
+                raise ReduceOnlyOrderRejected(client_id) from exc
             if (isinstance(exc, BinanceAPIError) and exc.code == -5022
                     and not algo and params.get('type') == 'LIMIT'
                     and params.get('timeInForce') == 'GTX'):
@@ -130,12 +138,14 @@ class GridExchange:
             raise UnknownOrderResultError("unresolved order result for %s" % client_id) from exc
 
     async def place_limit(self, side: str, qty: Decimal, price: Decimal,
-                          client_id: str) -> Dict[str, Any]:
+                          client_id: str, *, reduce_only: bool = False) -> Dict[str, Any]:
         if side not in ("BUY", "SELL") or qty <= 0 or price <= 0:
             raise ValueError("invalid grid limit order")
         params = {"symbol": "ETHUSDT", "side": side, "positionSide": "BOTH",
                   "type": "LIMIT", "timeInForce": "GTX", "quantity": str(qty),
                   "price": str(price), "newClientOrderId": client_id}
+        if reduce_only:
+            params["reduceOnly"] = "true"
         return await self._post_once(self.order_path, params, client_id)
 
     async def close_position(self, side: str, qty: Decimal,

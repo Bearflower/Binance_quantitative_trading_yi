@@ -470,13 +470,26 @@ class GridEngine:
             stop_loss_low = Decimal(context["stop_loss_low"])
             stop_loss_high = Decimal(context["stop_loss_high"])
         trigger = reason or trigger
+        from .paused_pairs import PausedPairs
+        pairs = PausedPairs(self)
+        pairs.set_mode(epoch_id, trigger)
         stage = "cancel_orders"
         client_id = None
         try:
+            retained = set()
+            if pairs.enabled(epoch_id) and any(self.store.conn.execute(
+                    "SELECT 1 FROM schema_meta WHERE key=?",
+                    ("grid_paused_pair:" + o["client_order_id"],)).fetchone()
+                    for o in self.store.active_orders()):
+                if not await self.reconcile():
+                    return False
+                retained, _, _ = await pairs.retained(epoch_id)
             orders = self.store.active_orders()
             logger.info("grid pause started: epoch=%s trigger=%s orders=%s", epoch_id, trigger, len(orders))
             for intent in orders:
                 client_id = intent["client_order_id"]
+                if client_id in retained:
+                    continue
                 if (intent['status'] == 'PREPARED' and not intent['exchange_order_id']
                         and self.store.unsubmitted_move_draft(intent['client_order_id'])):
                     self.store.record_order(intent['client_order_id'], '', 'CANCELED', Decimal(0))

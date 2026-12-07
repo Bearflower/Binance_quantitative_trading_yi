@@ -148,7 +148,9 @@ class FillCoordinator:
 
     def prepare_reverse(self, source_client_order_id: str,
                         levels: Tuple[Decimal, ...], step_size: Decimal,
-                        min_qty: Decimal, min_notional: Decimal) -> PairPreparation:
+                        min_qty: Decimal, min_notional: Decimal, *,
+                        max_quantity: Optional[Decimal] = None,
+                        reduce_only: bool = False) -> PairPreparation:
         """Allocate filled ETH to one adjacent reverse level, once per free slot.
 
         A blocked or sub-minimum obligation remains as unallocated fills in the
@@ -157,6 +159,10 @@ class FillCoordinator:
         """
         if step_size <= 0 or min_qty <= 0 or min_notional <= 0:
             raise ValueError("invalid reverse order filters")
+        if max_quantity is not None and (not max_quantity.is_finite() or max_quantity < 0):
+            raise ValueError("invalid pair capacity")
+        if reduce_only and max_quantity is None:
+            raise ValueError("reduce-only pair requires net capacity")
         conn = self.store.conn
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -190,6 +196,8 @@ class FillCoordinator:
                                     else Decimal(row[0]) for row in allocated), Decimal(0))
             if residual < 0:
                 raise ValueError("pair allocations exceed fills")
+            if max_quantity is not None:
+                residual = min(residual, max_quantity)
             quantity = (residual / step_size).to_integral_value(rounding=ROUND_FLOOR) * step_size
             if quantity < min_qty or quantity * reverse_price < min_notional:
                 conn.execute("COMMIT")
@@ -216,6 +224,9 @@ class FillCoordinator:
                 (source["epoch_id"], source_client_order_id, reverse_id, str(quantity)))
             self.store.prepare_order(source["epoch_id"], reverse_level, "REVERSE",
                                      reverse_side, reverse_price, quantity, reverse_id)
+            if reduce_only:
+                conn.execute("INSERT INTO schema_meta(key,value) VALUES(?,?)",
+                             ("grid_paused_pair:" + reverse_id, "reduce_only"))
             conn.execute("COMMIT")
             return PairPreparation("READY", reverse_side, reverse_price, quantity,
                                    reverse_id)

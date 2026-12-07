@@ -752,6 +752,11 @@ class ExecutorService:
                 return
             decision = self.store.next_decision()
             if decision is None:
+                if (epoch is not None and self.store.engine_state()["state"] == "PAUSED"
+                        and self.stream.ready and time.monotonic() >= getattr(self, "_paused_pairs_after", 0)):
+                    from .paused_pairs import PausedPairs
+                    self._paused_pairs_after = time.monotonic() + 60
+                    await PausedPairs(self.engine).maintain(epoch, self.filters)
                 if (epoch is not None and self.store.engine_state()["state"] == "ACTIVE"
                         and not self._signal_stale(now_ms) and self.stream.ready):
                     await self._maintain_active_grid(epoch)
@@ -793,6 +798,10 @@ class ExecutorService:
                     leverage=self.settings.expected_leverage, now_ms=int(time.time() * 1000),
                     stop_loss_low=stop_low, stop_loss_high=stop_high)
                 current = self.store.active_epoch_id()
+                if current is not None and self.store.engine_state()["state"] == "PAUSED":
+                    from .paused_pairs import PausedPairs
+                    await PausedPairs(self.engine).maintain(current, self.filters)
+                    self._paused_pairs_after = time.monotonic() + 60
                 if (trailing is not None and current is not None
                         and self.store.engine_state()['state'] == 'ACTIVE'
                         and self.stream.ready and not self._signal_stale(now_ms)):
