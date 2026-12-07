@@ -275,6 +275,25 @@
       "variant": "data-backend-b2bfb0236d6c"
     },
     {
+      "base_image": "ghcr.io/bearflower/trading-grid@sha256:0767852d57a3fc5a470d88661b1cbcde1f713b88acf7a4bf2ac347addab234ce",
+      "containers": [
+        {
+          "container": "trading_system-grid",
+          "container_id": "207b6c9e4e7817187e295df2784fb1984f9fef912902deb5638496b19054a269",
+          "files": {
+            "shared/entry_risk_policy.py": "37ac36fe8fd78cd64fdcc8077a7acd6b4020b9dfb780527c904ff8090d4e3c23"
+          },
+          "image_id": "sha256:0767852d57a3fc5a470d88661b1cbcde1f713b88acf7a4bf2ac347addab234ce",
+          "service": "grid-strategy"
+        }
+      ],
+      "files": {
+        "shared/entry_risk_policy.py": "37ac36fe8fd78cd64fdcc8077a7acd6b4020b9dfb780527c904ff8090d4e3c23"
+      },
+      "name": "grid",
+      "variant": "grid-0767852d57a3"
+    },
+    {
       "base_image": "ghcr.io/bearflower/trading-grid@sha256:1bf94da2ad226a766cce300ff2292dd8870d97bdfdd40d3ecb914758aae60c51",
       "containers": [
         {
@@ -313,6 +332,25 @@
       "variant": "grid-9c39f83539fd"
     },
     {
+      "base_image": "ghcr.io/bearflower/trading-grid@sha256:b987068b30f6fcd723fa6495d73b0286fab6e2e464fe409b96c0140e0320cf8e",
+      "containers": [
+        {
+          "container": "trading_system-grid-pg-projector",
+          "container_id": "b5188df0b3d4aac1eb6a84e524c31f7b108e85ae0d584c8be0d007d70d7f201c",
+          "files": {
+            "shared/entry_risk_policy.py": "37ac36fe8fd78cd64fdcc8077a7acd6b4020b9dfb780527c904ff8090d4e3c23"
+          },
+          "image_id": "sha256:b987068b30f6fcd723fa6495d73b0286fab6e2e464fe409b96c0140e0320cf8e",
+          "service": "grid-pg-projector"
+        }
+      ],
+      "files": {
+        "shared/entry_risk_policy.py": "37ac36fe8fd78cd64fdcc8077a7acd6b4020b9dfb780527c904ff8090d4e3c23"
+      },
+      "name": "grid",
+      "variant": "grid-b987068b30f6"
+    },
+    {
       "base_image": "ghcr.io/bearflower/trading-grid@sha256:c1ee1d51da106a8c1fdd16f6964a25eb54523dda392fdaa8ea75dbd0dc7d06ac",
       "containers": [
         {
@@ -330,6 +368,25 @@
       },
       "name": "grid",
       "variant": "grid-c1ee1d51da10"
+    },
+    {
+      "base_image": "ghcr.io/bearflower/trading-grid@sha256:d028aef5243ccb2ce70bc10c076345a86a246cef3c064e56b73736db7ecacb7c",
+      "containers": [
+        {
+          "container": "trading_system-grid-notifier",
+          "container_id": "d1e9d122e13114a26d84d137902f006a3558210464d3b1ae0bc97759ff9d9815",
+          "files": {
+            "shared/entry_risk_policy.py": "37ac36fe8fd78cd64fdcc8077a7acd6b4020b9dfb780527c904ff8090d4e3c23"
+          },
+          "image_id": "sha256:d028aef5243ccb2ce70bc10c076345a86a246cef3c064e56b73736db7ecacb7c",
+          "service": "grid-notifier"
+        }
+      ],
+      "files": {
+        "shared/entry_risk_policy.py": "37ac36fe8fd78cd64fdcc8077a7acd6b4020b9dfb780527c904ff8090d4e3c23"
+      },
+      "name": "grid",
+      "variant": "grid-d028aef5243c"
     },
     {
       "base_image": "ghcr.io/bearflower/trading-hrs@sha256:2df7833448ad1c858de2cc229a728bce340d76fa93fa258aa30f6bc5e8c5b354",
