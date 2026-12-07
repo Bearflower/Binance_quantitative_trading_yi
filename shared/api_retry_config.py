@@ -32,6 +32,8 @@ _DEFAULTS: Dict[str, Any] = {
         "order_verify_max_attempts": 3,
         "order_verify_interval_seconds": 0.5,
         "client_order_id_prefix": "sq",
+        # 限流（429/418/body -1003）兜底冷却秒数；Retry-After 缺失/非法时使用
+        "rate_limit_default_cooldown_seconds": 60.0,
     },
     "order_fill": {
         "enabled": True,
