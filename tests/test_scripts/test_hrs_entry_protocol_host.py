@@ -342,3 +342,76 @@ def test_diagnostic_rejects_unapproved_metadata_even_on_adapter_error():
         error_class='SecretExceptionName',returncode=True)
     result=h.source_failure_diagnostic(error)
     assert result==dict(event='hrs_host_source_denied',phase='unknown',code='unexpected_error',error_class='unexpected_error',returncode=None)
+
+
+@pytest.mark.parametrize('case,code', [
+    ('retired_command','retired_command_drift'),
+    ('unknown_live','unknown_live_producer'),
+    ('duplicate_retired','duplicate_retired_producer'),
+    ('never_started','never_started_identity_drift'),
+    ('retired_lifecycle','unknown_retired_lifecycle'),
+    ('retired_live','retired_not_closed'),
+])
+def test_runtime_classification_denial_has_exact_safe_code_and_stays_failclosed(monkeypatch,case,code):
+    h=host();raw,p,hashes=fixture();calls=[]
+    monkeypatch.setattr(h,'host_epoch',lambda **kwargs:dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
+    retired=dict(container_id=raw['Id'],finished_at='2026-12-04T00:30:00Z')
+    p['installed_at']='2026-12-04T01:00:00Z'
+    if case!='unknown_live':p['retired_predecessors']=[retired]
+    if case=='retired_command':raw['Config']['Cmd']=['private-command']
+    elif case=='unknown_live':raw['Config']['Cmd']=['sh','-c','private-launch hrs']
+    elif case=='duplicate_retired':p['retired_predecessors'].append(dict(retired))
+    elif case=='never_started':retired['lifecycle']='never_started'
+    elif case=='retired_lifecycle':retired['lifecycle']='private-lifecycle'
+    def runner(argv,**kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv,0,raw['Id']+'\n'if argv[1]=='ps'else json.dumps([raw]),'')
+    with pytest.raises(h.HostAdapterError)as failure:
+        h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-04T01:00:00Z')
+    diagnostic=h.source_failure_diagnostic(failure.value)
+    assert diagnostic['phase']=='runtime_classification'and diagnostic['code']==code
+    assert diagnostic['runtime_id']==raw['Id']
+    assert not any(c[1]=='exec'for c in calls)
+    assert 'private'not in json.dumps(diagnostic)
+
+
+@pytest.mark.parametrize('identity',['secret-runtime-id','a'*63,'a'*65,'G'*64,True,None])
+def test_classification_runtime_identity_is_only_strict_64_lower_hex(identity):
+    h=host()
+    error=h.HostAdapterError('private-message',phase='runtime_classification',code='unknown_live_producer',runtime_id=identity)
+    assert 'runtime_id'not in h.source_failure_diagnostic(error)
+
+
+def test_disposable_mode_report_command_is_reproduced_as_unknown_live_producer(monkeypatch):
+    h=host();raw,p,_=fixture()
+    raw['Name']='/random-report-container'
+    raw['Config'].update(Entrypoint=['python'],Cmd=['-m','strategies.hrs.mode_report',
+        '--start','2026-11-30T00:00:00Z','--end','2026-12-07T00:00:00Z'],User='65532:65532',Env=['DATABASE_URL=private-dsn','TRADE_ACCOUNT_ID=default'])
+    raw['HostConfig'].update(ReadonlyRootfs=True,CapDrop=['ALL'],SecurityOpt=['no-new-privileges'])
+    monkeypatch.setattr(h,'host_epoch',lambda **kwargs:dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
+    def runner(argv,**kwargs):
+        assert argv[1]!='exec'
+        return subprocess.CompletedProcess(argv,0,raw['Id']+'\n'if argv[1]=='ps'else json.dumps([raw]),'')
+    with pytest.raises(h.HostAdapterError)as error:
+        h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-07T03:24:49Z')
+    diagnostic=h.source_failure_diagnostic(error.value)
+    assert diagnostic['code']=='unknown_live_producer'and diagnostic['runtime_id']==raw['Id']
+    assert 'private'not in json.dumps(diagnostic)
+
+
+def test_existing_readonly_observer_stays_allowlisted_while_exec_does_not_create_inventory(monkeypatch):
+    h=host();raw,p,hashes=fixture()
+    observer=json.loads(json.dumps(raw));observer['Id']='b'*64
+    observer['Name']='/trading_system-hrs-research-observer'
+    observer['Config'].update(Entrypoint=['python'],Cmd=['-m','strategies.hrs.research_liquidity',
+        '--dsn-env','DATABASE_URL','--sqlite','/observations/receipts.sqlite'],Env=['DATABASE_URL=private-reader'])
+    monkeypatch.setattr(h,'host_epoch',lambda **kwargs:dict(host_boot_id=str(uuid4()),daemon_epoch='c'*64))
+    def runner(argv,**kwargs):
+        if argv[1]=='ps':value=raw['Id']+'\n'+observer['Id']+'\n'
+        elif argv[1]=='inspect':value=json.dumps([raw,observer])
+        else:
+            assert argv[2]==raw['Id']
+            value=json.dumps(hashes)
+        return subprocess.CompletedProcess(argv,0,value,'')
+    result=h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-07T03:24:49Z')
+    assert len(result)==1 and result[0]['container_id']==raw['Id']

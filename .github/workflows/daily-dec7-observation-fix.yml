@@ -1,0 +1,91 @@
+name: December7 HRS observation caller fix
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: daily-dec7-observation-fix
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: hrs_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      HRS_TEST_POSTGRES_DSN: postgresql://postgres:test@127.0.0.1:5432/hrs_test
+      HRS_PUBLISHER_TEST_DSN: postgresql://postgres:test@127.0.0.1:5432/hrs_publisher_race_tests
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt -r ai_tuner/requirements.txt pytest pytest-asyncio
+      - run: PGPASSWORD=test psql -h 127.0.0.1 -U postgres -d hrs_test -v ON_ERROR_STOP=1 -c 'CREATE ROLE trading_user NOLOGIN'
+      - run: PGPASSWORD=test psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE hrs_publisher_race_tests'
+      - run: |
+          python -m pytest -q tests/test_grid_realtime tests/test_grid_execution/test_market_quotes.py tests/test_ai_tuner_mvp/test_grid_gap_expiry.py tests/test_ai_tuner_mvp/test_grid_market_retry.py tests/test_shared/test_market_cap_natural_four_dec7.py tests/test_shared/test_market_cap_hub.py tests/test_shared/test_market_cap_provenance.py tests/test_shared/test_market_cap_meme_power.py tests/test_shared/test_market_cap_daily_six.py tests/test_shared/test_market_cap_xlm_zro.py tests/test_shared/test_market_cap_identity_remaining.py tests/test_shared/test_market_cap_identity_natural_gaps.py tests/test_shared/test_market_cap_identity_eight_gaps.py tests/test_shared/test_irys_market_cap_identity.py tests/test_scripts/test_daily_dec7_observation_fix.py tests/test_scripts/test_daily_dec7_observation_host_install.py tests/test_ai_tuner_mvp/test_hrs_mode_report_existing_observer.py tests/test_ai_tuner_mvp/test_hrs_daily_observation.py tests/test_ai_tuner_mvp/test_daily_reporting_remediation.py tests/test_scripts/test_daily_dec7_cap_followup.py tests/test_scripts/test_daily_dec7_cap_host_install.py tests/test_scripts/test_hrs_entry_protocol_host.py tests/test_scripts/test_hrs_entry_protocol_publish.py tests/test_scripts/test_hrs_publisher_prefix_races.py tests/test_scripts/test_daily_dec7_release.py tests/test_scripts/test_daily_dec6_release.py tests/test_scripts/test_daily_dec5_release.py tests/test_scripts/test_market_cap_release_mount.py
+          python -m compileall -q deployment/daily-dec7-observation-fix ai_tuner/ops/hrs_observation.py scripts/hrs_entry_protocol_host.py
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: hrs
+            repository: trading-hrs
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 deployment/daily-dec7-observation-fix/prepare.py
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: image
+        with:
+          context: .daily-dec7-observation-fix-build/${{ matrix.name }}
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/bearflower/${{ matrix.repository }}:daily-dec7-observation-fix-${{ matrix.name }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify immutable source and CI VERSION offline
+        env:
+          IMAGE: ghcr.io/bearflower/${{ matrix.repository }}@${{ steps.image.outputs.digest }}
+          SERVICE: ${{ matrix.name }}
+          EXPECTED_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          docker pull "$IMAGE"
+          docker run --rm -i --network none --read-only --entrypoint python "$IMAGE" -B -c 'import hashlib,json,sys; r=json.load(sys.stdin); assert all(hashlib.sha256(open("/app/"+p,"rb").read()).hexdigest()==h for p,h in r.items())' < ".daily-dec7-observation-fix-build/$SERVICE/expected.json"
+          docker run --rm -i --network none --read-only --entrypoint python "$IMAGE" -B -c 'import hashlib,json,sys; r=json.load(sys.stdin); assert all(hashlib.sha256(open("/app/"+p,"rb").read()).hexdigest()==h for p,h in r.items())' < ".daily-dec7-observation-fix-build/$SERVICE/guards.json"
+          if [ "$SERVICE" = market-cap ]; then
+            docker run --rm --network none --read-only --tmpfs /tmp --entrypoint python "$IMAGE" -B -c 'import services.market_cap.main'
+          else
+            docker run --rm --network none --read-only --tmpfs /tmp --entrypoint python "$IMAGE" -B -c 'import strategies.hrs.acceptance_report; import scripts.hrs_entry_protocol_host; import scripts.hrs_entry_protocol_publish; import ai_tuner.ops.hrs_observation'
+          fi
+          docker run --rm --network none --read-only --entrypoint cat "$IMAGE" /app/VERSION > version.txt
+          python - <<'PY'
+          import os
+          v=dict(l.strip().split('=',1) for l in open('version.txt'))
+          deploy_id=f"{(int(os.environ['RUN_NUMBER'])<<8)|int(os.environ['ATTEMPT']):08X}"
+          assert v==dict(GIT_SHA=os.environ['EXPECTED_SHA'],DEPLOY_ID=deploy_id,BUILD_RUN_ID=os.environ['RUN_ID'],BUILD_RUN_ATTEMPT=os.environ['ATTEMPT'])
+          PY
+          printf '%s\n' "$IMAGE" > "$SERVICE-image.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daily-dec7-observation-fix-${{ matrix.name }}
+          path: '*-image.txt'

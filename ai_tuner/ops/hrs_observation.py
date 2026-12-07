@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import re
 import sqlite3
@@ -21,8 +22,8 @@ STORE = ROOT / "research/hrs-mode-observer/observations/receipts.sqlite"
 OBSERVER = "trading_system-hrs-research-observer"
 
 
-def output(args, timeout=20):
-    return subprocess.run(args, capture_output=True, text=True, check=True, timeout=timeout).stdout
+def output(args, timeout=20, *, input_text=None):
+    return subprocess.run(args, input=input_text, capture_output=True, text=True, check=True, timeout=timeout).stdout
 
 
 def fresh(stamp, now, max_age):
@@ -92,17 +93,111 @@ def quotes(now, path=STORE):
     return text, issues
 
 
+OBSERVER_REVISION = 'fba781ac7bdceae3834801ce0d92e7ad427ce157'
+OBSERVER_ID = '72243462b5691fce2f2300a7e715023da808dde2cb974c85b93130a2dddf53f7'
+OBSERVER_STARTED_AT = '2026-11-25T13:26:49.637052702Z'
+OBSERVER_IMAGE = 'sha256:e2a38b3e5a2e41d5592c427d0cb2cbb332cf1aff8aaaa1311f9e3d880eadf207'
+MODE_REPORT_SHA256 = '8cf06ae9d61019bce16e456911fe42b525bfad930108fb1bb02658d40660e7fb'
+REPORT_IMPORT_HASHES = {
+    'research_liquidity.py': '926b7de919a948202b4bab2d7e9e54c0acd3a772b0e67ed19f0499b1a6994602',
+    'research_export.py': '1aa5f206f14088eda9f75ce6b78c6d306837311a30e9e7e918f005129783bb0f',
+    'acceptance_report.py': '859f06634f1dbe40f25bd58a007bf52764893c71ed4550fc9b725bd1f76efe4c',
+}
+
+
+def inspect_instance(name):
+    rows = json.loads(output(['docker', 'inspect', name]))
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise ValueError('invalid inspected runtime')
+    return rows[0]
+
+
+def verify_report_observer(row):
+    config, host, state = row['Config'], row['HostConfig'], row['State']
+    expected_command = ['-m', 'strategies.hrs.research_liquidity', '--dsn-env',
+                        'DATABASE_URL', '--sqlite', '/observations/receipts.sqlite']
+    safe = (row['Id'] == OBSERVER_ID and row['Image'] == OBSERVER_IMAGE
+        and state['Running'] is True and state['StartedAt'] == OBSERVER_STARTED_AT
+        and row['RestartCount'] == 0 and config['User'] == '65532:65532'
+        and config['WorkingDir'] == '/app' and config['Entrypoint'] == ['python']
+        and config['Cmd'] == expected_command
+        and config.get('Labels', {}).get('hrs.observer.revision') == OBSERVER_REVISION
+        and host['ReadonlyRootfs'] is True and host['Privileged'] is False
+        and not host.get('CapAdd') and host.get('CapDrop') == ['ALL']
+        and host.get('SecurityOpt') == ['no-new-privileges'])
+    entries = config.get('Env', [])
+    env = dict(entry.split('=', 1) for entry in entries)
+    safe = safe and len(env) == len(entries) and not any(key in env for key in ('BINANCE_API_KEY', 'BINANCE_API_SECRET'))
+    safe = safe and env.get('PYTHONPATH', '') in ('', '/app') and not any(env.get(k) for k in (
+        'PYTHONHOME', 'PYTHONSTARTUP', 'LD_PRELOAD', 'LD_LIBRARY_PATH'))
+    module_root = '/root/trading_system/.deploy_tmp/hrs-mode-observer-' + OBSERVER_REVISION + '/strategies/hrs/'
+    expected = {'/app/strategies/hrs/' + name: (module_root + name, False)
+                for name in (*REPORT_IMPORT_HASHES, 'mode_report.py')}
+    expected['/observations'] = ('/root/trading_system/research/hrs-mode-observer/observations', True)
+    mounts = row['Mounts']
+    safe = safe and len(mounts) == len(expected) and {m.get('Destination') for m in mounts} == set(expected) and all(
+        m.get('Type') == 'bind' and expected.get(m.get('Destination')) == (m.get('Source'), m.get('RW'))
+        for m in mounts)
+    if not safe:
+        raise ValueError('reviewed report observer runtime drift')
+
+
+def mode_report_wrapper():
+    # The mounted historical mode_report is older than the canonical packet.
+    # Execute only the sealed packet bytes in memory; never replace a bind mount.
+    return """import hashlib,json,os,sys,types
+body=json.load(sys.stdin)
+if set(body)!={'source','database_url','account','start','end'}:
+ raise ValueError('invalid report inputs')
+if hashlib.sha256(body['source'].encode()).hexdigest()!=%r:
+ raise ValueError('report source digest mismatch')
+os.environ['DATABASE_URL']=body['database_url']
+os.environ['TRADE_ACCOUNT_ID']=body['account']
+path='/app/strategies/hrs/mode_report.py'
+sys.argv=[path,'--start',body['start'],'--end',body['end']]
+module=types.ModuleType('__main__')
+module.__file__=path
+module.__package__='strategies.hrs'
+sys.modules['__main__']=module
+sys.modules['strategies.hrs.mode_report']=module
+exec(compile(body['source'],path,'exec'),module.__dict__)
+""" % MODE_REPORT_SHA256
+
+
+def read_mode_report(now):
+    """Read only: no new container, publisher event or digest/outbox mutation."""
+    before = inspect_instance(OBSERVER)
+    verify_report_observer(before)
+    packet = ROOT/'.releases/hrs-mode-report'/OBSERVER_REVISION/'strategies/hrs/mode_report.py'
+    source = packet.read_bytes()
+    if hashlib.sha256(source).hexdigest() != MODE_REPORT_SHA256:
+        raise ValueError('sealed mode report packet drift')
+    paths = ['/app/strategies/hrs/' + name for name in REPORT_IMPORT_HASHES]
+    actual = output(['docker', 'exec', before['Id'], 'sha256sum', *paths])
+    hashes = {Path(path).name: sha for sha, path in (line.split() for line in actual.splitlines())}
+    if hashes != REPORT_IMPORT_HASHES:
+        raise ValueError('mode report import source drift')
+    live = inspect_instance('trading_system-hrs')
+    if live['State']['Running'] is not True:
+        raise ValueError('HRS report account source not running')
+    entries = live['Config']['Env']
+    env = dict(entry.split('=', 1) for entry in entries)
+    if len(env) != len(entries) or not env.get('DATABASE_URL') or not env.get('TRADE_ACCOUNT_ID', 'default'):
+        raise ValueError('invalid HRS report account identity')
+    body = dict(source=source.decode(), database_url=env['DATABASE_URL'],
+                account=env.get('TRADE_ACCOUNT_ID', 'default'),
+                start=(now-dt.timedelta(days=7)).isoformat(), end=now.isoformat())
+    report = json.loads(output(['docker', 'exec', '-i', before['Id'], 'python', '-c', mode_report_wrapper()],
+                               timeout=55, input_text=json.dumps(body)))
+    after = inspect_instance(OBSERVER)
+    verify_report_observer(after)
+    if (after['Id'], after['State']['StartedAt']) != (before['Id'], before['State']['StartedAt']):
+        raise ValueError('report observer changed during read')
+    return report
+
+
 def modes(now):
-    revision = output(["docker", "inspect", "-f", '{{index .Config.Labels "hrs.observer.revision"}}',
-                       OBSERVER]).strip()
-    if not re.fullmatch("[0-9a-f]{40}", revision):
-        raise ValueError("invalid observer revision")
-    folder = ROOT / ".releases" / "hrs-mode-report" / revision
-    if not folder.is_dir():
-        folder = ROOT / ".deploy_tmp" / ("hrs-mode-observer-" + revision)
-    report = json.loads(output([sys.executable, str(folder / "release/hrs-observer/activate.py"), str(folder),
-                                revision, "--report-start", (now-dt.timedelta(days=7)).isoformat(),
-                                "--report-end", now.isoformat()], timeout=55))
+    report = read_mode_report(now)
     canonical = json.loads(output(["docker", "exec", "trading_system-hrs-acceptance",
                                    "cat", "/app/logs/hrs-acceptance.json"]))
     return canonical_modes(report, canonical, now)

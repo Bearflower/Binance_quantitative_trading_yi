@@ -1,0 +1,91 @@
+{
+  "permission_manifest_sha256": "350cb88ca4b4b461d27ee25151e0b7f7c232f8ab68a8213156c034624c96221d",
+  "predecessor_release": "f7e3196cc31a79341f06b7f55a6f2e621c1618cd",
+  "predecessor_receipt_sha256": "6bbdb79a5a1145cd19de851812912a8a8a9f7d94c5bdc327d1470e0b656f2aae",
+  "predecessor_services": [
+    {
+      "name": "trading_system-market-cap",
+      "id": "c95e0311d10b17e883fcdc9617635a78b7e66e2bdc67ebd824c1d165e657917e",
+      "image": "ghcr.io/bearflower/trading-market-cap@sha256:862c9420de557136250f336dd9f93928fa74f5acd3c597e5168c04c167d84373",
+      "started_at": "2026-12-07T02:59:13.72547877Z",
+      "files": {
+        "services/market_cap/assets.json": "4679656b4bdf44682c58fe3b5ae5e7bb64bfe671f0dec29d11440b00be797550"
+      }
+    },
+    {
+      "name": "trading_system-hrs",
+      "id": "08976789e974fe28911fe2a401527a01d924d61920039e896f35407b7e9ae96e",
+      "image": "ghcr.io/bearflower/trading-hrs@sha256:2df7833448ad1c858de2cc229a728bce340d76fa93fa258aa30f6bc5e8c5b354",
+      "started_at": "2026-12-07T02:59:53.441676798Z",
+      "files": {
+        "services/market_cap/assets.json": "4679656b4bdf44682c58fe3b5ae5e7bb64bfe671f0dec29d11440b00be797550",
+        "scripts/hrs_entry_protocol_host.py": "7542297f4c565dd7f3870917bd35e645894bd435cf5bd0f3b466aab68bab11d1",
+        "scripts/hrs_entry_protocol_publish.py": "96c78a31f2ea91437eeb3d638dee624a1e38a15dea68c28b73f9ad3f0d048ccc"
+      }
+    }
+  ],
+  "services": [
+    {
+      "name": "hrs",
+      "container": "trading_system-hrs",
+      "id": "08976789e974fe28911fe2a401527a01d924d61920039e896f35407b7e9ae96e",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:2df7833448ad1c858de2cc229a728bce340d76fa93fa258aa30f6bc5e8c5b354",
+      "runtime_fingerprint": "548b4011551f2d1f78b23beb4fa98d841752a79d7ac23d90a3e3c21a31ebbad8",
+      "files": {
+        "scripts/hrs_entry_protocol_host.py": "7542297f4c565dd7f3870917bd35e645894bd435cf5bd0f3b466aab68bab11d1",
+        "ai_tuner/ops/hrs_observation.py": "7e1843f50512b2a127cf3bfd6452684f282913c8cfa01bf5064fb02a748fa2a8"
+      },
+      "guard_files": {
+        "strategies/hrs/entry_capture.py": "37f62b2159d57d7f96d9b7f9d3965f1273ec547e59b67088a4a9e686337fcb58",
+        "strategies/hrs/api_client.py": "9719489295ff9e6ece12cdf0e35dbdd012a161f9831ebadc6acf6f354c272382",
+        "strategies/hrs/executor.py": "985337a28b7d36aafc382ab34f9b9e5c8e6d2e11b380957f817d2ed8cae685fc",
+        "strategies/hrs/strategy.py": "1a8ef89a79b30d71c41add4f75d1d82a505720d008d77754add302089285f4cb",
+        "strategies/hrs/main.py": "db0b979610297d2e6fadbb0aafd70990f4621b83de4d21862c72f237132c4078",
+        "strategies/hrs/decision_capture.py": "7f7fec668f6e97a080a3f713b3f21347e933402712f9bfa0d053329c793c0919",
+        "strategies/hrs/entry_protocol_runtime.py": "105f3e32cb13a81127a927952410aae75e3234dc04a74d70c48e5c229f6330bd",
+        "strategies/hrs/entry_protocol_contract.py": "9dd655150c0934e0cb65093b69878daba1874745f08a018cd02afedb49c12b38",
+        "shared/binance_api.py": "b0e075ca586e9f55ea06536ec1f09691bf5eea7c07d4963459671893cedb9421",
+        "shared/order_submission_authorization.py": "8746b9d74fb5bec3538b2a8730b008d757895fa3fc115ce0c32fd13330050dad",
+        "shared/entry_risk_policy.py": "37ac36fe8fd78cd64fdcc8077a7acd6b4020b9dfb780527c904ff8090d4e3c23",
+        "ai_tuner/monitor/classic_observation.py": "457eaffb3da535f0a4cc20a24067fea83973d8ed846be1225f5ccf7bb04511fe",
+        "ai_tuner/monitor/classic_account_risk.py": "9246a77441e063ac6a800cc9def422760f576797c27a9bee04e0c8f577cefab2",
+        "ai_tuner/monitor/evidence_jobs.py": "81388039b2cd8a23b43ee9a9e505d25bc979be5f6e975bfefe71aff4957700d9",
+        "ai_tuner/monitor/risk_incidents.py": "ea0162bf8944c89417adf76be96da8e03385e1ac6c7af4e89490b41d3749fe79",
+        "ai_tuner/engine/request_budget.py": "63329cfc2c2da95b2ffb9fceffa282585ad1878624483cfd3379c38ce52c87d5",
+        "shared/accounting/equity_bridge.py": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
+        "strategies/hrs/equity_service.py": "c5febbe37659c5d227af5cf256fef2235d6946f6c5110d233b5e126a402e3ca7",
+        "strategies/hrs/equity_evidence.py": "830ebc01ed0c9b43a5ff46d3a45e495611d8c6716b9accacec85173a0e366017",
+        "strategies/hrs/accepted_live_gap.py": "4624ac88fadc4fd262476f000292d24a43c63b0cd54f23f03557d9dfaf145e53",
+        "strategies/hrs/equity_history_gap.py": "480f01519348773bff444749a66ad243d4344a52209629a0b51c939091335ef9",
+        "services/aggtrade_collector/repository.py": "38728646f442f8b7b24bd79a057b08855517e9cd54115075dd8dae101c3c99a4",
+        "strategies/hrs/acceptance_report.py": "a19e3e526d224be7d3f6fbdb98c4bb14e41fdea4f8b5aa1d1c258ed72c64967b",
+        "ai_tuner/ops/hrs_acceptance.py": "24e96d7bef760fd778b8a033ba022e484101852c64b42d45f31789cfe7facd4c",
+        "ai_tuner/adapters/grid_adapter.py": "e341de8c093d3b5241d4efdc568bb5c12e8d902a2d2fe5d18426599b4d9bef1b",
+        "strategies/grid/realtime/main.py": "1f75e83d3b120e2d8db286c51e38f1f7c62c49d2208e37d5e4c602974f79717c",
+        "ai_tuner/ops/grid_shadow_check.py": "83f0600b54499c11c206b917eb968313e23adf69701a61757179ef2d6f979de6",
+        "services/market_cap/assets.json": "4679656b4bdf44682c58fe3b5ae5e7bb64bfe671f0dec29d11440b00be797550",
+        "scripts/hrs_entry_protocol_publish.py": "96c78a31f2ea91437eeb3d638dee624a1e38a15dea68c28b73f9ad3f0d048ccc"
+      },
+      "readonly_files_sha256": {
+        "/root/trading_system/.releases/ai-tuner-full-review/c0ad0c99-retry3/configs/hrs/config.yaml": "80c3cdfe3181a32493722cd282ed24a9a3e7c13b1e2e86fc8ed53c74f61b33d5"
+      },
+      "started_at": "2026-12-07T02:59:53.441676798Z"
+    }
+  ],
+  "host_diagnostics": {
+    "current": "/root/trading_system/.ops/hrs-entry-protocol/current",
+    "expected_target": "/root/trading_system/.deploy_tmp/diagnostics-f7e3196cc31a79341f06b7f55a6f2e621c1618cd",
+    "destination_parent": "/root/trading_system/.deploy_tmp",
+    "tree_sha256": "9d912a5a84688abfb5fbceaffd703410628eb09d84d3658348a122615c087a86",
+    "files": {
+      "scripts/hrs_entry_protocol_host.py": "7542297f4c565dd7f3870917bd35e645894bd435cf5bd0f3b466aab68bab11d1"
+    },
+    "observation": {
+      "path": "/root/trading_system/ai_tuner/ops/hrs_observation.py",
+      "sha256": "7e1843f50512b2a127cf3bfd6452684f282913c8cfa01bf5064fb02a748fa2a8",
+      "mode": 420,
+      "uid": 0,
+      "gid": 0
+    }
+  }
+}

@@ -62,26 +62,20 @@ def test_scan_boundary_displays_only_due_windows(monkeypatch):
     assert warnings == ["2026-12-01 容差内缺首扫描"]
 
 
-def test_mode_report_can_use_a_separately_released_reader(tmp_path, monkeypatch):
-    revision = "a" * 40
-    release = tmp_path / ".releases/hrs-mode-report" / revision
-    release.mkdir(parents=True)
-    monkeypatch.setattr(hrs, "ROOT", tmp_path)
-
+def test_mode_report_joins_separately_released_reader_with_canonical_cash(monkeypatch):
+    now = dt.datetime.now(hrs.digest_outbox.TZ)
+    live = {"verified_net_count": 0, "observed_closed": 0, "lifecycles": []}
+    report = {"full_window_financial_coverage": False,
+              "modes": {key: {"live": live} for key in
+                        ("standard", "emm", "semi_emm", "lv_rm", "unknown")}}
+    monkeypatch.setattr(hrs, 'read_mode_report', lambda when: report)
     def output(args, timeout=20):
-        if args[:2] == ['docker', 'exec']:
-            return json.dumps(dict(account_id='default', generated_at=dt.datetime.now(hrs.digest_outbox.TZ).isoformat(),
-                database_snapshot_coherent=True, financial=dict(status='READY', reasons=[], research_lifecycles=[])))
-        if args[0] == "docker":
-            return revision
-        assert args[1] == str(release / "release/hrs-observer/activate.py")
-        live = {"verified_net_count": 0, "observed_closed": 0, "lifecycles": []}
-        return json.dumps({"full_window_financial_coverage": False,
-                           "modes": {key: {"live": live} for key in
-                                     ("standard", "emm", "semi_emm", "lv_rm", "unknown")}})
-
+        assert args == ['docker', 'exec', 'trading_system-hrs-acceptance',
+                        'cat', '/app/logs/hrs-acceptance.json']
+        return json.dumps(dict(account_id='default', generated_at=now.isoformat(),
+            database_snapshot_coherent=True, financial=dict(status='READY', reasons=[], research_lifecycles=[])))
     monkeypatch.setattr(hrs, "output", output)
-    assert "近七日实盘" in hrs.modes(dt.datetime.now(hrs.digest_outbox.TZ))[0]
+    assert "近七日实盘" in hrs.modes(now)[0]
 
 
 def test_incoherent_snapshot_has_unknown_progress_and_source_error(monkeypatch):

@@ -20,7 +20,9 @@ from uuid import UUID, uuid4
 _SOURCE_PHASES = frozenset({'unknown', 'host_epoch', 'inventory_list', 'inventory_inspect',
     'inventory_decode', 'runtime_classification', 'runtime_metadata', 'runtime_hashes'})
 _SOURCE_CODES = frozenset({'adapter_error', 'command_failed', 'command_timeout',
-    'command_unavailable', 'epoch_unavailable', 'profile_mismatch', 'inventory_unavailable', 'unexpected_error'})
+    'command_unavailable', 'epoch_unavailable', 'profile_mismatch', 'inventory_unavailable', 'unexpected_error',
+    'retired_command_drift', 'unknown_live_producer', 'duplicate_retired_producer',
+    'never_started_identity_drift', 'unknown_retired_lifecycle', 'retired_not_closed'})
 _SOURCE_ERROR_CLASSES = frozenset({'HostAdapterError', 'command_exit', 'TimeoutExpired',
     'OSError', 'unexpected_error'})
 
@@ -28,10 +30,11 @@ _SOURCE_ERROR_CLASSES = frozenset({'HostAdapterError', 'command_exit', 'TimeoutE
 class HostAdapterError(RuntimeError):
     """A fail-closed failure with optional fixed, non-payload diagnostics."""
     def __init__(self, message, *, phase='unknown', code='adapter_error',
-                 error_class='HostAdapterError', returncode=None):
+                 error_class='HostAdapterError', returncode=None, runtime_id=None):
         super().__init__(message)
         self.phase, self.code = phase, code
         self.error_class, self.returncode = error_class, returncode
+        self.runtime_id = runtime_id
 
 
 def source_failure_diagnostic(error):
@@ -47,6 +50,9 @@ def source_failure_diagnostic(error):
         value = error.returncode
         if type(value) is int and -255 <= value <= 255:
             result['returncode'] = value
+        value = error.runtime_id
+        if type(value) is str and re.fullmatch('[a-f0-9]{64}', value):
+            result['runtime_id'] = value
     return result
 
 
@@ -214,7 +220,7 @@ def never_started_retirement(raw, *, installed_at):
         return dict(container_id=raw['Id'], lifecycle='never_started', created_at=raw['Created'],
                     started_at=state['StartedAt'], finished_at=state['FinishedAt'])
     except Exception:
-        raise HostAdapterError('never-started retirement unverified') from None
+        raise HostAdapterError('never-started retirement unverified', phase='runtime_classification', code='never_started_identity_drift', runtime_id=raw.get('Id') if isinstance(raw, dict) else None) from None
 
 
 class DockerHost:
@@ -239,25 +245,25 @@ class DockerHost:
                     or (entrypoint == ['python'] and command == ['-m', 'strategies.hrs.research_liquidity', '--dsn-env', 'DATABASE_URL', '--sqlite', '/observations/receipts.sqlite']))
                 retired = [r for r in profile.get('retired_predecessors', []) if r['container_id'] == raw['Id']]
                 if retired and command not in (['python', '-m', 'strategies.hrs.main'], ['python3', '-m', 'strategies.hrs.main']):
-                    raise HostAdapterError('retired producer command drift')
+                    raise HostAdapterError('retired producer command drift', phase='runtime_classification', code='retired_command_drift', runtime_id=raw.get('Id') if isinstance(raw, dict) else None)
                 if readonly:
                     continue
                 canonical = command in (['python', '-m', 'strategies.hrs.main'], ['python3', '-m', 'strategies.hrs.main'])
                 hrs_looking = 'hrs' in raw.get('Name', '').lower() or 'strategies.hrs' in json.dumps(command)
                 if not canonical:
                     if hrs_looking and raw.get('State', {}).get('Running'):
-                        raise HostAdapterError('unknown live HRS producer')
+                        raise HostAdapterError('unknown live HRS producer', phase='runtime_classification', code='unknown_live_producer', runtime_id=raw.get('Id') if isinstance(raw, dict) else None)
                     continue
                 if retired:
                     if len(retired) != 1:
-                        raise HostAdapterError('duplicate retired producer')
+                        raise HostAdapterError('duplicate retired producer', phase='runtime_classification', code='duplicate_retired_producer', runtime_id=raw.get('Id') if isinstance(raw, dict) else None)
                     lifecycle = retired[0].get('lifecycle', 'stopped')
                     if lifecycle == 'never_started':
                         if retired[0] != never_started_retirement(raw, installed_at=profile['installed_at']):
-                            raise HostAdapterError('never-started producer identity drift')
+                            raise HostAdapterError('never-started producer identity drift', phase='runtime_classification', code='never_started_identity_drift', runtime_id=raw.get('Id') if isinstance(raw, dict) else None)
                         continue
                     if lifecycle != 'stopped':
-                        raise HostAdapterError('unknown retired lifecycle')
+                        raise HostAdapterError('unknown retired lifecycle', phase='runtime_classification', code='unknown_retired_lifecycle', runtime_id=raw.get('Id') if isinstance(raw, dict) else None)
                     def stamp(value):
                         result = datetime.fromisoformat(value.replace('Z', '+00:00'))
                         if result.tzinfo is None:
@@ -268,7 +274,7 @@ class DockerHost:
                         or raw['HostConfig']['RestartPolicy']['Name'] != 'no'
                         or stamp(state['FinishedAt']) != stamp(retired[0]['finished_at'])
                         or not stamp(raw['Created']) <= stamp(state['FinishedAt']) <= stamp(profile['installed_at'])):
-                        raise HostAdapterError('retired producer no longer closed')
+                        raise HostAdapterError('retired producer no longer closed', phase='runtime_classification', code='retired_not_closed', runtime_id=raw.get('Id') if isinstance(raw, dict) else None)
                     continue
                 # Reject unsafe launch metadata before executing the hash collector.
                 inspect_runtime(raw, profile, observed_at=observed_at,
