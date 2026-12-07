@@ -279,3 +279,29 @@ def test_observation_receipt_cannot_drop_watermark_files_or_expand_guard_set(tmp
     with pytest.raises(flatten.FlattenError,match='exact preserved observation guard receipt required'):
         flatten.flatten_hrs_image(PARENT,BASE,SOURCE,TAG,tmp_path/'out',build_receipt=receipt,runner=docker,profile=PROFILE,raw_reader=docker.raw)
     assert docker.calls==[]
+
+
+def _rechain_with_layer_media_type(chain, media_type):
+    """仅替换层描述符 mediaType，重建索引与清单的摘要绑定。"""
+    manifest = json.loads(base64.b64decode(chain['manifest_bytes']))
+    manifest['layers'][0]['mediaType'] = media_type
+    encoded = flatten.canonical(manifest)
+    md = 'sha256:'+hashlib.sha256(encoded).hexdigest()
+    root = flatten.canonical(dict(schemaVersion=2,mediaType='application/vnd.oci.image.index.v1+json',
+        manifests=[dict(mediaType='application/vnd.oci.image.manifest.v1+json',digest=md,size=len(encoded),
+                        platform=dict(os='linux',architecture='amd64'))]))
+    return dict(reference=REPO+'@sha256:'+hashlib.sha256(root).hexdigest(),
+                reference_bytes=base64.b64encode(root).decode(),
+                manifest_bytes=base64.b64encode(encoded).decode(),config_bytes=chain['config_bytes'])
+
+
+def test_registry_manifest_accepts_uncompressed_docker_layer_media_type():
+    # 已压平的继承基底由 docker load/push 产生未压缩层，注册表 mediaType 为 diff.tar。
+    chain = _rechain_with_layer_media_type(chain_for(_base_config), 'application/vnd.docker.image.rootfs.diff.tar')
+    assert flatten.descriptor_data(chain)['manifest_digest'] == 'sha256:'+hashlib.sha256(base64.b64decode(chain['manifest_bytes'])).hexdigest()
+
+
+def test_registry_manifest_rejects_unknown_layer_media_type():
+    chain = _rechain_with_layer_media_type(chain_for(_base_config), 'application/vnd.example.unknown.layer')
+    with pytest.raises(flatten.FlattenError,match='OCI layer descriptors mismatch'):
+        flatten.descriptor_data(chain)

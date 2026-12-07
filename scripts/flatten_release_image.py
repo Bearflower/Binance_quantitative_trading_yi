@@ -461,7 +461,8 @@ def run(*args, timeout=600):
 
 
 LAYER_TYPES = {'application/vnd.oci.image.layer.v1.tar','application/vnd.oci.image.layer.v1.tar+gzip',
-               'application/vnd.oci.image.layer.v1.tar+zstd','application/vnd.docker.image.rootfs.diff.tar.gzip'}
+               'application/vnd.oci.image.layer.v1.tar+zstd','application/vnd.docker.image.rootfs.diff.tar',
+               'application/vnd.docker.image.rootfs.diff.tar.gzip'}
 
 
 def exact_blob(raw, expected, size=None, *, display_newline=False):
