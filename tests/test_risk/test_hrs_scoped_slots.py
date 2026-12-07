@@ -1,6 +1,7 @@
 """Isolated real PostgreSQL; app leases execute SET ROLE trading_user NOSUPERUSER."""
 import asyncio,json,os,uuid
 from datetime import timedelta
+from dataclasses import asdict
 from decimal import Decimal as D
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,7 +37,8 @@ async def runtime(monkeypatch):
         await admin.execute("INSERT INTO trading.strategy_risk_active VALUES('test','hrs',1)")
         at=await admin.fetchval("SELECT clock_timestamp()-interval '1 second'")
         inventory=[dict(symbol=s,positionAmt=q,entryPrice='10',positionSide='BOTH',markPrice='10',leverage='10') for s,q in (('WLDUSDT','28'),('BNBUSDT','.04'),('SOLUSDT','-.27'))]
-        local={'WLDUSDT':dict(position_id='p',direction='long',remaining_quantity='28')}
+        local={'WLDUSDT':dict(position_id='p',direction='long',remaining_quantity='28',
+            entry_price='10',risk_stop_price='9.9',algo_ids={'sl':123})}
         fills=[];owners=[]
         for i,p in enumerate(inventory):
             owner='hrs' if i==0 else 'btc_eth_aggressive'
@@ -46,7 +48,13 @@ async def runtime(monkeypatch):
         for symbol in ('SUIUSDT','A','B','C'):
             await admin.execute("INSERT INTO trading.position_claims(symbol,strategy,claim_state,expires_at) VALUES($1,'hrs','PENDING','infinity')",symbol)
         paths=certify_owned_inventory_paths('test',{r['symbol']:D(r['positionAmt']) for r in inventory},fills,owners,coverage_complete=True)
-        payload=dict(account_id='test',segment_id='seg',as_of=at,available_at=at,capture=dict(inventory=inventory,independent=inventory,local=local),fills=fills,order_owners=owners,source_collection=dict(complete=True,gaps=[],position_symbols_covered=[r['symbol'] for r in inventory]),inventory_owner_path_proofs=paths,result=dict(ledger_version=1))
+        payload=dict(account_id='test',segment_id='seg',as_of=at,available_at=at,capture=dict(inventory=inventory,independent=inventory,local=local),fills=fills,order_owners=owners,source_collection=dict(complete=True,gaps=[],position_symbols_covered=[r['symbol'] for r in inventory]),inventory_owner_path_proofs=paths,result=dict(ledger_version=1,ready=True,allowed=True))
+        from strategies.hrs.drawdown_budget import build_drawdown_budget
+        payload['capture']['marks']={row['symbol']:dict(markPrice=row['markPrice']) for row in inventory}
+        payload['drawdown_budget']=build_drawdown_budget(equity=D(10000),units=D(1),
+            day_origin_nav=D(10000),rolling_peak_nav=D(10000),account_id='test',
+            segment_id='seg',daily_segment_id='seg',rolling_segment_id='seg',
+            ledger_version=1,as_of=at).to_dict()
         encoded,digest=canonical(payload)
         await admin.execute('INSERT INTO trading.hrs_equity_evidence VALUES($1,$2,$3,$4,$4,$5::jsonb)','test',digest,'seg',at,encoded)
         await admin.execute("INSERT INTO trading.strategy_equity_gate(account_id,strategy_id,policy_revision,ready,allowed,as_of,valid_until,reasons,evidence_sha256) VALUES('test','hrs',1,true,true,$1::timestamptz,$1::timestamptz+interval '120 seconds','[]',$2)",at,digest)
@@ -56,13 +64,23 @@ async def runtime(monkeypatch):
         pool=await asyncpg.create_pool(DSN,database=name,min_size=2,max_size=4,setup=role)
         monkeypatch.setenv('ENTRY_EQUITY_GATE_STRATEGIES','hrs')
         store=RiskPolicyStore(SimpleNamespace(pool=pool),'test')
-        sized=SizedEntry(D(1),D(1),D(100),D(10),D(10),D(1),D(1))
+        from strategies.hrs.risk_budget import assess_entry
+        decision=assess_entry(allocation=D(1000),entry_price=D(100),stop_price=D(99),
+            direction='long',existing_open_risk=D(0),leverage=D(10),remaining_margin=D(10),
+            qty_step=D('.1'),min_qty=D('.1'),min_notional=D(5),fee_rate=D('.0005'),
+            pressure_slippage=D('.02'),take_profit_prices=(D(105),D(110)),drawdown_risk_limit=D(300))
+        sized=SizedEntry(decision.quantity,decision.quantity,D(100),D(10),decision.quantity*10,
+            decision.worst_loss,decision.worst_loss,decision.exit_ratios)
+        geometry=dict(hrs_risk_budget_version=decision.budget_version,
+            hrs_budget_inputs=json.loads(json.dumps(decision.budget_inputs,default=str)),
+            hrs_budget_decision=json.loads(json.dumps(asdict(decision),default=str)),
+            hrs_budget_source='hrs_live_assessor_v1')
         async def snapshot(margin=100,max_slots=3):
             from shared.entry_risk_policy import ScopedRiskSnapshot
             from strategies.hrs.entry_occupancy import capture_hrs_slot_inputs,SLOT_SCOPE
             return ScopedRiskSnapshot(D(margin),D(10000),D(1000),max_slots,SLOT_SCOPE,
                 capture_hrs_slot_inputs(inventory=inventory,independent=inventory,local=local,observed_at=await admin.fetchval('SELECT clock_timestamp()')))
-        yield SimpleNamespace(admin=admin,pool=pool,store=store,sized=sized,snapshot=snapshot,at=at,payload=payload,inventory=inventory)
+        yield SimpleNamespace(admin=admin,pool=pool,store=store,sized=sized,snapshot=snapshot,at=at,payload=payload,inventory=inventory,geometry=geometry)
     finally:
         if pool is not None:await pool.close()
         if admin is not None:await admin.close()
@@ -74,7 +92,7 @@ async def runtime(monkeypatch):
 async def test_foreign_positions_do_not_consume_hrs_slots_but_all_account_margin_remains(runtime):
     r=runtime
     assert r.store.reservation_audit is None
-    client=await r.store.reserve('hrs','SUIUSDT','sui',r.sized,1,r.snapshot)
+    client=await r.store.reserve('hrs','SUIUSDT','sui',r.sized,1,r.snapshot,geometry=r.geometry)
     async with r.pool.acquire() as c:
         geometry=json.loads(await c.fetchval('SELECT geometry FROM trading.entry_risk_reservation WHERE client_order_id=$1',client))
     assert geometry['slot_occupancy_proof']['hrs_symbols']==['WLDUSDT']
@@ -86,9 +104,11 @@ async def test_foreign_positions_do_not_consume_hrs_slots_but_all_account_margin
     assert all(set(row)=={'id','symbol','strategy','claim_state'} for row in context['ownership_claims'])
     assert datetime.fromisoformat(context['as_of'])==r.at
     assert r.at<=datetime.fromisoformat(context['checked_at'])<=datetime.now(timezone.utc)
-    assert r.store.reservation_audit==dict(client_order_id=client,slot_occupancy_proof=geometry['slot_occupancy_proof'],slot_context=context)
+    assert r.store.reservation_audit['client_order_id']==client
+    assert r.store.reservation_audit['slot_occupancy_proof']==geometry['slot_occupancy_proof']
+    assert r.store.reservation_audit['slot_context']==context
     with pytest.raises(EntryDenied) as caught:
-        await r.store.reserve('hrs','B','expensive',r.sized,1,lambda:r.snapshot(margin=991))
+        await r.store.reserve('hrs','B','expensive',r.sized,1,lambda:r.snapshot(margin=991),geometry=r.geometry)
     assert caught.value.reason_code=='entry_margin_ceiling'
     assert caught.value.context['account_margin']=='991'
     assert r.store.reservation_audit is None
@@ -97,10 +117,10 @@ async def test_foreign_positions_do_not_consume_hrs_slots_but_all_account_margin
 @pytest.mark.asyncio
 async def test_pending_union_is_durable_deduplicates_held_symbol_and_enforces_max_three(runtime):
     r=runtime
-    await r.admin.execute("INSERT INTO trading.entry_risk_reservation(client_order_id,account_id,strategy_id,revision,symbol,quantity,original_quantity,price,leverage,margin,state,updated_at) VALUES('held','test','hrs',1,'WLDUSDT',28,28,10,10,28,'submitting',$1)",r.at-timedelta(seconds=1))
-    await r.store.reserve('hrs','A','a',r.sized,1,r.snapshot)
-    await r.store.reserve('hrs','SUIUSDT','sui',r.sized,1,r.snapshot)
-    with pytest.raises(EntryDenied) as caught:await r.store.reserve('hrs','B','b',r.sized,1,r.snapshot)
+    await r.admin.execute("INSERT INTO trading.entry_risk_reservation(client_order_id,account_id,strategy_id,revision,symbol,quantity,original_quantity,price,leverage,margin,state,updated_at,pressure_risk) VALUES('held','test','hrs',1,'WLDUSDT',28,28,10,10,28,'submitting',$1,1)",r.at-timedelta(seconds=1))
+    await r.store.reserve('hrs','A','a',r.sized,1,r.snapshot,geometry=r.geometry)
+    await r.store.reserve('hrs','SUIUSDT','sui',r.sized,1,r.snapshot,geometry=r.geometry)
+    with pytest.raises(EntryDenied) as caught:await r.store.reserve('hrs','B','b',r.sized,1,r.snapshot,geometry=r.geometry)
     assert caught.value.reason_code=='entry_position_slots'
     context=caught.value.context
     assert context['hrs_symbols']==['WLDUSDT'] and context['reservation_symbols']==['A','SUIUSDT','WLDUSDT']
@@ -111,11 +131,11 @@ async def test_pending_union_is_durable_deduplicates_held_symbol_and_enforces_ma
 @pytest.mark.asyncio
 async def test_concurrent_scoped_reservations_observe_locked_current_pending_rows(runtime):
     r=runtime
-    await r.store.reserve('hrs','A','a',r.sized,1,r.snapshot)
+    await r.store.reserve('hrs','A','a',r.sized,1,r.snapshot,geometry=r.geometry)
     # Both GET snapshots complete before either contender receives the lock.
     snapshots=[await r.snapshot(),await r.snapshot()]
     async def fixed(i):return snapshots[i]
-    outcomes=await asyncio.gather(*(r.store.reserve('hrs',symbol,symbol,r.sized,1,lambda i=i:fixed(i)) for i,symbol in enumerate(('B','C'))),return_exceptions=True)
+    outcomes=await asyncio.gather(*(r.store.reserve('hrs',symbol,symbol,r.sized,1,lambda i=i:fixed(i),geometry=r.geometry) for i,symbol in enumerate(('B','C'))),return_exceptions=True)
     assert sum(isinstance(v,str) for v in outcomes)==1
     denied=next(v for v in outcomes if isinstance(v,EntryDenied))
     assert denied.reason_code=='entry_position_slots' and denied.context['requested_slots']==4
@@ -128,7 +148,7 @@ async def test_unknown_owner_is_denied_under_lock_without_reservation_or_claim_w
     encoded,digest=canonical(r.payload)
     await r.admin.execute('UPDATE trading.hrs_equity_evidence SET payload=$1::jsonb,evidence_sha256=$2',encoded,digest)
     await r.admin.execute('UPDATE trading.strategy_equity_gate SET evidence_sha256=$1',digest)
-    with pytest.raises(EntryDenied) as caught:await r.store.reserve('hrs','SUIUSDT','unknown',r.sized,1,r.snapshot)
+    with pytest.raises(EntryDenied) as caught:await r.store.reserve('hrs','SUIUSDT','unknown',r.sized,1,r.snapshot,geometry=r.geometry)
     assert caught.value.reason_code=='hrs_slot_ownership_unproven'
     assert caught.value.context['strategy_id']=='hrs'
     assert caught.value.context['policy_revision']==1
@@ -142,17 +162,17 @@ async def test_unknown_owner_is_denied_under_lock_without_reservation_or_claim_w
 async def test_legacy_tuple_preserves_previous_slot_semantics_and_new_scope_cannot_raise_limit(runtime):
     r=runtime
     async def legacy():return 100,10000,1000,{'WLDUSDT','BNBUSDT','SOLUSDT'},3
-    with pytest.raises(EntryDenied,match='slots'):await r.store.reserve('hrs','SUIUSDT','legacy',r.sized,1,legacy)
-    with pytest.raises(EntryDenied) as caught:await r.store.reserve('hrs','SUIUSDT','raise',r.sized,1,lambda:r.snapshot(max_slots=4))
+    with pytest.raises(EntryDenied,match='slots'):await r.store.reserve('hrs','SUIUSDT','legacy',r.sized,1,legacy,geometry=r.geometry)
+    with pytest.raises(EntryDenied) as caught:await r.store.reserve('hrs','SUIUSDT','raise',r.sized,1,lambda:r.snapshot(max_slots=4),geometry=r.geometry)
     assert caught.value.reason_code=='hrs_slot_limit_invalid'
 
 
 @pytest.mark.asyncio
 async def test_scoped_margin_cannot_omit_foreign_inventory_and_existing_holdings_cannot_be_added(runtime):
     r=runtime
-    with pytest.raises(EntryDenied) as caught:await r.store.reserve('hrs','SUIUSDT','omit',r.sized,1,lambda:r.snapshot(margin=0))
+    with pytest.raises(EntryDenied) as caught:await r.store.reserve('hrs','SUIUSDT','omit',r.sized,1,lambda:r.snapshot(margin=0),geometry=r.geometry)
     assert caught.value.reason_code=='hrs_slot_account_margin_understated'
-    with pytest.raises(EntryDenied) as caught:await r.store.reserve('hrs','BNBUSDT','add',r.sized,1,r.snapshot)
+    with pytest.raises(EntryDenied) as caught:await r.store.reserve('hrs','BNBUSDT','add',r.sized,1,r.snapshot,geometry=r.geometry)
     assert caught.value.reason_code=='entry_no_additions'
 
 
@@ -165,7 +185,7 @@ async def test_claim_change_while_waiting_for_policy_lock_is_not_hidden_by_earli
     await r.admin.execute("SELECT pg_advisory_xact_lock(hashtextextended('test',7183))")
     started=asyncio.Event()
     async def fixed():started.set();return earlier
-    task=asyncio.create_task(r.store.reserve('hrs','SUIUSDT','waiting',r.sized,1,fixed))
+    task=asyncio.create_task(r.store.reserve('hrs','SUIUSDT','waiting',r.sized,1,fixed,geometry=r.geometry))
     await started.wait()
     await r.admin.execute("DELETE FROM trading.position_claims WHERE symbol='SOLUSDT'")
     await transaction.commit()
@@ -185,7 +205,7 @@ async def test_reservation_audit_is_not_published_when_transaction_commit_fails(
         CREATE CONSTRAINT TRIGGER reject_test_commit AFTER INSERT ON trading.entry_risk_reservation
         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION trading.reject_test_commit()""")
     with pytest.raises(asyncpg.RaiseError,match='test deferred commit failure'):
-        await r.store.reserve('hrs','SUIUSDT','commit-failed',r.sized,1,r.snapshot)
+        await r.store.reserve('hrs','SUIUSDT','commit-failed',r.sized,1,r.snapshot,geometry=r.geometry)
     assert r.store.reservation_audit is None
     assert await r.admin.fetchval('SELECT count(*) FROM trading.entry_risk_reservation')==0
 
@@ -201,7 +221,7 @@ async def test_newer_authorized_parent_clock_denial_keeps_exact_locked_gate_meta
     await r.admin.execute('INSERT INTO trading.hrs_equity_evidence VALUES($1,$2,$3,$4,$4,$5::jsonb)','test',digest,'seg',new_at,encoded)
     await r.admin.execute("UPDATE trading.strategy_equity_gate SET as_of=$1,valid_until=$1::timestamptz+interval '120 seconds',evidence_sha256=$2",new_at,digest)
     async def fixed():return earlier
-    with pytest.raises(EntryDenied) as caught:await r.store.reserve('hrs','SUIUSDT','new-parent',r.sized,1,fixed)
+    with pytest.raises(EntryDenied) as caught:await r.store.reserve('hrs','SUIUSDT','new-parent',r.sized,1,fixed,geometry=r.geometry)
     assert caught.value.reason_code=='hrs_slot_source_stale_or_future'
     context=caught.value.context
     assert context['evidence_sha256']==digest and context['as_of']==new_at.isoformat()

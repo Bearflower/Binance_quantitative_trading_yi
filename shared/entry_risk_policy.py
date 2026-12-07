@@ -13,6 +13,7 @@ from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, ROUND_UP
 import hashlib
 import json
 import os
+from zoneinfo import ZoneInfo
 
 from .binance_api import symbol_is_confirmed_flat
 
@@ -171,7 +172,7 @@ def _hrs_budget_json(value):
     return json.loads(json.dumps(value, default=normalize, sort_keys=True))
 
 
-def _validate_hrs_floor_decision(decision, inputs):
+def _validate_hrs_floor_decision(decision, inputs, *, require_floor=True):
     from strategies.hrs.risk_budget import FLOOR, assess_budget_inputs
     try:
         expected = assess_budget_inputs(inputs)
@@ -179,7 +180,7 @@ def _validate_hrs_floor_decision(decision, inputs):
         # Context is bound separately to the policy and durable reservation.
         fields = set(asdict(expected)) - {'policy_revision', 'client_order_id', 'effective_allocation'}
         normalized = _hrs_budget_json(expected)
-        if (not expected.allowed or expected.budget_version != FLOOR
+        if (not expected.allowed or (require_floor and expected.budget_version != FLOOR)
                 or not isinstance(captured, dict) or set(captured) != set(normalized)
                 or captured.get('allowed') is not True
                 or any(captured.get(key) != normalized[key] for key in fields)):
@@ -351,6 +352,12 @@ def _refine_hrs_floor(sized, geometry, values, pending, allocation, remaining, c
                           context=dict(context, remaining_margin=str(remaining), existing_open_risk=str(current_risk)))
     locked_inputs = dict(inputs, allocation=allocation, existing_open_risk=current_risk,
                          remaining_margin=min(remaining, sized.margin))
+    if 'drawdown_budget' in context:
+        hard_limit = number(context['drawdown_budget']['risk_limit'],zero=True)
+        planned_limit = inputs.get('drawdown_risk_limit')
+        if planned_limit is None:
+            raise EntryDenied('HRS planned drawdown cap missing',reason_code='hrs_drawdown_budget_missing')
+        locked_inputs['drawdown_risk_limit'] = min(planned_limit,hard_limit)
     refined = assess_budget_inputs(locked_inputs)
     if not refined.allowed:
         raise EntryDenied(refined.reason, reason_code=refined.reason,
@@ -518,6 +525,63 @@ class RiskPolicyStore:
         # Account lock serializes strategy reservations and activation; hash is stable in PG.
         await conn.execute('SELECT pg_advisory_xact_lock(hashtextextended($1, 7183))',self.account)
 
+    async def _drawdown_on_connection(self, conn, *, fee_rate, pressure_slippage, exclude=None):
+        """必须在实时账户围栏内调用；计划阶段只作保守预筛。"""
+        row=await conn.fetchrow('''SELECT g.*,clock_timestamp() AS checked_at,e.payload
+            FROM trading.strategy_equity_gate g LEFT JOIN trading.hrs_equity_evidence e
+            ON e.account_id=g.account_id AND e.evidence_sha256=g.evidence_sha256
+            WHERE g.account_id=$1 AND g.strategy_id='hrs' ''',self.account)
+        if (not row or row['ready'] is not True or row['allowed'] is not True
+                or not row['as_of']<=row['checked_at']<row['valid_until']
+                or row['as_of'].astimezone(ZoneInfo('Asia/Shanghai')).date()
+                   != row['checked_at'].astimezone(ZoneInfo('Asia/Shanghai')).date()
+                or not timedelta(0)<row['valid_until']-row['as_of']<=timedelta(seconds=120)):
+            raise EntryDenied('HRS drawdown parent unavailable',reason_code='hrs_drawdown_parent_unavailable')
+        pending=await conn.fetch(f"""SELECT {_HRS_PENDING_COLUMNS}
+            FROM trading.entry_risk_reservation WHERE account_id=$1 AND strategy_id='hrs'
+            AND state<>'released' AND ($2::text IS NULL OR client_order_id<>$2)
+            ORDER BY client_order_id""",self.account,exclude)
+        from strategies.hrs.drawdown_entry_budget import available_drawdown_budget
+        try:
+            budget=available_drawdown_budget(row['payload'],pending,account=self.account,
+                digest=row['evidence_sha256'],fee_rate=fee_rate,pressure_slippage=pressure_slippage)
+            if (datetime.fromisoformat(budget['as_of']) != row['as_of']
+                    or not row['as_of']<=datetime.fromisoformat(budget['source_available_at'])<=row['checked_at']):
+                raise ValueError('drawdown projection does not bind immutable source time')
+            return budget
+        except (ValueError,TypeError,ArithmeticError) as exc:
+            raise EntryDenied('HRS drawdown evidence invalid',reason_code='hrs_drawdown_budget_invalid') from exc
+
+    async def hrs_drawdown_budget(self, *, fee_rate, pressure_slippage):
+        async with self.pool.acquire() as conn, conn.transaction():
+            await self.lock(conn,'hrs')
+            return await self._drawdown_on_connection(conn,fee_rate=fee_rate,
+                                                      pressure_slippage=pressure_slippage)
+
+    async def authorize_hrs_drawdown(self, conn, client_id):
+        row=await conn.fetchrow("""SELECT * FROM trading.entry_risk_reservation
+            WHERE account_id=$1 AND strategy_id='hrs' AND client_order_id=$2
+            AND state IN ('reserved','submitting')""",self.account,client_id)
+        try:
+            geometry=json.loads(row['geometry']) if isinstance(row['geometry'],str) else row['geometry']
+            saved=geometry['hrs_drawdown_context']
+            expected=_validate_hrs_floor_decision(geometry['hrs_budget_decision'],
+                geometry['hrs_budget_inputs'],require_floor=False)
+            if (row['quantity'] != row['original_quantity'] or row['quantity'] != expected.quantity
+                    or row['pressure_risk'] != row['original_pressure_risk']
+                    or row['pressure_risk'] != expected.worst_loss
+                    or row['price'] != expected.budget_inputs['entry_price']
+                    or row['leverage'] != expected.budget_inputs['leverage']
+                    or expected.budget_inputs.get('drawdown_risk_limit') is None):
+                raise EntryDenied('HRS durable risk differs from drawdown decision',reason_code='hrs_drawdown_budget_invalid')
+            current=await self._drawdown_on_connection(conn,fee_rate=number(saved['fee_rate'],zero=True),
+                pressure_slippage=number(saved['pressure_slippage'],zero=True),exclude=client_id)
+            if current != saved or row['pressure_risk'] > number(current['risk_limit'],zero=True):
+                raise EntryDenied('HRS drawdown cap or source changed',reason_code='hrs_drawdown_budget_changed')
+        except (KeyError,ValueError,TypeError,ArithmeticError) as exc:
+            raise EntryDenied('HRS durable drawdown context missing',reason_code='hrs_drawdown_budget_missing') from exc
+        return row
+
     async def reserve(self, strategy, symbol, identity, sized, revision, snapshot, *, geometry=None):
         """Snapshot precedes lock; retained reservations cover concurrent submitted fills."""
         self.reservation_audit = None
@@ -652,6 +716,25 @@ class RiskPolicyStore:
                 cap = min(cap,full_allocation*number(policy['multiplier']))
             used = await conn.fetchval('''SELECT COALESCE(sum(margin),0) FROM trading.entry_risk_reservation
                 WHERE account_id=$1 AND strategy_id=$2 AND state <> 'released' ''',self.account,strategy)
+            if strategy == 'hrs':
+                # 最低可执行逻辑以及旧严格模式均受此绝对预算约束。
+                planned=_validate_hrs_floor_decision(saved_geometry.get('hrs_budget_decision'),
+                    saved_geometry.get('hrs_budget_inputs'),require_floor=False)
+                planned_inputs=planned.budget_inputs
+                if planned_inputs.get('drawdown_risk_limit') is None:
+                    raise EntryDenied('HRS drawdown plan cap missing',reason_code='hrs_drawdown_budget_missing')
+                fee=number(planned_inputs['fee_rate'],zero=True)
+                slip=number(planned_inputs['pressure_slippage'],zero=True)
+                if fee < Decimal('.0005') or slip < Decimal('.02'):
+                    raise EntryDenied('HRS pressure assumptions below floor',reason_code='hrs_drawdown_budget_invalid')
+                hard_budget=await self._drawdown_on_connection(conn,fee_rate=fee,pressure_slippage=slip)
+                saved_geometry['hrs_drawdown_context']=hard_budget
+                context['drawdown_budget']=hard_budget
+                if (sized.quantity != planned.quantity or sized.risk != planned.worst_loss
+                        or sized.original_quantity != planned.quantity or sized.original_risk != planned.worst_loss):
+                    raise EntryDenied('HRS drawdown plan geometry mismatch',reason_code='hrs_drawdown_budget_invalid')
+                if not floor and sized.risk > number(hard_budget['risk_limit'],zero=True):
+                    raise EntryDenied('HRS order exceeds remaining drawdown',reason_code='hrs_drawdown_risk_exhausted')
             if floor:
                 pending = await conn.fetch(f"""SELECT {_HRS_PENDING_COLUMNS}
                     FROM trading.entry_risk_reservation WHERE account_id=$1 AND strategy_id='hrs'
@@ -876,6 +959,7 @@ class RiskPolicyStore:
                 async def validate_floor(current):
                     if strategy != 'hrs':
                         return
+                    await self.authorize_hrs_drawdown(conn,client_id)
                     from strategies.hrs.risk_budget import FLOOR, policy_budget_version
                     try:
                         floor = policy_budget_version(current) == FLOOR

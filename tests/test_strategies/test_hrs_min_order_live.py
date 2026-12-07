@@ -23,7 +23,8 @@ async def test_live_policy_json_enables_floor_and_unknown_contract_denies(monkey
     obj.position_manager=SimpleNamespace(get_all_positions=lambda:{})
     obj.trading_executor=SimpleNamespace(leverage=10)
     policy=dict(revision=1,mode='reduced',allow_add=False,multiplier='.5',ratio_cap='.15',entry_ceiling=100,reason='{"hrs_risk_budget_version":"'+FLOOR+'"}')
-    monkeypatch.setattr(p,'RiskPolicyStore',lambda db:SimpleNamespace(policy=AsyncMock(return_value=policy)))
+    monkeypatch.setattr(p,'RiskPolicyStore',lambda db:SimpleNamespace(policy=AsyncMock(return_value=policy),
+        hrs_drawdown_budget=AsyncMock(return_value={'risk_limit':'300'})))
     kwargs=dict(symbol='A',direction='long',entry_price=100,stop_price=99,occupied_margin=0,take_profit_prices=(105,110),account_equity=1000)
     decision=await obj._size_entry_with_hrs_budget(**kwargs)
     assert decision.allowed and decision.budget_version==FLOOR

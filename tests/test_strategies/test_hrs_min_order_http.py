@@ -1,5 +1,6 @@
 """Real PostgreSQL plus the real final Binance transport authorization hook."""
 from dataclasses import replace
+from contextlib import asynccontextmanager
 from decimal import Decimal as D
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -9,6 +10,19 @@ from shared.entry_risk_policy import EntryDenied, RiskPolicyStore, entry_allowed
 from strategies.hrs.executor import TradingExecutor
 from tests.test_risk.test_hrs_scoped_slots import runtime, pytestmark
 from tests.test_risk.test_hrs_min_order_lock import enable, plan, proposal
+
+
+@pytest.fixture(autouse=True)
+def financial_entry_capture(monkeypatch):
+    """Isolate separately tested entry-protocol receipts, retaining real financial
+    reservation and the real final Binance transport authorization hook.
+    Protocol capture itself is covered by test_hrs_entry_capture/protocol suites.
+    """
+    from strategies.hrs import entry_capture
+    @asynccontextmanager
+    async def captured_fixture(db, client, row, *, side, order_type):
+        yield
+    monkeypatch.setattr(entry_capture, 'capture_entry', captured_fixture)
 
 
 def denied_executor(r):
@@ -128,11 +142,11 @@ async def test_real_http_authorization_rechecks_after_rate_limiter_on_same_locke
         await r.admin.execute('UPDATE trading.entry_risk_reservation SET original_pressure_risk=0 WHERE client_order_id=$1',client_id)
     client.rate_limiter.acquire=AsyncMock(side_effect=rate_wait)
     connections=[]
-    authorize=RiskPolicyStore.authorize_hrs_floor
+    authorize=RiskPolicyStore.authorize_hrs_drawdown
     async def observed(store,connection,*args,**kwargs):
         connections.append(id(connection))
         return await authorize(store,connection,*args,**kwargs)
-    monkeypatch.setattr(RiskPolicyStore,'authorize_hrs_floor',observed)
+    monkeypatch.setattr(RiskPolicyStore,'authorize_hrs_drawdown',observed)
     executor=SimpleNamespace(db=SimpleNamespace(pool=r.pool),binance_api=client,order_type_entry='LIMIT')
     with pytest.raises(EntryDenied):
         await TradingExecutor._submit_reserved_hrs_entry(executor,'A','BUY',decision.quantity,sized.price,decision)

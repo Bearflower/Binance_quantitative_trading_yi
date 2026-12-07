@@ -1075,10 +1075,9 @@ class HRSStrategy(BaseStrategy):
                             'entry_price': str(price), 'quantity': str(quantity)}
                 from .risk_budget import FLOOR
                 if margin_scope==HRS_OWNED:geometry['hrs_margin_scope']=margin_scope
-                if decision.budget_version == FLOOR:
-                    geometry.update(hrs_risk_budget_version=FLOOR,
-                        hrs_budget_inputs=dict(decision.budget_inputs),
-                        hrs_budget_decision=decision, hrs_budget_source='hrs_live_assessor_v1')
+                geometry.update(hrs_risk_budget_version=decision.budget_version,
+                    hrs_budget_inputs=dict(decision.budget_inputs),
+                    hrs_budget_decision=decision, hrs_budget_source='hrs_live_assessor_v1')
                 client_id = await store.reserve('hrs', symbol, str(identity), sized,
                                                 decision.policy_revision, snapshot,
                                                 geometry=geometry)
@@ -1156,7 +1155,10 @@ class HRSStrategy(BaseStrategy):
             )
             if existing_open_risk is None:
                 return RiskDecision(False, "open_position_risk_unknown")
+            drawdown = await RiskPolicyStore(self.db).hrs_drawdown_budget(
+                fee_rate=fee_rate, pressure_slippage=pressure_slippage)
             decision = assess_entry(
+                drawdown_risk_limit=Decimal(drawdown['risk_limit']),
                 budget_version=budget_version,
                 allocation=Decimal(str(allocation)),
                 entry_price=Decimal(str(entry_price)), stop_price=Decimal(str(stop_price)),

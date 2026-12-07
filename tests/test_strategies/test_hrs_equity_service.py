@@ -226,8 +226,14 @@ async def test_projection_denial_and_final_authorization_share_account_lock(setu
     monkeypatch.setenv('ENTRY_EQUITY_GATE_STRATEGIES','hrs')
     async with service._locked() as c:
         now=await c.fetchval('SELECT clock_timestamp()')
-        await service._projection(c,1,dict(ready=True,allowed=True,reasons=[]),
-                                  dict(as_of=now,available_at=now,segment_id=None))
+        from strategies.hrs.risk_ledger import EquityCheckpoint
+        state=SimpleNamespace(segment_id='projection-lock',as_of=now,inception=now,
+            equity=D(1000),units=D(1000),nav=D(1))
+        gate=SimpleNamespace(day=now.astimezone(__import__('zoneinfo').ZoneInfo('Asia/Shanghai')).date(),day_origin_nav=D(1))
+        result=dict(ready=True,allowed=True,reasons=[],ledger_version=1)
+        await service._projection(c,1,result,
+            dict(account_id=account,as_of=now,available_at=now,segment_id=state.segment_id,result=result),
+            budget_sources=(state,gate,[EquityCheckpoint(state.segment_id,now,state.equity,state.units,state.nav)]))
     entered=asyncio.Event()
     release=asyncio.Event()
     async def authorization():

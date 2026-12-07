@@ -102,6 +102,35 @@ def _runtime_forecasts(forecasts):
                        for key in ('source_time','received_at','next_funding_time')}) for row in unique.values()]
 
 
+def _drawdown_budget_evidence(state, gate_state, samples, evidence):
+    """复用本事务的有效历史，固化新增风险预算；不读取另一份峰值。"""
+    from .drawdown_budget import build_drawdown_budget
+    if gate_state.day != state.as_of.astimezone(SHANGHAI).date():
+        raise ValueError('drawdown daily origin day mismatch')
+    start = max(state.inception, state.as_of-timedelta(days=30))
+    peaks = [state.nav]
+    for point in samples:
+        if (point.segment_id != state.segment_id or point.as_of > state.as_of
+                or point.units <= 0 or point.equity / point.units != point.nav):
+            raise ValueError('drawdown effective checkpoint mismatch')
+        if point.as_of >= start:
+            peaks.append(point.nav)
+    for bound in evidence.get('history_gap_bounds', {}).get('bounds', ()):
+        when = datetime.fromisoformat(bound['as_of'])
+        peak = Decimal(str(bound['high_nav']))
+        if not peak.is_finite() or peak <= 0 or when > state.as_of:
+            raise ValueError('drawdown conservative peak invalid')
+        if when >= start:
+            peaks.append(peak)
+    return build_drawdown_budget(
+        account_id=evidence['account_id'], ledger_version=evidence['result']['ledger_version'],
+        equity=state.equity, units=state.units, rolling_peak_nav=max(peaks),
+        day_origin_nav=gate_state.day_origin_nav, existing_incremental_risk=Decimal(0),
+        as_of=state.as_of, segment_id=state.segment_id,
+        daily_segment_id=state.segment_id, rolling_segment_id=state.segment_id,
+    ).to_dict()
+
+
 class HrsEquityService:
     def __init__(self, db, api, capital_mgr, position_manager, recorder=None):
         self.db, self.api, self.capital_mgr = db, api, capital_mgr
@@ -1094,10 +1123,21 @@ class HrsEquityService:
             raise EvidenceBlocked('missing_active_equity_policy')
         return row['revision']
 
-    async def _projection(self, connection, revision, result, evidence):
+    async def _projection(self, connection, revision, result, evidence, *, budget_sources=None):
         from .temporary_gap_waiver import apply_temporary_gap_waiver
         result, waiver_expiry = await apply_temporary_gap_waiver(
             connection, self.account, result, evidence, now=self._now())
+        if budget_sources is not None:
+            try:
+                evidence['drawdown_budget'] = _drawdown_budget_evidence(*budget_sources, evidence)
+            except (ValueError, TypeError, ArithmeticError, KeyError, AttributeError):
+                evidence['drawdown_budget_unavailable']='drawdown_budget_source_invalid'
+                if result.get('allowed'):
+                    result = dict(result, allowed=False, reasons=[*result['reasons'], 'drawdown_budget_source_invalid'])
+                    evidence['result'] = result
+        elif result.get('allowed'):
+            result = dict(result, allowed=False, reasons=[*result['reasons'], 'drawdown_budget_source_missing'])
+            evidence['result'] = result
         saved=evidence
         publication=evidence.get('capture',{}).get('funding_publication',{})
         if 'forecasts_ref' in publication:
@@ -1118,6 +1158,9 @@ class HrsEquityService:
         if waiver_expiry is not None:
             expiry = min(expiry, waiver_expiry)
         if result['ready']:
+            # 日内原点在北京时间零点变化，旧凭证不能跨日继续支出预算。
+            midnight=as_of.astimezone(SHANGHAI).replace(hour=0,minute=0,second=0,microsecond=0)+timedelta(days=1)
+            expiry=min(expiry,midnight)
             if result.get('history_status') == 'ACCEPTED_GAPS':
                 month = as_of.astimezone(SHANGHAI).replace(day=1,hour=0,minute=0,second=0,microsecond=0)
                 next_month = (month + timedelta(days=32)).replace(day=1)
@@ -1404,8 +1447,9 @@ class HrsEquityService:
                 current_complete=True,daily_complete=daily,complete_from=state.inception)
             stored=await session.commit(state,gate.state,expected_version=stored.version,checkpoint_id=f'{segment}:{end_ms}')
         else:
-            stored,gate=await self._repair_accepted_live_gap(connection,stored,state,
+            stored,gate,samples=await self._repair_accepted_live_gap(connection,stored,state,
                 checkpoints,samples,fills,orders,evidence,anchor,policy,flat,today)
+            await self._accepted_saved_gap_latches(connection,gate.state,stored.ledger,samples,evidence,anchor)
         result=dict(ready=gate.ready,allowed=gate.allow_new_risk,reasons=list(gate.reasons),
             window_label=gate.window_label,qualified_30_day=False,ledger_version=stored.version,
             history_status='ACCEPTED_GAPS',history_acceptance_revision=policy.revision,
@@ -1420,7 +1464,8 @@ class HrsEquityService:
                 result['current_status'] = 'BLOCKED_ALLOCATION'
         evidence['result']=result
         evidence['available_at']=self._now()
-        return await self._projection(connection,await self._policy_revision(connection),result,evidence)
+        return await self._projection(connection,await self._policy_revision(connection),result,evidence,
+            budget_sources=(stored.ledger,gate.state,samples))
 
     async def _repair_accepted_live_gap(self,connection,stored,state,checkpoints,
                                         samples,fills,orders,evidence,anchor,policy,flat,today):
@@ -1471,7 +1516,7 @@ class HrsEquityService:
             history_complete=live,backfilled_points=len(added),retained_mark_bars=len(retained),
             valued_series_sha256=canonical([asdict(point) for point in added])[1])
         rebuilt=RebuiltHistory(state,gate,full,receipt)
-        return await activate_reconciliation(connection,self.account,stored,rebuilt),gate
+        return await activate_reconciliation(connection,self.account,stored,rebuilt),gate,full
 
     async def _accepted_saved_gap_latches(self, connection, prior, state, samples, evidence, anchor):
         """Retain old conservative marks with their original authenticated PM path."""
@@ -1673,7 +1718,8 @@ class HrsEquityService:
                 evidence['result']=result
                 evidence['reconciliation_receipt_sha256']=receipt_sha
                 evidence['available_at']=self._now()
-                return await self._projection(connection,revision,result,evidence)
+                return await self._projection(connection,revision,result,evidence,
+                    budget_sources=(stored.ledger,gate.state,rebuilt.checkpoints))
             events_flow=self._allocation_flows(state,audit['changes'],events,fills,orders,as_of)
             if state.cash_allocation+sum((flow.amount for flow in events_flow),Decimal(0))!=effective_opening_cash+sum((change.delta for change in audit['changes']),Decimal(0)):
                 raise EvidenceBlocked('allocation_event_history_unrecorded_flow')
@@ -1732,9 +1778,11 @@ class HrsEquityService:
         result=dict(ready=gate.ready,allowed=gate.allow_new_risk,reasons=list(gate.reasons),
                     window_label=gate.window_label,qualified_30_day=gate.qualified_30_day,ledger_version=stored.version)
         evidence['result']=result
-        await self._saved_gap_latches(connection,gate.state,state,tuple(await effective_checkpoints(connection,self.account,segment)),evidence)
+        budget_samples=tuple(await effective_checkpoints(connection,self.account,segment))
+        await self._saved_gap_latches(connection,gate.state,stored.ledger,budget_samples,evidence)
         evidence['available_at']=self._now()
-        return await self._projection(connection,revision,result,evidence)
+        return await self._projection(connection,revision,result,evidence,
+            budget_sources=(stored.ledger,gate.state,budget_samples))
 
     async def _deny(self, reason):
         now=self._now()
