@@ -84,8 +84,11 @@ def queue_diagnostics(conn, queue, end_ms, window_ms=72 * 3600000):
             expiries.append(max(instance['started_at_ms'], last or instance['started_at_ms']) + window_ms + 1)
     if queue.get('gaps'):
         reasons.append('历史审计记录间断' + str(len(queue['gaps'])) + '处')
+        # 按已观测的间断终点估算移出上界；届时仍需复核，新增故障会继续延后。
+        expiries.extend(gap['to_ms'] + window_ms + 1 for gap in queue['gaps'])
     if queue.get('failed_checkpoints_ms'):
         reasons.append('历史审计失败' + str(len(queue['failed_checkpoints_ms'])) + '次')
+        expiries.extend(at + window_ms + 1 for at in queue['failed_checkpoints_ms'])
     if queue.get('episodes'):
         reasons.append('历史队列逐出' + str(queue.get('overflow_count', 0)) + '笔')
         expiries.extend(row['recovery_until_ms'] + window_ms + 1 for row in queue['episodes'])

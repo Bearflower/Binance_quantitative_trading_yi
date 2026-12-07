@@ -248,6 +248,53 @@ class _ListFeed:
             yield trade
 
 
+async def test_pump_feed_ready_buffer_allows_tick_before_exhaustion(conn, cfg):
+    """持续就绪的成交流不能饿死正常 tick 及其真实审计写入。"""
+    trades = [make_trade(i, 1000, "2700") for i in range(1, 129)]
+    service = _service(cfg, conn, lambda: 1000,
+                       trade_feed=_ListFeed(trades))
+    service._trade_queue = asyncio.Queue(maxsize=len(trades))
+    observed_pending = []
+
+    async def scheduled_tick():
+        observed_pending.append(service._trade_queue.qsize())
+        await service.tick()
+        assert not pump.done()
+        assert conn.execute(
+            "SELECT COUNT(*) FROM queue_audit_checkpoint").fetchone()[0] == 1
+
+    # 泵先进入就绪队列，确保 tick 必须依靠泵主动协作才可及时运行。
+    pump = asyncio.create_task(service._pump_feed())
+    tick = asyncio.create_task(scheduled_tick())
+    await asyncio.gather(pump, tick)
+
+    assert 0 < observed_pending[0] < len(trades)
+    assert conn.execute(
+        "SELECT COUNT(*) FROM queue_audit_checkpoint").fetchone()[0] == 1
+    remaining = service._drain_trades()
+    assert [trade.agg_trade_id for trade in remaining] == list(
+        range(observed_pending[0] + 1, len(trades) + 1))
+    assert service._queue_dropped_total == 0
+
+
+async def test_pump_feed_ready_buffer_propagates_cancellation(conn, cfg):
+    """热流搬运期间的取消必须传播，已入队成交保持原序。"""
+    trades = [make_trade(i, 1000, "2700") for i in range(1, 129)]
+    service = _service(cfg, conn, lambda: 1000,
+                       trade_feed=_ListFeed(trades))
+    service._trade_queue = asyncio.Queue(maxsize=len(trades))
+    pump = asyncio.create_task(service._pump_feed())
+    await asyncio.sleep(0)
+    pump.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pump
+    queued = service._drain_trades()
+    assert 0 < len(queued) < len(trades)
+    assert [trade.agg_trade_id for trade in queued] == list(
+        range(1, len(queued) + 1))
+    assert service._queue_dropped_total == 0
+
+
 async def test_pump_feed_queue_full_evicts_oldest_keeps_newest(conn, cfg):
     """队列满时逐出最旧、保留最新（采样需取每秒末笔）。"""
     small_cfg = {**cfg, "delivery": {**cfg["delivery"], "queue_capacity": 1}}

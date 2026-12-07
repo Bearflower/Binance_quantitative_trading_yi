@@ -485,6 +485,8 @@ class RealtimeService:
                 dropped = self._trade_queue.get_nowait()
                 self._record_queue_loss(self._now(), dropped.agg_trade_id)
             self._trade_queue.put_nowait(trade)
+            # 缓冲成交流可能始终就绪，主动让出以免饿死采样与审计任务。
+            await asyncio.sleep(0)
 
     def _record_queue_loss(self, now, first_id, count=1, last_id=None):
         if now >= self._queue_recovery_until_ms:

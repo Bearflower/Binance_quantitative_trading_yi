@@ -1,0 +1,122 @@
+{
+  "permission_manifest_sha256": "350cb88ca4b4b461d27ee25151e0b7f7c232f8ab68a8213156c034624c96221d",
+  "services": [
+    {
+      "name": "market-cap",
+      "container": "trading_system-market-cap",
+      "id": "cdac4111e84293ed872aaae3c9fc07edcda4a892a822ce863a43ca64f46e8808",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:ffc6d01a39fbd969788bac34602df2804dd0e4651bc6695094a1571103bdd560",
+      "runtime_fingerprint": "5a0163d59f7c8110726144abc03f6d483ef0f31695aa3723fc8e3c8da95519dc",
+      "files": {
+        "services/market_cap/assets.json": "d450260486d35a251a5fdd31027de5cc312415d3da85fe460e2fbdce29fbd7d2"
+      },
+      "guard_files": {
+        "services/market_cap/hub.py": "c80189a1f68edf12984962e91c4a51df0de9e689d545ef5af61ffcd92863680d",
+        "services/market_cap/main.py": "1f19ee570cfde8c859e84d16875e949a36443948d5dae861be9dbc54a387e865"
+      },
+      "readonly_files_sha256": {}
+    },
+    {
+      "name": "grid-realtime",
+      "container": "trading_system-grid-realtime",
+      "id": "72817b80d81bc3bec47756020626f98ad309114fe9cc6cc20d9f8bd2feb9b6e0",
+      "base_image": "ghcr.io/bearflower/trading-grid-realtime@sha256:4a40c3a58c7413b8d46d6489ed998f3e3266aae6d94cde2483ad6e7a3a87864f",
+      "runtime_fingerprint": "55618d391d48c14724ae825cb112e61eb1d79b37a968b63790f969f3ce9ef739",
+      "files": {
+        "strategies/grid/realtime/main.py": "e36134be7ab1f5d96651f523d34f9e83b35dbcce08e90eb5cbf12acae1b7c71b"
+      },
+      "guard_files": {
+        "strategies/grid/realtime/feed.py": "350b1cc3ae223f449e5b52addd1411a65fe3a9a1698bc94299f7367dd8daa181",
+        "strategies/grid/execution/market_quotes.py": "51bdc6edfc6284ef28bb5a1ec4bf22e31ad717f7800251afe088745d1afbfed6"
+      },
+      "readonly_files_sha256": {}
+    },
+    {
+      "name": "hrs",
+      "container": "trading_system-hrs",
+      "id": "373c9b984dc8efbcf8d33f82b30731c317e11fc5dcfa4416e9c73890d483faf8",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:bacd5f746af3145a26aa0eea897d39171f5f5cda4c42fc07ccd55f781cf6e675",
+      "runtime_fingerprint": "8b78fd3ff8cceac668802d3350111e1d21a4d385db1c648e6eed791f5a3cac63",
+      "files": {
+        "strategies/grid/realtime/main.py": "e36134be7ab1f5d96651f523d34f9e83b35dbcce08e90eb5cbf12acae1b7c71b",
+        "services/market_cap/assets.json": "d450260486d35a251a5fdd31027de5cc312415d3da85fe460e2fbdce29fbd7d2",
+        "ai_tuner/ops/grid_shadow_check.py": "e3f74ef2020ff53367b5acc0e99ebcf246013b6522323b96217f02ebc548604a"
+      },
+      "guard_files": {
+        "strategies/hrs/entry_capture.py": "37f62b2159d57d7f96d9b7f9d3965f1273ec547e59b67088a4a9e686337fcb58",
+        "strategies/hrs/api_client.py": "9719489295ff9e6ece12cdf0e35dbdd012a161f9831ebadc6acf6f354c272382",
+        "strategies/hrs/executor.py": "985337a28b7d36aafc382ab34f9b9e5c8e6d2e11b380957f817d2ed8cae685fc",
+        "strategies/hrs/strategy.py": "1a8ef89a79b30d71c41add4f75d1d82a505720d008d77754add302089285f4cb",
+        "strategies/hrs/main.py": "db0b979610297d2e6fadbb0aafd70990f4621b83de4d21862c72f237132c4078",
+        "strategies/hrs/decision_capture.py": "7f7fec668f6e97a080a3f713b3f21347e933402712f9bfa0d053329c793c0919",
+        "strategies/hrs/entry_protocol_runtime.py": "105f3e32cb13a81127a927952410aae75e3234dc04a74d70c48e5c229f6330bd",
+        "strategies/hrs/entry_protocol_contract.py": "9dd655150c0934e0cb65093b69878daba1874745f08a018cd02afedb49c12b38",
+        "shared/binance_api.py": "b0e075ca586e9f55ea06536ec1f09691bf5eea7c07d4963459671893cedb9421",
+        "shared/order_submission_authorization.py": "8746b9d74fb5bec3538b2a8730b008d757895fa3fc115ce0c32fd13330050dad",
+        "shared/entry_risk_policy.py": "37ac36fe8fd78cd64fdcc8077a7acd6b4020b9dfb780527c904ff8090d4e3c23",
+        "ai_tuner/monitor/classic_observation.py": "457eaffb3da535f0a4cc20a24067fea83973d8ed846be1225f5ccf7bb04511fe",
+        "ai_tuner/monitor/classic_account_risk.py": "9246a77441e063ac6a800cc9def422760f576797c27a9bee04e0c8f577cefab2",
+        "ai_tuner/monitor/evidence_jobs.py": "81388039b2cd8a23b43ee9a9e505d25bc979be5f6e975bfefe71aff4957700d9",
+        "ai_tuner/monitor/risk_incidents.py": "ea0162bf8944c89417adf76be96da8e03385e1ac6c7af4e89490b41d3749fe79",
+        "ai_tuner/engine/request_budget.py": "0fd4756417d620153d6f6d1526117755fe034071b570cbcefe90871e2f18b55c",
+        "shared/accounting/equity_bridge.py": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
+        "strategies/hrs/equity_service.py": "c5febbe37659c5d227af5cf256fef2235d6946f6c5110d233b5e126a402e3ca7",
+        "strategies/hrs/equity_evidence.py": "830ebc01ed0c9b43a5ff46d3a45e495611d8c6716b9accacec85173a0e366017",
+        "strategies/hrs/accepted_live_gap.py": "4624ac88fadc4fd262476f000292d24a43c63b0cd54f23f03557d9dfaf145e53",
+        "strategies/hrs/equity_history_gap.py": "480f01519348773bff444749a66ad243d4344a52209629a0b51c939091335ef9",
+        "services/aggtrade_collector/repository.py": "38728646f442f8b7b24bd79a057b08855517e9cd54115075dd8dae101c3c99a4",
+        "strategies/hrs/acceptance_report.py": "a19e3e526d224be7d3f6fbdb98c4bb14e41fdea4f8b5aa1d1c258ed72c64967b",
+        "ai_tuner/ops/hrs_acceptance.py": "24e96d7bef760fd778b8a033ba022e484101852c64b42d45f31789cfe7facd4c"
+      },
+      "readonly_files_sha256": {
+        "/root/trading_system/.releases/ai-tuner-full-review/c0ad0c99-retry3/configs/hrs/config.yaml": "80c3cdfe3181a32493722cd282ed24a9a3e7c13b1e2e86fc8ed53c74f61b33d5"
+      }
+    }
+  ],
+  "market_cap_probe": {
+    "symbols": [
+      "1000PEPEUSDT",
+      "AAVEUSDT",
+      "ADAUSDT",
+      "ALGOUSDT",
+      "ARBUSDT",
+      "AVAXUSDT",
+      "BCHUSDT",
+      "BTWUSDT",
+      "DOGEUSDT",
+      "ENAUSDT",
+      "EVAAUSDT",
+      "FIGHTUSDT",
+      "HBARUSDT",
+      "HYPEUSDT",
+      "INJUSDT",
+      "LINKUSDT",
+      "LTCUSDT",
+      "MEMEUSDT",
+      "NEARUSDT",
+      "PAXGUSDT",
+      "POWERUSDT",
+      "PUMPUSDT",
+      "STRKUSDT",
+      "SUIUSDT",
+      "TAOUSDT",
+      "TRUMPUSDT",
+      "UNIUSDT",
+      "WLDUSDT",
+      "WLFIUSDT",
+      "XLMUSDT",
+      "XMRUSDT",
+      "XPLUSDT",
+      "ZECUSDT"
+    ],
+    "required": [
+      "MEMEUSDT",
+      "POWERUSDT"
+    ],
+    "minimum": 0.95,
+    "max_age_seconds": 3600
+  },
+  "host_files": {
+    "ai_tuner/ops/grid_shadow_check.py": "e3f74ef2020ff53367b5acc0e99ebcf246013b6522323b96217f02ebc548604a"
+  }
+}

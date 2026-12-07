@@ -2212,5 +2212,89 @@
     "contracts": {
       "ethereum": "0x6985884c4392d348587b19cb9eaaf157f13271cd"
     }
+  },
+  "MEMEUSDT": {
+    "symbol": "MEME",
+    "cg_id": "memecoin-2",
+    "cmc_id": 28301,
+    "name": "Memecoin",
+    "verified_at": "2026-12-07",
+    "evidence": [
+      "https://www.binance.com/en-AE/price/meme",
+      "https://api.coingecko.com/api/v3/coins/memecoin-2?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+      "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=memecoin-2,power-protocol&per_page=2",
+      "https://pro-api.coinmarketcap.com/v3/cryptocurrency/quotes/latest?id=28301,39042"
+    ],
+    "contracts": {
+      "ethereum": "0xb131f4a55907b10d1f0a50d8ab8fa09ec342cd74"
+    },
+    "identity_notes": "Binance underlying identity and exact Ethereum contract match CoinGecko metadata and CoinMarketCap platform; ticker alone is not identity.",
+    "cmc_enabled": true,
+    "comparison": {
+      "status": "qualified",
+      "at": "2026-12-07T01:40:54.235364+00:00",
+      "relative_difference": 0.0039051730113010743,
+      "max_relative_difference": 0.05,
+      "supply_relative_difference": 1.0521481445630508e-09,
+      "provider_time_skew_seconds": 10.0,
+      "max_provider_time_skew_seconds": 300,
+      "coingecko_market_cap": 27126259,
+      "coingecko_circulating_supply": 65580118500.0,
+      "coingecko_observed_at": "2026-12-07T01:39:55.000Z",
+      "coingecko_available_at": "2026-12-07T01:40:52.975974+00:00",
+      "coingecko_body_sha256": "2702a4a0fbdf31c9f50a5ff3d942e3c3f581d5ab49856f4ad2a1c1e9855a679e",
+      "coinmarketcap_market_cap": 27020326.265455637,
+      "coinmarketcap_circulating_supply": 65580118431,
+      "coinmarketcap_observed_at": "2026-12-07T01:40:05.000Z",
+      "coinmarketcap_available_at": "2026-12-07T01:40:54.235364+00:00",
+      "coinmarketcap_body_sha256": "f0c4806572f2e7da7965ceb8ece9d0bf41a62a8d43d97b8d6373f01fcb83515e",
+      "evidence": [
+        "tests/fixtures/market_cap/identity_meme_power_20261207.json",
+        "tests/fixtures/market_cap/identity_meme_power_20261207_cg_quotes.json.gz",
+        "tests/fixtures/market_cap/identity_meme_power_20261207_cmc_quotes.json.gz"
+      ]
+    }
+  },
+  "POWERUSDT": {
+    "symbol": "POWER",
+    "cg_id": "power-protocol",
+    "cmc_id": 39042,
+    "name": "Power Protocol",
+    "verified_at": "2026-12-07",
+    "evidence": [
+      "https://www.binance.com/es-MX/support/announcement/detail/97c003f1e70f497e98f606ae8b3f1822",
+      "https://api.coingecko.com/api/v3/coins/power-protocol?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+      "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=memecoin-2,power-protocol&per_page=2",
+      "https://pro-api.coinmarketcap.com/v3/cryptocurrency/quotes/latest?id=28301,39042"
+    ],
+    "contracts": {
+      "ethereum": "0x9dc44ae5be187eca9e2a67e33f27a4c91cea1223"
+    },
+    "identity_notes": "Binance underlying identity and exact Ethereum contract match CoinGecko metadata and CoinMarketCap platform; ticker alone is not identity.",
+    "cmc_enabled": true,
+    "comparison": {
+      "status": "qualified",
+      "at": "2026-12-07T01:40:54.235364+00:00",
+      "relative_difference": 0.02082818337213536,
+      "max_relative_difference": 0.05,
+      "supply_relative_difference": 0.0,
+      "provider_time_skew_seconds": 10.0,
+      "max_provider_time_skew_seconds": 300,
+      "coingecko_market_cap": 42895510,
+      "coingecko_circulating_supply": 210000000.0,
+      "coingecko_observed_at": "2026-12-07T01:39:55.000Z",
+      "coingecko_available_at": "2026-12-07T01:40:52.975974+00:00",
+      "coingecko_body_sha256": "2702a4a0fbdf31c9f50a5ff3d942e3c3f581d5ab49856f4ad2a1c1e9855a679e",
+      "coinmarketcap_market_cap": 42002074.451878734,
+      "coinmarketcap_circulating_supply": 210000000,
+      "coinmarketcap_observed_at": "2026-12-07T01:40:05.000Z",
+      "coinmarketcap_available_at": "2026-12-07T01:40:54.235364+00:00",
+      "coinmarketcap_body_sha256": "f0c4806572f2e7da7965ceb8ece9d0bf41a62a8d43d97b8d6373f01fcb83515e",
+      "evidence": [
+        "tests/fixtures/market_cap/identity_meme_power_20261207.json",
+        "tests/fixtures/market_cap/identity_meme_power_20261207_cg_quotes.json.gz",
+        "tests/fixtures/market_cap/identity_meme_power_20261207_cmc_quotes.json.gz"
+      ]
+    }
   }
 }

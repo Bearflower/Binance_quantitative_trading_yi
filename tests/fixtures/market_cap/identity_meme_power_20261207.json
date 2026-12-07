@@ -1,0 +1,429 @@
+{
+  "coingecko": {
+    "memecoin-2": {
+      "url": "https://api.coingecko.com/api/v3/coins/memecoin-2?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+      "available_at": "2026-12-07T01:40:50.227542+00:00",
+      "response_sha256": "068458a9ecbccbbb909714ba016e2bf50b0a09e87fd461384acc62ba806e45e6",
+      "raw_response_file": "identity_meme_power_20261207_cg_meme.json.gz",
+      "identity": {
+        "id": "memecoin-2",
+        "symbol": "meme",
+        "name": "Memecoin",
+        "platforms": {
+          "ethereum": "0xb131f4a55907b10d1f0a50d8ab8fa09ec342cd74"
+        },
+        "asset_platform_id": "ethereum",
+        "binance_tickers": [
+          {
+            "base": "MEME",
+            "target": "USDT",
+            "market": {
+              "name": "Binance",
+              "identifier": "binance",
+              "has_trading_incentive": false
+            },
+            "last": 0.000413,
+            "volume": 16859924835.0,
+            "converted_last": {
+              "btc": 8.949e-09,
+              "eth": 2.87117e-07,
+              "usd": 0.00041273
+            },
+            "converted_volume": {
+              "btc": 150.88,
+              "eth": 4841,
+              "usd": 6958517
+            },
+            "trust_score": null,
+            "bid_ask_spread_percentage": 0.241546,
+            "timestamp": "2026-12-07T01:38:51+00:00",
+            "last_traded_at": "2026-12-07T01:38:51+00:00",
+            "last_fetch_at": "2026-12-07T01:38:50+00:00",
+            "is_anomaly": false,
+            "is_stale": false,
+            "trade_url": "https://www.binance.com/en/trade/MEME_USDT",
+            "token_info_url": null,
+            "coin_id": "memecoin-2",
+            "target_coin_id": "tether",
+            "coin_mcap_usd": 27126258.596341368
+          },
+          {
+            "base": "MEME",
+            "target": "TRY",
+            "market": {
+              "name": "Binance",
+              "identifier": "binance",
+              "has_trading_incentive": false
+            },
+            "last": 0.0212,
+            "volume": 8379014992.0,
+            "converted_last": {
+              "btc": 9.006e-09,
+              "eth": 2.89284e-07,
+              "usd": 0.00041584
+            },
+            "converted_volume": {
+              "btc": 75.459,
+              "eth": 2424,
+              "usd": 3484339
+            },
+            "trust_score": null,
+            "bid_ask_spread_percentage": 0.473934,
+            "timestamp": "2026-12-07T01:38:14+00:00",
+            "last_traded_at": "2026-12-07T01:38:14+00:00",
+            "last_fetch_at": "2026-12-07T01:38:50+00:00",
+            "is_anomaly": false,
+            "is_stale": false,
+            "trade_url": "https://www.binance.com/en/trade/MEME_TRY",
+            "token_info_url": null,
+            "coin_id": "memecoin-2",
+            "coin_mcap_usd": 27126258.596341368
+          },
+          {
+            "base": "MEME",
+            "target": "USDC",
+            "market": {
+              "name": "Binance",
+              "identifier": "binance",
+              "has_trading_incentive": false
+            },
+            "last": 0.000412,
+            "volume": 601449846.0,
+            "converted_last": {
+              "btc": 8.927e-09,
+              "eth": 2.86421e-07,
+              "usd": 0.00041173
+            },
+            "converted_volume": {
+              "btc": 5.369378,
+              "eth": 172.268,
+              "usd": 247632
+            },
+            "trust_score": null,
+            "bid_ask_spread_percentage": 0.483092,
+            "timestamp": "2026-12-07T01:38:51+00:00",
+            "last_traded_at": "2026-12-07T01:38:51+00:00",
+            "last_fetch_at": "2026-12-07T01:38:50+00:00",
+            "is_anomaly": false,
+            "is_stale": false,
+            "trade_url": "https://www.binance.com/en/trade/MEME_USDC",
+            "token_info_url": null,
+            "coin_id": "memecoin-2",
+            "target_coin_id": "usd-coin",
+            "coin_mcap_usd": 27126258.596341368
+          },
+          {
+            "base": "MEME",
+            "target": "JPY",
+            "market": {
+              "name": "Binance",
+              "identifier": "binance",
+              "has_trading_incentive": false
+            },
+            "last": 0.06996,
+            "volume": 35417738.0,
+            "converted_last": {
+              "btc": 9.423e-09,
+              "eth": 3.02695e-07,
+              "usd": 0.00043512
+            },
+            "converted_volume": {
+              "btc": 0.33374682,
+              "eth": 10.720771,
+              "usd": 15410.93
+            },
+            "trust_score": null,
+            "bid_ask_spread_percentage": 5.542857,
+            "timestamp": "2026-12-07T01:24:42+00:00",
+            "last_traded_at": "2026-12-07T01:24:42+00:00",
+            "last_fetch_at": "2026-12-07T01:38:50+00:00",
+            "is_anomaly": true,
+            "is_stale": false,
+            "trade_url": "https://www.binance.com/en/trade/MEME_JPY",
+            "token_info_url": null,
+            "coin_id": "memecoin-2",
+            "coin_mcap_usd": 27126258.596341368
+          }
+        ]
+      }
+    },
+    "power-protocol": {
+      "url": "https://api.coingecko.com/api/v3/coins/power-protocol?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+      "available_at": "2026-12-07T01:40:51.596109+00:00",
+      "response_sha256": "f779edff80e0ed02ea8fff817203185ea36560d0bb04a6826a4f122e3eaca905",
+      "raw_response_file": "identity_meme_power_20261207_cg_power.json.gz",
+      "identity": {
+        "id": "power-protocol",
+        "symbol": "power",
+        "name": "Power Protocol",
+        "platforms": {
+          "ethereum": "0x9dc44ae5be187eca9e2a67e33f27a4c91cea1223",
+          "binance-smart-chain": "0x9dc44ae5be187eca9e2a67e33f27a4c91cea1223",
+          "ronin": "0x394cef8bdd737ee24dbc9f43d0d5d2ab83136054"
+        },
+        "asset_platform_id": "ethereum",
+        "binance_tickers": []
+      }
+    }
+  },
+  "quotes": {
+    "url": "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=memecoin-2,power-protocol&per_page=2",
+    "available_at": "2026-12-07T01:40:52.975974+00:00",
+    "response_sha256": "2702a4a0fbdf31c9f50a5ff3d942e3c3f581d5ab49856f4ad2a1c1e9855a679e",
+    "raw_response_file": "identity_meme_power_20261207_cg_quotes.json.gz",
+    "data": [
+      {
+        "id": "power-protocol",
+        "symbol": "power",
+        "name": "Power Protocol",
+        "image": "https://coin-images.coingecko.com/coins/images/70944/large/power.png?1764744522",
+        "current_price": 0.2042,
+        "market_cap": 42895510,
+        "market_cap_rank": 402,
+        "fully_diluted_valuation": 204264332,
+        "total_volume": 116977507,
+        "high_24h": 0.196742,
+        "low_24h": 0.067312,
+        "price_change_24h": 0.130885,
+        "price_change_percentage_24h": 169.87417,
+        "market_cap_change_24h": 27499525,
+        "market_cap_change_percentage_24h": 178.61492,
+        "circulating_supply": 210000000.0,
+        "total_supply": 1000000000.0,
+        "max_supply": 1000000000.0,
+        "ath": 2.46,
+        "ath_change_percentage": -91.70543,
+        "ath_date": "2026-03-02T12:05:52.000Z",
+        "atl": 0.03577272,
+        "atl_change_percentage": 470.82513,
+        "atl_date": "2026-12-04T23:10:50.000Z",
+        "roi": null,
+        "last_updated": "2026-12-07T01:39:55.000Z"
+      },
+      {
+        "id": "memecoin-2",
+        "symbol": "meme",
+        "name": "Memecoin",
+        "image": "https://coin-images.coingecko.com/coins/images/32528/large/memecoin_%282%29.png?1698912168",
+        "current_price": 0.00041333,
+        "market_cap": 27126259,
+        "market_cap_rank": 554,
+        "fully_diluted_valuation": 28540843,
+        "total_volume": 36806120,
+        "high_24h": 0.00047721,
+        "low_24h": 0.00038462,
+        "price_change_24h": 2.33e-05,
+        "price_change_percentage_24h": 5.606,
+        "market_cap_change_24h": 1547786,
+        "market_cap_change_percentage_24h": 6.05113,
+        "circulating_supply": 65580118500.0,
+        "total_supply": 69000000000.0,
+        "max_supply": 69000000000.0,
+        "ath": 0.056324,
+        "ath_change_percentage": -99.26616,
+        "ath_date": "2024-03-04T09:30:21.000Z",
+        "atl": 0.00027035,
+        "atl_change_percentage": 52.88957,
+        "atl_date": "2026-11-29T10:21:30.000Z",
+        "roi": null,
+        "last_updated": "2026-12-07T01:39:55.000Z"
+      }
+    ]
+  },
+  "coinmarketcap": {
+    "url": "https://pro-api.coinmarketcap.com/v3/cryptocurrency/quotes/latest?id=28301,39042",
+    "available_at": "2026-12-07T01:40:54.235364+00:00",
+    "response_sha256": "f0c4806572f2e7da7965ceb8ece9d0bf41a62a8d43d97b8d6373f01fcb83515e",
+    "raw_response_file": "identity_meme_power_20261207_cmc_quotes.json.gz",
+    "data": [
+      {
+        "tags": [
+          {
+            "slug": "collectibles-nfts",
+            "name": "Collectibles & NFTs",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "memes",
+            "name": "Memes",
+            "category": "INDUSTRY"
+          },
+          {
+            "slug": "ethereum-ecosystem",
+            "name": "Ethereum Ecosystem",
+            "category": "PLATFORM"
+          },
+          {
+            "slug": "binance-launchpool",
+            "name": "Binance Launchpool",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-ecosystem",
+            "name": "Binance Ecosystem",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-listing",
+            "name": "Binance Listing",
+            "category": "CATEGORY"
+          }
+        ],
+        "id": 28301,
+        "name": "Memecoin",
+        "symbol": "MEME",
+        "slug": "meme",
+        "is_active": 1,
+        "infinite_supply": false,
+        "is_fiat": 0,
+        "circulating_supply": 65580118431,
+        "total_supply": 69000000000,
+        "max_supply": 69000000000,
+        "date_added": "2023-11-03T08:03:36.000Z",
+        "num_market_pairs": 253,
+        "cmc_rank": 435,
+        "last_updated": "2026-12-07T01:40:52.142Z",
+        "tvl_ratio": null,
+        "platform": {
+          "id": 1027,
+          "slug": "ethereum",
+          "name": "Ethereum",
+          "symbol": "ETH",
+          "token_address": "0xb131f4a55907b10d1f0a50d8ab8fa09ec342cd74"
+        },
+        "self_reported_circulating_supply": 8797500000,
+        "self_reported_market_cap": 3624746.737388916,
+        "minted_market_cap": 28429386.18,
+        "quote": [
+          {
+            "id": 2781,
+            "symbol": "USD",
+            "price": 0.00041202008950144,
+            "volume_24h": 59224424.90620512,
+            "volume_change_24h": -59.340312974858,
+            "cex_volume_24h": 59137934.36483421,
+            "dex_volume_24h": 86490.54137090337,
+            "percent_change_1h": -4.450494800856,
+            "percent_change_24h": 5.808468020406,
+            "percent_change_7d": 48.295445757423,
+            "percent_change_30d": 1.853296457335,
+            "percent_change_60d": -28.162728706328,
+            "percent_change_90d": -27.401761129664,
+            "market_cap": 27020326.265455637,
+            "market_cap_dominance": 0.0016,
+            "fully_diluted_market_cap": 28429386.18,
+            "minted_market_cap": 28429386.18,
+            "tvl": null,
+            "last_updated": "2026-12-07T01:40:05.000Z"
+          }
+        ]
+      },
+      {
+        "tags": [
+          {
+            "slug": "gaming",
+            "name": "Gaming",
+            "category": "INDUSTRY"
+          },
+          {
+            "slug": "ethereum-ecosystem",
+            "name": "Ethereum Ecosystem",
+            "category": "PLATFORM"
+          },
+          {
+            "slug": "bnb-chain-ecosystem",
+            "name": "BNB Chain Ecosystem",
+            "category": "PLATFORM"
+          },
+          {
+            "slug": "binance-alpha",
+            "name": "Binance Alpha",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "ronin-ecosystem",
+            "name": "Ronin Ecosystem",
+            "category": "PLATFORM"
+          },
+          {
+            "slug": "binance-alpha-airdrops",
+            "name": "Binance Alpha Airdrops",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-ecosystem",
+            "name": "Binance Ecosystem",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-listing",
+            "name": "Binance Listing",
+            "category": "CATEGORY"
+          }
+        ],
+        "id": 39042,
+        "name": "Power Protocol",
+        "symbol": "POWER",
+        "slug": "powerprotocol",
+        "is_active": 1,
+        "infinite_supply": false,
+        "is_fiat": 0,
+        "circulating_supply": 210000000,
+        "total_supply": 1000000000,
+        "max_supply": 1000000000,
+        "date_added": "2025-12-02T09:59:07.000Z",
+        "num_market_pairs": 170,
+        "cmc_rank": 329,
+        "last_updated": "2026-12-07T01:40:52.253Z",
+        "tvl_ratio": null,
+        "platform": {
+          "id": 1027,
+          "slug": "ethereum",
+          "name": "Ethereum",
+          "symbol": "ETH",
+          "token_address": "0x9dC44ae5BE187ECA9e2A67e33f27A4c91cEA1223"
+        },
+        "self_reported_circulating_supply": 210000000,
+        "self_reported_market_cap": 42002074.451878734,
+        "minted_market_cap": 200009878.34,
+        "quote": [
+          {
+            "id": 2781,
+            "symbol": "USD",
+            "price": 0.20000987834227968,
+            "volume_24h": 105599685.03150965,
+            "volume_change_24h": 1443.255933891509,
+            "cex_volume_24h": 26691809.96760597,
+            "dex_volume_24h": 78907875.06390369,
+            "percent_change_1h": 19.504068536651,
+            "percent_change_24h": 170.641043094475,
+            "percent_change_7d": 266.936695975604,
+            "percent_change_30d": 184.975853262838,
+            "percent_change_60d": 137.644298546219,
+            "percent_change_90d": 123.258120804189,
+            "market_cap": 42002074.451878734,
+            "market_cap_dominance": 0,
+            "fully_diluted_market_cap": 200009878.34,
+            "minted_market_cap": 200009878.34,
+            "tvl": null,
+            "last_updated": "2026-12-07T01:40:05.000Z"
+          }
+        ]
+      }
+    ]
+  },
+  "binance": {
+    "MEMEUSDT": {
+      "symbol": "MEME",
+      "name": "Memecoin",
+      "ethereum_contract": "0xb131f4a55907b10d1f0a50d8ab8fa09ec342cd74",
+      "url": "https://www.binance.com/en-AE/price/meme"
+    },
+    "POWERUSDT": {
+      "symbol": "POWER",
+      "name": "Power Protocol",
+      "ethereum_contract": "0x9dc44ae5be187eca9e2a67e33f27a4c91cea1223",
+      "url": "https://www.binance.com/es-MX/support/announcement/detail/97c003f1e70f497e98f606ae8b3f1822"
+    }
+  }
+}
