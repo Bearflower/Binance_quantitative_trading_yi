@@ -140,11 +140,38 @@ def read_saved_config(path):
         config = json.loads(raw)
         require(isinstance(config, dict) and isinstance(config.get('config'), dict)
                 and config.get('rootfs', {}).get('type') == 'layers', 'invalid image config')
-        layers = row['Layers']
-        require(isinstance(layers, list) and len(layers) == len(config['rootfs']['diff_ids'])
-                and len(set(layers)) == len(layers)
-                and all(normalized_path(p) in entries and entries[normalized_path(p)].isreg() for p in layers),
-                'save layer manifest mismatch')
+        layers = row.get('Layers')
+        diff_ids = config['rootfs'].get('diff_ids')
+        paths, path_types, invalid_paths, conflicts, mapping = [], {}, 0, 0, {}
+        for index, reference in enumerate(layers if isinstance(layers, list) else []):
+            try:
+                path = normalized_path(reference)
+            except FlattenError:
+                invalid_paths += 1
+                continue
+            paths.append(path)
+            member = entries.get(path)
+            kind = ('missing' if member is None else 'regular' if member.isreg()
+                    else 'hardlink' if member.islnk() else 'symlink' if member.issym()
+                    else 'directory' if member.isdir() else 'other')
+            path_types[kind] = path_types.get(kind, 0) + 1
+            if isinstance(diff_ids, list) and index < len(diff_ids):
+                # Docker save may reference one deduplicated blob repeatedly.
+                # Preserve positions and require the same blob to mean the same
+                # uncompressed diffID everywhere; never deduplicate rootfs.
+                if path in mapping and mapping[path] != diff_ids[index]:
+                    conflicts += 1
+                mapping[path] = diff_ids[index]
+        diagnostic = dict(manifest_layers=len(layers) if isinstance(layers, list) else None,
+                          rootfs_diff_ids=len(diff_ids) if isinstance(diff_ids, list) else None,
+                          unique_layer_paths=len(set(paths)), path_types=path_types,
+                          invalid_paths=invalid_paths, reused_path_diff_id_conflicts=conflicts)
+        require(isinstance(layers, list) and isinstance(diff_ids, list)
+                and len(layers) == len(diff_ids) and not invalid_paths and not conflicts
+                and all(isinstance(value, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', value)
+                        for value in diff_ids)
+                and path_types.get('regular', 0) == len(layers),
+                'save layer manifest mismatch: '+json.dumps(diagnostic, sort_keys=True))
         return config, hashlib.sha256(raw).hexdigest()
 
 

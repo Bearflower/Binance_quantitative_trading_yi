@@ -229,3 +229,38 @@ def test_exported_sources_and_deploy_id_match_reviewed_build_receipt(tmp_path):
         docker=Docker(tmp_path)
         with pytest.raises(FlattenError):flatten_hrs_image(PARENT,BASE,SOURCE,TAG,tmp_path/field,build_receipt=build,runner=docker)
         assert not any(c[:2]==('docker','push') for c in docker.calls)
+
+
+def repeated_layer_save(path, *, second_diff=None, omit_blob=False, link_blob=False):
+    config=image_config();config['rootfs']['diff_ids']=['sha256:'+'d'*64,second_diff or 'sha256:'+'d'*64]
+    raw=json.dumps(config).encode();name=hashlib.sha256(raw).hexdigest()+'.json'
+    manifest=[dict(Config=name,RepoTags=[],Layers=['deduplicated/layer.tar','deduplicated/layer.tar'])]
+    with tarfile.open(path,'w') as archive:
+        for filename,data in [(name,raw),('manifest.json',json.dumps(manifest).encode())]:
+            entry=tarfile.TarInfo(filename);entry.size=len(data);archive.addfile(entry,io.BytesIO(data))
+        if not omit_blob:
+            entry=tarfile.TarInfo('deduplicated/layer.tar')
+            if link_blob:entry.type=tarfile.SYMTYPE;entry.linkname='other/layer.tar';archive.addfile(entry)
+            else:entry.size=3;archive.addfile(entry,io.BytesIO(b'one'))
+    return config,hashlib.sha256(raw).hexdigest()
+
+
+def test_docker_save_reused_layer_blob_preserves_full_ordered_diff_id_sequence(tmp_path):
+    from scripts.flatten_release_image import read_saved_config
+    path=tmp_path/'repeated.tar';expected,sha=repeated_layer_save(path)
+    config,actual=read_saved_config(path)
+    assert config==expected and actual==sha
+    assert len(config['rootfs']['diff_ids'])==2
+
+
+@pytest.mark.parametrize('fault',['conflicting_diff','missing_blob','symlink_blob'])
+def test_reused_blob_requires_consistent_diff_id_and_regular_member(tmp_path,fault):
+    from scripts.flatten_release_image import read_saved_config,FlattenError
+    path=tmp_path/'bad.tar'
+    repeated_layer_save(path,second_diff='sha256:'+'e'*64 if fault=='conflicting_diff' else None,
+                        omit_blob=fault=='missing_blob',link_blob=fault=='symlink_blob')
+    with pytest.raises(FlattenError,match='save layer manifest mismatch') as error:read_saved_config(path)
+    diagnostic=str(error.value)
+    assert 'manifest_layers' in diagnostic and 'unique_layer_paths' in diagnostic
+    assert 'path_types' in diagnostic
+    assert 'deduplicated/layer.tar' not in diagnostic
