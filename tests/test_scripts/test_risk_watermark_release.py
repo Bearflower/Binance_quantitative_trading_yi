@@ -321,13 +321,17 @@ def test_finish_build_rejects_proof_on_unrelated_target_before_any_docker(tmp_pa
     docker.assert_not_called()
 
 
+@pytest.mark.parametrize('modern_ids', [False,True])
 @pytest.mark.parametrize('tamper', [None,'excluded_paths','version_sha256','runtime_config'])
-def test_real_flatten_helper_proof_is_checked_by_release_integration(tmp_path,monkeypatch,tamper):
+def test_real_flatten_helper_proof_is_checked_by_release_integration(tmp_path,monkeypatch,tamper,modern_ids):
     from tests.test_scripts import test_flatten_release_image as fixture
     from scripts.flatten_release_image import flatten_hrs_image
-    module=load();docker=fixture.Docker(tmp_path);row=fixture.receipt()
+    module=load();docker=fixture.Docker(tmp_path,modern_ids=modern_ids);row=fixture.receipt()
     proof=flatten_hrs_image(fixture.PARENT,fixture.BASE,fixture.SOURCE,fixture.TAG,
                            tmp_path/'real-proof',build_receipt=row,runner=docker)
+    if modern_ids:
+        assert proof['parent_image_id'] != 'sha256:'+proof['parent_identity']['config_sha256']
+        assert proof['flat_image_id'] != 'sha256:'+proof['config_sha256']
     row.update(old_image=proof['base_image_id'],image=proof['flat_repo_digest'],flatten_proof=proof)
     base=json.loads(docker('docker','image','inspect',fixture.BASE))[0]
     final=json.loads(docker('docker','image','inspect',row['image']))[0]
@@ -339,4 +343,29 @@ def test_real_flatten_helper_proof_is_checked_by_release_integration(tmp_path,mo
         with pytest.raises(module.ReleaseError,match='flatten proof verification failed'):
             module.verify_flatten_image(row,final,base,ROOT)
     else:
+        module.verify_flatten_image(row,final,base,ROOT)
+
+
+def test_modern_docker_support_never_relaxes_reviewed_base_image_id():
+    module=load();row=flattened_row(module)
+    # Even a well-formed alternate config/index ID cannot replace the actual
+    # production base ID pinned by this release's preflight evidence.
+    row['flatten_proof']['base_image_id']='sha256:'+'9'*64
+    with pytest.raises(module.ReleaseError,match='base_image_id'):
+        module.validate_flatten_binding(row)
+
+
+@pytest.mark.parametrize('identity', ['parent_identity','flat_identity'])
+def test_server_rejects_broken_oci_descriptor_chain_even_with_matching_image_ids(tmp_path,monkeypatch,identity):
+    from tests.test_scripts import test_flatten_release_image as fixture
+    from scripts.flatten_release_image import flatten_hrs_image
+    module=load();docker=fixture.Docker(tmp_path,modern_ids=True);row=fixture.receipt()
+    proof=flatten_hrs_image(fixture.PARENT,fixture.BASE,fixture.SOURCE,fixture.TAG,
+                           tmp_path/'oci-proof',build_receipt=row,runner=docker)
+    row.update(old_image=proof['base_image_id'],image=proof['flat_repo_digest'],flatten_proof=proof)
+    base=json.loads(docker('docker','image','inspect',fixture.BASE))[0]
+    final=json.loads(docker('docker','image','inspect',row['image']))[0]
+    proof[identity]['descriptor_chain'][0]['descriptor']['size'] += 1
+    monkeypatch.setattr(module,'run',docker)
+    with pytest.raises(module.ReleaseError,match='flatten proof verification failed'):
         module.verify_flatten_image(row,final,base,ROOT)

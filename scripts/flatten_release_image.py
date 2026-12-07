@@ -4,7 +4,8 @@
 Docker create/export is used exclusively: no run/start/exec, no import --change,
 no dependency rebuild. All raw image metadata except rootfs/history is retained.
 Source and flattened exports must have identical filesystem semantics, including
-ownership, mode, timestamps, hardlinks, devices and PAX xattrs/capabilities. Only
+ownership, mode, hardlinks, devices and PAX xattrs/capabilities. Timestamps are
+strict except mtime on five fixed Docker init-layer scaffold paths. Only
 Docker-generated etc/{hosts,hostname,resolv.conf} are excluded from comparison.
 A content-addressed receipt binds the source image, its pinned base, source files,
 merged layer and flat config. This is CI preparation, never a production action.
@@ -24,6 +25,15 @@ import tarfile
 
 REPOSITORY = 'ghcr.io/bearflower/trading-hrs'
 EXCLUDED_PATHS = ('etc/hostname', 'etc/hosts', 'etc/resolv.conf')
+# CI 47826863057: only mtime changed on these five Docker-created init-layer
+# paths; all 18,945 entries otherwise matched. Moby creates/unlinks scaffold
+# nodes and updates their parent directories on each container creation:
+# https://raw.githubusercontent.com/moby/moby/master/daemon/initlayer/setup_unix.go
+# This is NOT a path exclusion: content, type, ownership, mode, links, devices
+# and every other PAX attribute remain in the canonical filesystem proof.
+SCAFFOLD_MTIME_PATHS = ('.dockerenv', 'dev', 'dev/console', 'etc', 'etc/mtab')
+METADATA_NORMALIZATION = dict(version=1, mtime_only_paths=list(SCAFFOLD_MTIME_PATHS),
+                              fields=['mtime', 'pax.mtime'])
 FILES = ('ai_tuner/monitor/evidence_jobs.py', 'ai_tuner/monitor/risk_incidents.py',
          'scripts/collect_execution_facts.py', 'scripts/continuous_execution_facts.py')
 OBSERVATION_PROFILE = 'daily-dec7-observation-fix'
@@ -86,7 +96,7 @@ def members(archive):
     return result
 
 
-def filesystem_proof(path):
+def filesystem_proof(path, *, include_entries=False):
     """Order-independent manifest; hardlinks normalized to full link groups."""
     with tarfile.open(path, 'r:') as archive:
         entries = members(archive)
@@ -115,8 +125,12 @@ def filesystem_proof(path):
             # path/linkpath are structural PAX fields, represented canonically by
             # name and link target/group below; preserve every other PAX attribute.
             pax = {k: v for k, v in entry.pax_headers.items() if k not in ('path', 'linkpath')}
+            mtime = entry.mtime
+            if name in SCAFFOLD_MTIME_PATHS:
+                mtime = None
+                pax.pop('mtime', None)  # same timestamp, when encoded via PAX
             record = dict(mode=entry.mode, uid=entry.uid, gid=entry.gid,
-                          uname=entry.uname, gname=entry.gname, mtime=entry.mtime,
+                          uname=entry.uname, gname=entry.gname, mtime=mtime,
                           devmajor=entry.devmajor, devminor=entry.devminor, pax=pax)
             if entry.isreg() or entry.islnk():
                 if root not in contents:
@@ -127,7 +141,31 @@ def filesystem_proof(path):
                 record.update(type=entry.type.decode('ascii'), linkname=entry.linkname,
                               size=entry.size)
             records[name] = record
-    return dict(tree_sha256=digest(records), entry_count=len(records), excluded_paths=list(EXCLUDED_PATHS))
+    proof = dict(tree_sha256=digest(records), entry_count=len(records), excluded_paths=list(EXCLUDED_PATHS),
+                 metadata_normalization=copy.deepcopy(METADATA_NORMALIZATION))
+    if include_entries:
+        proof['entries'] = records
+    return proof
+
+
+def require_same_filesystem(source_path, flat_path):
+    source, flat = filesystem_proof(source_path), filesystem_proof(flat_path)
+    if source == flat:
+        return
+    # Diagnostic only: never broaden the fixed normalization policy after a mismatch.
+    left = filesystem_proof(source_path, include_entries=True)['entries']
+    right = filesystem_proof(flat_path, include_entries=True)['entries']
+    changed = []
+    for path in sorted(set(left) | set(right)):
+        if left.get(path) != right.get(path):
+            fields = (['entry_missing'] if path not in right else ['entry_added'] if path not in left
+                      else sorted(key for key in set(left[path]) | set(right[path])
+                                  if left[path].get(key) != right[path].get(key)))
+            changed.append(dict(path=path[:200], fields=fields))
+    diagnostic = dict(source_entry_count=source['entry_count'], flat_entry_count=flat['entry_count'],
+                      source_tree_sha256=source['tree_sha256'], flat_tree_sha256=flat['tree_sha256'],
+                      changed_path_count=len(changed), changed_paths=changed[:10])
+    raise FlattenError('flatten filesystem roundtrip mismatch: '+json.dumps(diagnostic, sort_keys=True))
 
 
 def read_saved_config(path):
@@ -177,6 +215,128 @@ def read_saved_config(path):
                 and path_types.get('regular', 0) == len(layers),
                 'save layer manifest mismatch: '+json.dumps(diagnostic, sort_keys=True))
         return config, hashlib.sha256(raw).hexdigest()
+
+
+
+INDEX_TYPES = frozenset(('application/vnd.oci.image.index.v1+json',
+                         'application/vnd.docker.distribution.manifest.list.v2+json'))
+MANIFEST_TYPES = frozenset(('application/vnd.oci.image.manifest.v1+json',
+                            'application/vnd.docker.distribution.manifest.v2+json'))
+CONFIG_TYPES = frozenset(('application/vnd.oci.image.config.v1+json',
+                          'application/vnd.docker.container.image.v1+json'))
+
+
+def descriptor_document(descriptor, raw):
+    require(isinstance(descriptor, dict) and type(descriptor.get('size')) is int
+            and descriptor['size'] == len(raw) and descriptor.get('digest') == 'sha256:'+hashlib.sha256(raw).hexdigest()
+            and descriptor.get('mediaType') in INDEX_TYPES | MANIFEST_TYPES,
+            'saved image descriptor digest/size/type mismatch')
+    document = json.loads(raw)
+    require(isinstance(document, dict) and document.get('schemaVersion') == 2
+            and document.get('mediaType', descriptor['mediaType']) == descriptor['mediaType'],
+            'saved image descriptor document mismatch')
+    return document
+
+
+def selected_manifest_descriptor(document):
+    descriptors = document.get('manifests')
+    require(isinstance(descriptors, list), 'OCI index manifest list missing')
+    selected = [item for item in descriptors if isinstance(item, dict)
+                and (item.get('platform', {}).get('os') == 'linux'
+                     and item.get('platform', {}).get('architecture') == 'amd64'
+                     and item.get('platform', {}).get('variant') in (None, '')
+                     or item.get('mediaType') in INDEX_TYPES and not item.get('platform'))
+                and item.get('annotations', {}).get('vnd.docker.reference.type') != 'attestation-manifest']
+    require(len(selected) == 1, 'OCI index must select exactly one linux/amd64 manifest')
+    return selected[0]
+
+
+def validate_image_identity(identity, inspected, *, config_sha256=None):
+    """Bind Docker's config-ID OR OCI index/manifest-ID to raw config bytes.
+
+    Descriptor JSON blobs carry no runtime environment values and are included
+    verbatim in the receipt so the server can recheck every content-addressed edge.
+    """
+    require(isinstance(identity, dict) and identity.get('image_id') == inspected['Id']
+            and valid_sha(identity.get('config_sha256'))
+            and type(identity.get('config_size')) is int and identity['config_size'] > 0,
+            'saved image config identity mismatch')
+    if config_sha256 is not None:
+        require(identity['config_sha256'] == config_sha256, 'saved image raw config digest mismatch')
+    if identity.get('kind') == 'classic_config':
+        require(identity['image_id'] == 'sha256:'+identity['config_sha256']
+                and identity.get('descriptor_chain') == [], 'classic image config identity mismatch')
+        return identity
+    require(identity.get('kind') == 'oci_descriptor', 'unknown saved image identity kind')
+    chain = identity.get('descriptor_chain')
+    require(isinstance(chain, list) and 1 <= len(chain) <= 8, 'invalid saved image descriptor chain')
+    expected = None
+    for index, node in enumerate(chain):
+        descriptor = node['descriptor']
+        if index == 0:
+            require(descriptor.get('digest') == inspected['Id'], 'OCI root does not bind inspected image ID')
+            observed = inspected.get('Descriptor')
+            if observed:
+                require(all(observed.get(key) == descriptor.get(key) for key in ('digest', 'size', 'mediaType')),
+                        'OCI root differs from inspected descriptor')
+        else:
+            require(descriptor == expected, 'OCI child descriptor differs from parent reference')
+        try:
+            raw = base64.b64decode(node['document_base64'], validate=True)
+        except (ValueError, TypeError) as exc:
+            raise FlattenError('invalid descriptor proof encoding') from exc
+        document = descriptor_document(descriptor, raw)
+        if descriptor['mediaType'] in INDEX_TYPES:
+            require(index < len(chain)-1, 'OCI index chain is truncated')
+            expected = selected_manifest_descriptor(document)
+        else:
+            require(index == len(chain)-1, 'OCI manifest must terminate descriptor chain')
+            config = document.get('config', {})
+            require(config.get('digest') == 'sha256:'+identity['config_sha256']
+                    and config.get('size') == identity['config_size'] and config.get('mediaType') in CONFIG_TYPES,
+                    'OCI manifest config descriptor mismatch')
+    return identity
+
+
+def saved_image_identity(path, inspected):
+    config, config_sha = read_saved_config(path)
+    require(config['rootfs']['diff_ids'] == inspected['RootFS']['Layers'],
+            'saved parent config identity mismatch')
+    with tarfile.open(path, 'r:') as archive:
+        entries = members(archive)
+        manifest = json.load(archive.extractfile(entries['manifest.json']))[0]
+        config_size = entries[normalized_path(manifest['Config'])].size
+        identity = dict(image_id=inspected['Id'], config_sha256=config_sha,
+                        config_size=config_size, descriptor_chain=[])
+        if inspected['Id'] == 'sha256:'+config_sha:
+            identity['kind'] = 'classic_config'
+            return validate_image_identity(identity, inspected)
+        identity['kind'] = 'oci_descriptor'
+        descriptor = inspected.get('Descriptor')
+        if not descriptor:
+            require('index.json' in entries and entries['index.json'].isreg(),
+                    'saved parent config identity mismatch: OCI descriptor unavailable')
+            index = json.load(archive.extractfile(entries['index.json']))
+            matches = [item for item in index.get('manifests', []) if item.get('digest') == inspected['Id']]
+            require(len(matches) == 1, 'saved parent config identity mismatch: OCI root unavailable')
+            descriptor = matches[0]
+        seen = set()
+        for _ in range(8):
+            value = descriptor.get('digest', '')
+            require(re.fullmatch(r'sha256:[0-9a-f]{64}', value) and value not in seen,
+                    'invalid or cyclic OCI descriptor')
+            seen.add(value)
+            name = 'blobs/sha256/'+value.split(':')[1]
+            require(name in entries and entries[name].isreg() and entries[name].size <= 16*1024*1024,
+                    'saved OCI descriptor blob missing')
+            raw = archive.extractfile(entries[name]).read()
+            document = descriptor_document(descriptor, raw)
+            identity['descriptor_chain'].append(dict(descriptor=descriptor,
+                document_base64=base64.b64encode(raw).decode('ascii')))
+            if descriptor['mediaType'] in MANIFEST_TYPES:
+                break
+            descriptor = selected_manifest_descriptor(document)
+        return validate_image_identity(identity, inspected, config_sha256=config_sha)
 
 
 def exported_file(path, name, *, limit=1024*1024):
@@ -273,7 +433,12 @@ def validate_flatten_proof(proof, build_receipt, *, parent_inspect, base_inspect
             and parent_layers[:len(base_layers)] == base_layers, 'flatten parent ancestry mismatch')
     require(flat_inspect['RootFS']['Layers'] == [proof.get('flat_diff_id')]
             and re.fullmatch(r'sha256:[0-9a-f]{64}', proof.get('flat_diff_id', ''))
-            and proof['flat_image_id'] == 'sha256:'+proof.get('config_sha256', ''), 'flatten layer or config mismatch')
+            and valid_sha(proof.get('config_sha256')), 'flatten layer or config mismatch')
+    if profile == OBSERVATION_PROFILE:
+        require(flat_inspect['Id'] == 'sha256:'+proof['config_sha256'], 'flatten raw config identity mismatch')
+    else:
+        validate_image_identity(proof.get('parent_identity'), parent_inspect)
+        validate_image_identity(proof.get('flat_identity'), flat_inspect, config_sha256=proof['config_sha256'])
     require(runtime_view(parent_inspect['Config']) == runtime_view(flat_inspect['Config'])
             and proof.get('inspected_runtime_config_sha256') == digest(runtime_view(parent_inspect['Config'])),
             'flatten runtime configuration mismatch')
@@ -284,7 +449,8 @@ def validate_flatten_proof(proof, build_receipt, *, parent_inspect, base_inspect
             'flatten source label mismatch')
     require(all(valid_sha(proof.get(key)) for key in ('tree_sha256', 'runtime_config_sha256',
             'preserved_metadata_sha256', 'version_sha256')) and proof.get('entry_count', 0) > 0
-            and proof.get('excluded_paths') == list(EXCLUDED_PATHS), 'flatten filesystem evidence incomplete')
+            and proof.get('excluded_paths') == list(EXCLUDED_PATHS)
+            and proof.get('metadata_normalization') == METADATA_NORMALIZATION, 'flatten filesystem evidence incomplete')
     return proof
 
 
@@ -294,9 +460,6 @@ def run(*args, timeout=600):
     return result.stdout.strip()
 
 
-INDEX_TYPES = {'application/vnd.oci.image.index.v1+json','application/vnd.docker.distribution.manifest.list.v2+json'}
-MANIFEST_TYPES = {'application/vnd.oci.image.manifest.v1+json','application/vnd.docker.distribution.manifest.v2+json'}
-CONFIG_TYPES = {'application/vnd.oci.image.config.v1+json','application/vnd.docker.container.image.v1+json'}
 LAYER_TYPES = {'application/vnd.oci.image.layer.v1.tar','application/vnd.oci.image.layer.v1.tar+gzip',
                'application/vnd.oci.image.layer.v1.tar+zstd','application/vnd.docker.image.rootfs.diff.tar.gzip'}
 
@@ -459,7 +622,10 @@ def flatten_hrs_image(parent_image, base_image, source, target_tag, output, *, b
             chains['base'] = capture_descriptor_chain(base_image, saved_config_bytes(output/'base-save.tar'), raw_reader=raw_reader)
             parent = normalize_image_inspect(parent, chains['parent'])
             base = normalize_image_inspect(base, chains['base'])
-        require(parent['Id'] == 'sha256:'+config_sha and original['rootfs']['diff_ids'] == parent_layers,
+        if profile != OBSERVATION_PROFILE:
+            parent_identity = saved_image_identity(parent_save, parent)
+            require(parent_identity['config_sha256'] == config_sha, 'saved parent raw config mismatch')
+        require((profile != OBSERVATION_PROFILE or parent['Id'] == 'sha256:'+config_sha) and original['rootfs']['diff_ids'] == parent_layers,
                 'saved parent config identity mismatch')
         identifier = runner('docker', 'create', '--network', 'none', parent_image)
         require(valid_sha(identifier), 'invalid created container identity'); containers.append(identifier)
@@ -469,27 +635,37 @@ def flatten_hrs_image(parent_image, base_image, source, target_tag, output, *, b
         for relative, expected in exported.items():
             require(hashlib.sha256(exported_file(merged, 'app/'+relative, limit=32*1024*1024)).hexdigest() == expected,
                     'exported source file mismatch')
-        proof = build_flat_archive(parent_save, merged, output/'flat-save.tar', source=source, profile=profile, target_tag=target_tag if profile == OBSERVATION_PROFILE else None)
+        proof = build_flat_archive(parent_save, merged, output/'flat-save.tar', source=source, profile=profile, target_tag=target_tag)
         if profile == OBSERVATION_PROFILE:
             version = dict(line.split('=',1) for line in exported_file(merged, 'app/VERSION').decode().splitlines())
             require(version == build_receipt['ci_version'], 'exported complete CI VERSION mismatch')
         require(proof['deploy_id'] == build_receipt['deploy_id'], 'exported deploy ID mismatch')
         runner('docker', 'load', '--input', str(output/'flat-save.tar'))
-        flat_locator = target_tag if profile == OBSERVATION_PROFILE else proof['flat_image_id']
-        flat = inspect(flat_locator)
+        # 两种 profile 均按唯一 tag 查询；daemon ID 不一定是 config digest。
+        flat = inspect(target_tag)
         if profile == OBSERVATION_PROFILE:
             validate_image_volumes(flat)
             require(all(parent.get(k) == flat.get(k) for k in ('Os','Architecture','Variant')), 'loaded flatten platform mismatch')
-        require((profile == OBSERVATION_PROFILE or flat['Id'] == proof['flat_image_id']) and flat['RootFS']['Layers'] == [proof['flat_diff_id']]
+        loaded_save = output/'flat-loaded-save.tar'
+        runner('docker', 'image', 'save', *platform, '--output', str(loaded_save), target_tag)
+        loaded_config, loaded_config_sha = read_saved_config(loaded_save)
+        require(loaded_config_sha == proof['config_sha256']
+                and flat['RootFS']['Layers'] == [proof['flat_diff_id']]
+                and {k: v for k, v in loaded_config.items() if k not in ('rootfs', 'history')}
+                    == {k: v for k, v in original.items() if k not in ('rootfs', 'history')}
                 and runtime_view(flat['Config']) == runtime_view(parent['Config']), 'loaded flat image mismatch')
         if profile == OBSERVATION_PROFILE:
-            runner('docker', 'image', 'save', '--platform', 'linux/amd64', '--output', str(output/'loaded-flat-save.tar'), flat_locator)
-            require(saved_config_bytes(output/'loaded-flat-save.tar') == saved_config_bytes(output/'flat-save.tar'), 'loaded raw flat config differs from archive')
-        identifier = runner('docker', 'create', '--network', 'none', flat_locator)
+            require(saved_config_bytes(loaded_save) == saved_config_bytes(output/'flat-save.tar'), 'loaded raw flat config differs from archive')
+        else:
+            flat_identity = saved_image_identity(loaded_save, flat)
+            require(flat_identity['config_sha256'] == proof['config_sha256'], 'loaded flat raw config mismatch')
+            proof.update(parent_image_id=parent['Id'], flat_image_id=flat['Id'],
+                         parent_identity=parent_identity, flat_identity=flat_identity)
+        identifier = runner('docker', 'create', '--network', 'none', target_tag if profile == OBSERVATION_PROFILE else proof['flat_image_id'])
         require(valid_sha(identifier), 'invalid created flat container identity'); containers.append(identifier)
         roundtrip = output/'flat-export.tar'
         runner('docker', 'export', '--output', str(roundtrip), identifier)
-        require(filesystem_proof(roundtrip) == filesystem_proof(merged), 'flatten filesystem roundtrip mismatch')
+        require_same_filesystem(merged, roundtrip)
         if profile != OBSERVATION_PROFILE:
             runner('docker', 'tag', proof['flat_image_id'], target_tag)
         runner('docker', 'push', target_tag)

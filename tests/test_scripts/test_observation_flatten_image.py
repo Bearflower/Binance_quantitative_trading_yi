@@ -240,3 +240,32 @@ def test_profile_cli_bootstraps_without_pythonpath_and_rejects_wrong_receipt_bef
     assert result.returncode!=0 and 'explicit observation build profile required' in result.stderr
     assert 'ModuleNotFoundError' not in result.stderr
     assert not (tmp_path/'proof.json').exists()
+
+
+def test_default_loaded_archive_keeps_approved_tag_with_actual_daemon_identity(tmp_path):
+    fixture=fixture_module()
+    docker=fixture.Docker(tmp_path,modern_ids=True)
+    def run(*args,**kwargs):
+        if args[:2]==('docker','load'):
+            with tarfile.open(args[-1])as archive:
+                manifest=json.load(archive.extractfile('manifest.json'))
+                assert manifest[0]['RepoTags']==[fixture.TAG]
+        return docker(*args,**kwargs)
+    proof=flatten.flatten_hrs_image(fixture.PARENT,fixture.BASE,fixture.SOURCE,fixture.TAG,tmp_path/'out',build_receipt=fixture.receipt(),runner=run)
+    assert proof['parent_image_id']==proof['parent_identity']['image_id']
+    assert proof['flat_image_id']==proof['flat_identity']['image_id']
+    assert proof['flat_image_id']!='sha256:'+proof['config_sha256']
+
+
+@pytest.mark.parametrize('fault',['missing','extra_path','extra_field'])
+def test_observation_server_rejects_broadened_scaffold_mtime_policy(tmp_path,monkeypatch,fault):
+    from types import SimpleNamespace
+    module,docker,receipt,proof,plan=server_fixture(tmp_path,monkeypatch)
+    assert 'parent_identity' not in proof and 'flat_identity' not in proof
+    if fault=='missing':proof.pop('metadata_normalization')
+    elif fault=='extra_path':proof['metadata_normalization']['mtime_only_paths'].append('app/strategy.py')
+    else:proof['metadata_normalization']['fields'].append('uid')
+    (tmp_path/'release-candidates/hrs-flatten-proof.json').write_text(json.dumps(proof))
+    with pytest.raises(RuntimeError,match='filesystem evidence incomplete'):
+        module.verify_flat_image(SimpleNamespace(run=docker),plan,SOURCE,proof['flat_repo_digest'],receipt['ci_version'])
+    assert not any(c[1]in('run','start','exec','create','export')for c in docker.calls)
