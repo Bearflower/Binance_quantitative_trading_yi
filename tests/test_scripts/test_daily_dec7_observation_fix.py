@@ -220,3 +220,27 @@ def test_foreign_actual_complete_predecessor_and_independent_host_target_are_fro
     assert p['host_diagnostics']['expected_target'].endswith('diagnostics-f7e3196cc31a79341f06b7f55a6f2e621c1618cd')
     assert 'hrs-drawdown-budget-active.json' in p['active_pin_contract']['active_pin_hashes']
     assert p['risk_state']['allowed'] is False and p['risk_state']['rolling_latched'] is True
+
+
+def test_prepare_direct_ci_script_resolves_repository_contract(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import sys
+    module = load('prepare')
+    files = set(module.FILES) | {
+        'deployment/daily-dec7-observation-fix/prepare.py',
+        'deployment/daily-dec7-observation-fix/plan.json',
+        'deployment/daily-dec7-cap-followup/plan.json',
+        'strategies/hrs/entry_protocol_contract.py',
+    }
+    for name in files:
+        target = tmp_path/name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(module.BUNDLE/name, target)
+    env = {k:v for k,v in os.environ.items() if k not in ('PYTHONPATH', 'PYTHONHOME')}
+    env.update(GITHUB_SHA='a'*40, GITHUB_RUN_NUMBER='1', GITHUB_RUN_ID='local', GITHUB_RUN_ATTEMPT='1')
+    result = subprocess.run([sys.executable, str(tmp_path/'deployment/daily-dec7-observation-fix/prepare.py')],
+                            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path/'.daily-dec7-observation-fix-build/hrs/Dockerfile').is_file()

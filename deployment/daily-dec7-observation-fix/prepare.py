@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 
 BUNDLE = Path(__file__).resolve().parents[2]
 SHIM = 'deployment/daily-dec7-observation-fix/legacy_report_entry.py'
@@ -87,4 +88,5 @@ def prepare(root, output, plan, env):
 
 if __name__ == '__main__':
     root = Path.cwd()
+    sys.path.insert(0, str(BUNDLE))
     prepare(root, root/'.daily-dec7-observation-fix-build', json.loads((root/'deployment/daily-dec7-observation-fix/plan.json').read_text()), os.environ)
