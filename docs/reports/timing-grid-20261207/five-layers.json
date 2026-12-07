@@ -1,0 +1,47 @@
+{
+  "source": "76c6c8c6cca7ad64a39fd9f17e3eba1fbf06e978",
+  "deploy_id": "00000101",
+  "five_layers_passed": true,
+  "targets": [
+    {
+      "container": "ai-tuner",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:1732fea8b90c3285b003dcb3c87fd7a8cedeca55cfd434283c26d73a8d1f783b",
+      "image_created": "2026-12-07T01:55:44.39414734Z",
+      "started_at": "2026-12-07T02:01:05.844509694Z",
+      "version": "GIT_SHA=76c6c8c6cca7ad64a39fd9f17e3eba1fbf06e978\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47732039556\n",
+      "files": {
+        "ai_tuner/adapters/grid_adapter.py": {
+          "sha256": "e341de8c093d3b5241d4efdc568bb5c12e8d902a2d2fe5d18426599b4d9bef1b",
+          "md5": "fe907fffc3c092e43d5fc3ae50b30dea"
+        },
+        "ai_tuner/engine/request_budget.py": {
+          "sha256": "63329cfc2c2da95b2ffb9fceffa282585ad1878624483cfd3379c38ce52c87d5",
+          "md5": "26e9d956c9c5ed245349f16763febed8"
+        }
+      },
+      "business_log_lines": 86
+    },
+    {
+      "container": "trading_system-hrs",
+      "health": "healthy",
+      "restart_count": 0,
+      "image_id": "sha256:184b98ee2daaabc6761d4e75722c7518936be712ff4fb3f7d61557e503deec2d",
+      "image_created": "2026-12-07T01:55:56.30498612Z",
+      "started_at": "2026-12-07T01:59:48.494275483Z",
+      "version": "GIT_SHA=76c6c8c6cca7ad64a39fd9f17e3eba1fbf06e978\nDEPLOY_ID=00000101\nBUILD_RUN_ID=47732039556\n",
+      "files": {
+        "ai_tuner/adapters/grid_adapter.py": {
+          "sha256": "e341de8c093d3b5241d4efdc568bb5c12e8d902a2d2fe5d18426599b4d9bef1b",
+          "md5": "fe907fffc3c092e43d5fc3ae50b30dea"
+        },
+        "ai_tuner/engine/request_budget.py": {
+          "sha256": "63329cfc2c2da95b2ffb9fceffa282585ad1878624483cfd3379c38ce52c87d5",
+          "md5": "26e9d956c9c5ed245349f16763febed8"
+        }
+      },
+      "business_log_lines": 121
+    }
+  ]
+}

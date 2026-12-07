@@ -26,6 +26,18 @@
 
 另核实AI旧实例有两次历史512MiB cgroup OOM（北京时间12月6日10:13、10:18），当前已稳定运行约23小时，采样和health正常，RSS观测417.7MiB/512MiB。不是本次三条时间戳重试造成的当前CrashLoop；现有前身健康门禁未放宽，后继实例必须0重启。本次不更改内存上限；内存峰值根因保留独立待办，不冒称已修复。
 
-状态：代码与测试完成，待构建、生产切换及五层验收。
+## 已上线验证
+
+代码提交 `76c6c8c6cca7ad64a39fd9f17e3eba1fbf06e978`，CI [47732039556](https://github.com/Bearflower/Binance_quantitative_trading_yi/actions/runs/47732039556) 全通过，DEPLOY_ID=`00000101`。以main推送后手动构建的两个固定base最小覆盖镜像经GHCR拉取上线；旧实例登记退役，保留恢复证据。首次stage被并发HRS发布锁正常拒绝，未停止或切换任何实例；该发布完成释放锁后才取得锁继续。
+
+北京时间12月7日09:59:48 HRS、10:01:05 AI Tuner启动，均healthy、0重启，镜像创建时间/固定digest/CI版本/两个关键文件MD5/真实业务日志五层核验通过。HRS通过自身generation、唯一boot和至少两条无负面连续观测门禁。见 [five-layers.json](timing-grid-20261207/five-layers.json)。
+
+生产只读连接明确设置并核验transaction_read_only=on：原故障窗口167根小时线、24根预热完整，UTC起点11月29日16:00、末根12月6日14:00，右边界15:00不包含。生产不运行模拟，仅本机冻结行情验证三个场景。核验辅助脚本首次直接返回asyncpg.Record，而应用DatabaseManager.fetch_all实际返回dict，导致辅助脚本无法正确转换；改成与应用相同的dict口径后通过，未把该辅助错误当作新产品故障。见 [business-after.json](timing-grid-20261207/business-after.json)。
+
+权限审计上线前、stage/activation/finalize及独立上线后均通过，1371对象、issues=[]。30个保护实例身份/启动时间和6个核心文件摘要保持；K线监控健康。第3版有限容缺receipt、5%账户预算、HRS3%/6%阈值、已知最大采样回撤与HRS起始区间锁均保持，未更改策略参数、额度、覆盖层或任何历史事实。
+
+本次短窗口无-1021不足以保证未来网络或时钟故障不再发生；保留原始失败与重试，并补脱敏诊断供后续按端点、签名年龄和传输耗时定位。
 
 发布前另一项已合并HRS锁修复更新了两个生产实例；本次重新捕获最新base digest/实例ID，两个目标源码旧摘要仍与基线一致，保留其他镜像层。回退逻辑已分别验证既有历史重启计数与新重启事件，停止旧实例先禁自动重启、通过固定基线健康核验后恢复原策略。独立复审258 passed，无已知阻断。
+
+北京时间10:03:40完成独立自然运行复核：3轮sample_risk、3轮sample_classic_observation均executed successfully，启动后-1021、Traceback、原网格源错误均0；两实例仍健康0重启。见 [business-preservation.json](timing-grid-20261207/business-preservation.json)。该证据仅覆盖本次短观察窗口。
