@@ -91,7 +91,7 @@ def _catalog_healthy(session):
 
 
 def _observation_snapshot(session, account):
-    """Only observer inputs; certificate prefixes are read separately under Tx2."""
+    """Single MVCC read outside the fence; Tx1 verifies this immutable prefix."""
     account = quote(account)
     def rows(table, extra=''):
         return ("(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.id),'[]'::jsonb) "
@@ -100,6 +100,21 @@ def _observation_snapshot(session, account):
         "'observed_at',clock_timestamp(),'facts'," + rows('entry_activity_source_fact', " AND kind='capture_boundary'") +
         ",'runtime',jsonb_build_object('admissions'," + rows('entry_protocol_runtime_admission') +
         ",'events'," + rows('entry_protocol_runtime_event') + '))')
+
+
+def _observation_counts(session, account):
+    account = quote(account)
+    return session.query_json("/* hrs:observation-counts */ SELECT jsonb_build_object(" + ','.join(
+        quote(key) + ',(SELECT count(*) FROM trading.' + table + ' WHERE account_id=' + account + extra + ')'
+        for key, table, extra in (('facts', 'entry_activity_source_fact', " AND kind='capture_boundary'"),
+            ('admissions', 'entry_protocol_runtime_admission', ''),
+            ('events', 'entry_protocol_runtime_event', ''))) + ')')
+
+
+def _observation_snapshot_counts(snapshot, account):
+    return dict(facts=sum(f['account_id'] == account and f['kind'] == 'capture_boundary' for f in snapshot['facts']),
+        **{key:sum(row['account_id'] == account for row in snapshot['runtime'][key])
+           for key in ('admissions', 'events')})
 
 
 def _same_terminal_stop(admission, events, descriptor, *, account, cutoff_ms):
@@ -257,16 +272,19 @@ def _auto_bounds(snapshot, boundary, account, cutoff, *, with_history=False):
         raise ValueError('committed_boot_required')
     anchor = max([_ms(boundary['observed_at'])] + [_ms(a['admitted_at']) for a in admissions]
         + [_ms(b['claimed_at']) for b in boots]) + 1
-    previous = []
-    for fact in snapshot['facts']:
-        p = fact['payload']
-        if (fact['kind'] == 'protocol_window' and p.get('version') == 'hrs_entry_protocol_v2'
-            and str(p.get('capture_boundary_id')) == str(boundary['id'])
-            and p.get('start_ms', -1) >= anchor):
-            if _certificate.validate_certificate(fact, snapshot['facts'], runtime, account) is None:
-                raise ValueError('previous_certificate_drift')
-            previous.append(p)
-    start = max([anchor] + [p['end_ms'] for p in previous])
+    # Old windows are not inputs to a new certificate. Validate only the latest
+    # scheduling cursor, without caching authorization or weakening reader checks.
+    previous = [fact for fact in snapshot['facts']
+        if fact['account_id'] == account and fact['kind'] == 'protocol_window'
+        and fact['payload'].get('version') == 'hrs_entry_protocol_v2'
+        and str(fact['payload'].get('capture_boundary_id')) == str(boundary['id'])
+        and fact['payload'].get('start_ms', -1) >= anchor]
+    start = anchor
+    if previous:
+        start = max(fact['payload']['end_ms'] for fact in previous)
+        latest = [fact for fact in previous if fact['payload']['end_ms'] == start]
+        if len(latest) != 1 or _certificate.validate_certificate(latest[0], snapshot['facts'], runtime, account) is None:
+            raise ValueError('previous_certificate_drift')
     bounds = (start, cutoff - 120000)
     return (*bounds, bool(previous)) if with_history else bounds
 
@@ -281,18 +299,25 @@ def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False
             (type(start_ms) is not int or type(end_ms) is not int or not 0 <= start_ms < end_ms or observed_ms < end_ms + 120000))
         if invalid_interval or type(max_observation_gap_ms) is not int or max_observation_gap_ms <= 0:
             return blocked('invalid_or_unsettled_horizon')
+        first = _observation_snapshot(session, account_id)
+        expected_observation_counts = _observation_snapshot_counts(first, account_id)
         with session.transaction(account_id):
-            first = _observation_snapshot(session, account_id)
+            if not _catalog_healthy(session):
+                return blocked('catalog_audit_failed')
+            if _observation_counts(session, account_id) != expected_observation_counts:
+                return dict(status='WAITING', reason='observation_prefix_changed')
+            first['observed_at'] = session.query_json(
+                "/* hrs:observation-clock */ SELECT jsonb_build_object('observed_at',clock_timestamp())")['observed_at']
             boundary = _profile(first['facts'], account_id, boundary_id)
             denied = _observe(session, host, first, boundary, account_id, max_observation_gap_ms)
         if denied:
             return blocked(denied)
-        # Establish the complete committed readset under the writer fence, then
-        # release it before expensive Python canonicalization/recomputation.
+        # Audit under the fence, then read the full MVCC prefix and recompute
+        # outside it. Tx3 re-audits immutability and verifies all five row counts.
         with session.transaction(account_id):
             if not _catalog_healthy(session):
                 return blocked('catalog_audit_failed')
-            snapshot = _snapshot(session, account_id)
+        snapshot = _snapshot(session, account_id)
         expected_counts = _snapshot_counts(snapshot)
         cutoff = min(observed_ms, _ms(snapshot['observed_at']))
         snapshot['runtime']['audit_healthy'] = True

@@ -44,6 +44,8 @@ class DB:
         self.calls.append(('query',sql))
         if 'hrs:runtime-audit' in sql or 'hrs:capture-audit' in sql:return {'healthy':self.audit}
         if 'hrs:snapshot' in sql or 'hrs:observation-snapshot' in sql:return dict(facts=copy.deepcopy(self.facts),runtime=copy.deepcopy(self.runtime),observed_at=self.now)
+        if 'hrs:observation-counts' in sql:return dict(facts=sum(f['kind']=='capture_boundary' and f['account_id']=='default' for f in self.facts),**{k:len(self.runtime[k]) for k in ('admissions','events')})
+        if 'hrs:observation-clock' in sql:return {'observed_at':self.now}
         if 'hrs:input-counts' in sql:return dict(facts=len(self.facts),**{k:len(self.runtime[k]) for k in ('admissions','boots','events','transports')})
         if 'hrs:existing-certificate' in sql:return self.existing
         raise AssertionError(sql)
@@ -367,8 +369,8 @@ def test_certificate_python_runs_only_after_snapshot_commit_and_insert_is_fenced
     monkeypatch.setattr(m,'build_certificate',build);db.execute=checked
     assert run(m,db,d)['status']=='PUBLISHED' and seen==['offlock']
     audits=[s for k,s in db.calls if k=='query' and '-audit' in s]
-    assert sum('runtime-audit' in sql for sql in audits)==2
-    assert sum('capture-audit' in sql for sql in audits)==2
+    assert sum('runtime-audit' in sql for sql in audits)==3
+    assert sum('capture-audit' in sql for sql in audits)==3
 
 
 @pytest.mark.parametrize('table',['facts','admissions','boots','events','transports'])
@@ -422,3 +424,137 @@ def test_previous_certificate_validation_on_hourly_wait_is_off_fence_and_never_c
         assert result['status']=='WAITING' and result['reason']=='hourly_certificate_interval_pending'
         assert db.tx==2
     assert len(calls)==2
+
+
+@pytest.mark.parametrize('marker',['hrs:observation-snapshot','hrs:snapshot'])
+def test_full_json_reads_are_outside_fence(marker):
+    m=module();f,r,d=fixture()
+    class Checked(DB):
+        def query_json(self,sql):
+            if marker in sql:
+                assert not self.active, 'heavy JSON read holds account writer fence'
+            return super().query_json(sql)
+    db=Checked(f,r)
+    assert run(m,db,d)['status']=='PUBLISHED'
+
+
+@pytest.mark.parametrize('table',['facts','admissions','events'])
+@pytest.mark.parametrize('low_id',[False,True])
+def test_observation_input_append_defers_before_docker_or_events(table,low_id):
+    m=module();f,r,d=fixture();host_calls=[]
+    class Drift(DB):
+        @contextmanager
+        def transaction(self,account):
+            if self.tx==0:
+                row=dict(f[0] if table=='facts' else r[table][0],id=0 if low_id else 999)
+                (f if table=='facts' else r[table]).append(row)
+            with super().transaction(account):yield self
+    class CheckedHost(Host):
+        def inspect_runtimes(self,*args,**kwargs):
+            host_calls.append(True);return super().inspect_runtimes(*args,**kwargs)
+    db=Drift(f,r)
+    result=m.publish(db,CheckedHost([d]),account_id='default',start_ms=1767225600001,end_ms=1767225601001,
+        clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result==dict(status='WAITING',reason='observation_prefix_changed')
+    assert host_calls==[] and not any(k=='execute' for k,_ in db.calls)
+
+
+def test_observation_uses_fresh_fenced_database_clock():
+    m=module();f,r,d=fixture();seen=[]
+    class Fresh(DB):
+        def query_json(self,sql):
+            if 'hrs:observation-snapshot' in sql:
+                result=super().query_json(sql);result['observed_at']='2026-01-01T00:02:59Z';return result
+            if 'hrs:observation-clock' in sql:
+                assert self.active and self.tx==1
+                return {'observed_at':self.now}
+            return super().query_json(sql)
+    class CheckedHost(Host):
+        def inspect_runtimes(self,profile,*,observed_at):
+            seen.append(observed_at);return super().inspect_runtimes(profile,observed_at=observed_at)
+    db=Fresh(f,r)
+    result=m.publish(db,CheckedHost([d]),account_id='default',start_ms=1767225600001,end_ms=1767225601001,
+        clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result['status']=='PUBLISHED' and seen==[db.now]
+
+
+@pytest.mark.parametrize('old_count',[1,100])
+def test_auto_only_validates_latest_cursor_and_preserves_old_reader_rejection(monkeypatch,old_count):
+    m=module();f,r,d=fixture()
+    old=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225610000,cutoff_ms=1767225780000)
+    latest=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225610000,end_ms=1767225630000,cutoff_ms=1767225780000)
+    windows=[dict(id=i+2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=p) for i,p in enumerate((old,latest))]
+    f.extend(windows)
+    for identity in range(4,4+old_count-1):
+        f.append(dict(windows[0],id=identity))
+    # A late raw denial invalidates only the old interval, after its cutoff.
+    r['events'].append(dict(r['events'][0],id=2,event_key='b'*64,kind='continuity_gap',
+        event_time='2026-01-01T00:00:05Z',observed_at='2026-01-01T00:04:00Z',
+        payload=dict(start_ms=1767225600001,end_ms=1767225605000)))
+    assert m._certificate.validate_certificate(windows[0],f,r,'default') is None
+    assert m._certificate.validate_certificate(windows[1],f,r,'default') is not None
+    original=m._certificate.validate_certificate;calls=[]
+    def checked(fact,*args,**kwargs):
+        calls.append(fact['id']);return original(fact,*args,**kwargs)
+    monkeypatch.setattr(m._certificate,'validate_certificate',checked)
+    assert m._auto_bounds(dict(facts=f,runtime=r),f[0],'default',1767229380000)==(latest['end_ms'],1767229260000)
+    assert calls==[3]
+    proof=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=latest['end_ms'],end_ms=1767225660000,cutoff_ms=1767225780000)
+    assert proof['start_ms']==latest['end_ms']
+    assert original(windows[0],f,r,'default') is None
+    import ai_tuner.allocation.activity_evidence as reader
+    assert reader._approved_protocols(f,'default',r,start_ms=old['start_ms'],end_ms=old['end_ms'])==[]
+
+
+def test_auto_rejects_conflicting_maximum_cursor_before_validation(monkeypatch):
+    m=module();f,r,d=fixture()
+    p=dict(version='hrs_entry_protocol_v2',capture_boundary_id=1,start_ms=1767225600001,end_ms=1767225630000)
+    f.extend(dict(id=i,account_id='default',kind='protocol_window',payload=dict(p,source_id=str(i))) for i in (2,3))
+    calls=[]
+    monkeypatch.setattr(m._certificate,'validate_certificate',lambda *a: calls.append(True) or {})
+    with pytest.raises(ValueError,match='previous_certificate_drift'):
+        m._auto_bounds(dict(facts=f,runtime=r),f[0],'default',1767229380000)
+    assert not calls
+
+
+@pytest.mark.parametrize('audit_phase',[1,2,3])
+def test_each_fence_audit_failure_prevents_certificate(audit_phase):
+    m=module();f,r,d=fixture();host_calls=[]
+    class Failed(DB):
+        def query_json(self,sql):
+            if self.tx==audit_phase and '-audit' in sql:return {'healthy':False}
+            return super().query_json(sql)
+    class CheckedHost(Host):
+        def inspect_runtimes(self,*args,**kwargs):
+            host_calls.append(True);return super().inspect_runtimes(*args,**kwargs)
+    db=Failed(f,r)
+    result=m.publish(db,CheckedHost([d]),account_id='default',start_ms=1767225600001,end_ms=1767225601001,
+        clock=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc))
+    assert result==dict(status='BLOCKED_DATA',reason='catalog_audit_failed')
+    assert not any("'protocol_window'" in sql for k,sql in db.calls if k=='execute')
+    if audit_phase==1:assert not host_calls
+
+
+def test_observation_counts_cover_exact_all_time_scope_and_quote_account():
+    m=module();f,r,_=fixture();db=DB(f,r)
+    m._observation_counts(db,"a'quote")
+    sql=db.calls[-1][1]
+    assert sql.count('count(*)')==3 and "kind='capture_boundary'" in sql
+    for table in ('entry_activity_source_fact','entry_protocol_runtime_admission','entry_protocol_runtime_event'):
+        assert table in sql
+    assert "E'a''quote'" in sql
+    assert not any(term in sql.lower() for term in ('max(', 'limit', 'cutoff', 'event_time', 'observed_at', 'admitted_at'))
+
+
+def test_invalid_latest_cursor_never_falls_back_to_older_valid_window(monkeypatch):
+    m=module();f,r,d=fixture()
+    proof=m.build_certificate(f,r,account_id='default',boundary_id=1,start_ms=1767225600001,end_ms=1767225610000,cutoff_ms=1767225780000)
+    f.append(dict(id=2,account_id='default',kind='protocol_window',created_by='entry_protocol_reviewer',observed_at='2026-01-01T00:03:00Z',payload=proof))
+    f.append(dict(f[-1],id=3,payload=dict(proof,end_ms=1767225630000)))
+    original=m._certificate.validate_certificate;calls=[]
+    def checked(fact,*args):
+        calls.append(fact['id']);return original(fact,*args)
+    monkeypatch.setattr(m._certificate,'validate_certificate',checked)
+    with pytest.raises(ValueError,match='previous_certificate_drift'):
+        m._auto_bounds(dict(facts=f,runtime=r),f[0],'default',1767229380000)
+    assert calls==[3]

@@ -8,9 +8,14 @@ underlying contention in place.
 
 The publisher now uses three transactions:
 
-1. Observe the actual process lifecycle and commit its evidence.
-2. Acquire the account fence, audit runtime and append-only constraints, and read
-   one complete input snapshot. Commit before validating or building proofs.
+1. Read the complete observation snapshot in one MVCC statement outside the
+   account fence. Inside the first transaction, audit constraints and compare
+   exact counts of boundaries, admissions and events. On drift, retry before
+   inspecting Docker. Otherwise obtain a fresh database clock, observe the
+   actual process lifecycle and commit its evidence.
+2. Acquire the account fence and audit runtime and append-only constraints.
+   Commit, then read one complete input snapshot in a single MVCC statement
+   outside the fence before validating or building proofs.
 3. Reacquire the same fence, repeat both audits, and compare the counts of all
    five input sets with the captured arrays. Insert only if every count matches.
 
@@ -27,8 +32,19 @@ same outer account fence through their actual commit. The legacy initializer is
 permitted only before a protocol capture boundary exists. Arbitrary SQL writers
 outside that contract are not supported. Real PostgreSQL tests cover each input
 set, lower identifiers, contrary observations, writer blocking and immutable
-UPDATE/DELETE/TRUNCATE protection. Snapshot SQL and decoding still hold the fence;
-moving proof CPU outside it does not make the entire operation lock-free.
+UPDATE/DELETE/TRUNCATE protection. The count and audit queries still hold the
+fence. Full JSON snapshot SQL and
+decoding now run outside it as well; Docker observation and evidence appends
+remain serialized inside the first transaction.
+
+The automatic scheduling cursor fully validates the unique latest certificate
+for the current eligible generation on every call. An invalid latest certificate
+or ambiguous maximum end blocks publication; it never falls back to an older
+one. Old certificates are not inputs to a new interval proof. Readers still
+validate each requested historical interval independently, and the new proof
+still receives every raw late negative observation. Selecting a cursor therefore
+does not certify all earlier history. This avoids repeating an ever-growing
+number of identical full-prefix replays every 30 seconds.
 
 Equity validation builds one owned-fill replay context per invocation. It binds
 to strict source types, the account, temporal parameters and Decimal settings,
