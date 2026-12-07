@@ -188,3 +188,17 @@ def test_collector_idle_keeps_existing_idle_guard_before_checking_external_write
 def test_profile_does_not_accept_unknown_top_level_changes():
     module=load();doc=plan(module);doc['runtime_override']={'privileged':True}
     with pytest.raises(module.ReleaseError):module.validate_plan(doc)
+
+
+def test_watermark_collector_uses_exact_current_hrs_repository_without_relaxing_base():
+    module=load()
+    assert module.TARGETS['execution-facts'][2]=='ghcr.io/bearflower/trading-hrs'
+    assert module.DIAGNOSTIC_SCOPE['execution-facts'][2]=='ghcr.io/bearflower/trading-execution-facts'
+    doc=plan(module);row=next(r for r in doc['targets'] if r['name']=='execution-facts')
+    module.validate_plan(doc)
+    row['base']='ghcr.io/bearflower/trading-execution-facts@'+row['old_image']
+    with pytest.raises(module.ReleaseError,match='base'):module.validate_plan(doc)
+    row['repository']='ghcr.io/bearflower/trading-execution-facts'
+    with pytest.raises(module.ReleaseError,match='source scope'):module.validate_plan(doc)
+    module.use_collector_diagnostics_plan()
+    assert module.TARGETS['execution-facts'][2]=='ghcr.io/bearflower/trading-execution-facts'

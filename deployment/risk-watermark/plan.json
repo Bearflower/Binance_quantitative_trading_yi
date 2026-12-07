@@ -26,10 +26,10 @@
     {
       "name": "execution-facts",
       "container": "trading_system-execution-facts",
-      "old_id": "6133cf8af0f75c93f42c500b8d07482f0ee90a6814d21736ff0728da89c9f828",
-      "old_image": "sha256:f6bc6263b6900e5945cbcbb7f5949587b009c341a14a6abc71f6b2cb87d2546b",
-      "base": "ghcr.io/bearflower/trading-execution-facts@sha256:f6bc6263b6900e5945cbcbb7f5949587b009c341a14a6abc71f6b2cb87d2546b",
-      "repository": "ghcr.io/bearflower/trading-execution-facts",
+      "old_id": "76a421acb30f038ec7ec01ea5717934815c430dd0966ad9eb42676c415bf8baf",
+      "old_image": "sha256:42eeaa586d5b5ef602f96051166f45ecefbaf7963fbb08dbbe06651cad18eb51",
+      "base": "ghcr.io/bearflower/trading-hrs@sha256:42eeaa586d5b5ef602f96051166f45ecefbaf7963fbb08dbbe06651cad18eb51",
+      "repository": "ghcr.io/bearflower/trading-hrs",
       "files": [
         "scripts/collect_execution_facts.py",
         "scripts/continuous_execution_facts.py"

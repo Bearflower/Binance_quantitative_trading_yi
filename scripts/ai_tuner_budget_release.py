@@ -159,8 +159,12 @@ def use_risk_watermark_plan():
     ai = ('ai_tuner/monitor/evidence_jobs.py', 'ai_tuner/monitor/risk_incidents.py')
     collector = ('scripts/collect_execution_facts.py', RISK_WATERMARK_NEW_FILE)
     scopes = {'ai-tuner': ai, 'execution-facts': collector, 'hrs': ai + collector}
-    TARGETS = {name: (DIAGNOSTIC_SCOPE[name][0], paths, DIAGNOSTIC_SCOPE[name][2])
-               for name, paths in scopes.items()}
+    # The reviewed parallel release moved the collector onto the HRS image.
+    # Keep base and output in that exact repository for this profile only; tags
+    # include target name, so its two-file overlay cannot collide with HRS's four.
+    TARGETS = {name: (DIAGNOSTIC_SCOPE[name][0], paths,
+                     'ghcr.io/bearflower/trading-hrs' if name == 'execution-facts'
+                     else DIAGNOSTIC_SCOPE[name][2]) for name, paths in scopes.items()}
     PLAN_PATH = RISK_WATERMARK_PLAN
     BUNDLE_FILES = (str(PLAN_PATH), 'scripts/ai_tuner_budget_release.py', *ai, *collector, *AUDIT_FILES,
                    'deployment/daily-dec5/activate.py', 'deployment/ai-tuner-risk-alerts/activate.py',
