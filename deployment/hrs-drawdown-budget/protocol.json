@@ -126,6 +126,13 @@
         "/root/trading_system/.releases/ledger-risk-remediation-20261104/d77c232881d75f65ae13ee4fcad33946b6c8413a/images.json"
       ]
     },
+    "trading_system-grid": {
+      "files": [
+        ""
+      ],
+      "hashes": {},
+      "missing": []
+    },
     "trading_system-grid-dashboard-exporter": {
       "files": [
         "/root/trading_system/.releases/grid-incident-9d9e716a/grid-dashboard-exporter-images.yml",
@@ -172,6 +179,20 @@
         "/root/trading_system/.releases/grid-risk-dec05/grid-executor-images.yml": "095d495e16c3b4898d2799139ca93ad39a7ab8e45ca828ecc523d8221f41dcba",
         "/root/trading_system/.releases/grid-startup-2aa01844/grid-executor-images.yml": "0f4dc217b81c1740b346c9eac796b168361b14e00a665ca9b53d846a00d7b795"
       },
+      "missing": []
+    },
+    "trading_system-grid-notifier": {
+      "files": [
+        ""
+      ],
+      "hashes": {},
+      "missing": []
+    },
+    "trading_system-grid-pg-projector": {
+      "files": [
+        ""
+      ],
+      "hashes": {},
       "missing": []
     },
     "trading_system-grid-realtime": {
