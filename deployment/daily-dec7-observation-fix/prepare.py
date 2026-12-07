@@ -1,4 +1,4 @@
-"""仅以已验收 f7 HRS 镜像覆盖调用侧修复与安全诊断，不重建其他服务。"""
+"""仅以实际已验收 drawdown HRS 镜像覆盖三份本任务源码，继承全部风险保护。"""
 import hashlib
 import json
 import os
@@ -7,8 +7,13 @@ import re
 import shutil
 
 BUNDLE = Path(__file__).resolve().parents[2]
-FILES = {'scripts/hrs_entry_protocol_host.py', 'ai_tuner/ops/hrs_observation.py'}
-PREDECESSOR = 'f7e3196cc31a79341f06b7f55a6f2e621c1618cd'
+SHIM = 'deployment/daily-dec7-observation-fix/legacy_report_entry.py'
+FILES = {'scripts/hrs_entry_protocol_host.py', 'ai_tuner/ops/hrs_observation.py', SHIM}
+PREDECESSOR = 'cd34e3cb82b752a4acfc8dac76966fc508d0cf6f'
+PREDECESSOR_STATE = 'hrs-drawdown-budget-' + PREDECESSOR + '-forward-3'
+HOST_TARGET = '/root/trading_system/.deploy_tmp/diagnostics-f7e3196cc31a79341f06b7f55a6f2e621c1618cd'
+FOREIGN_FILES = {'shared/entry_risk_policy.py','strategies/hrs/drawdown_budget.py','strategies/hrs/drawdown_entry_budget.py',
+                 'strategies/hrs/equity_service.py','strategies/hrs/risk_budget.py','strategies/hrs/strategy.py'}
 
 
 def validate_plan(plan):
@@ -18,22 +23,42 @@ def validate_plan(plan):
     services = plan['services']
     require(len(services) == 1 and services[0]['name'] == 'hrs', 'exact single HRS scope required')
     spec = services[0]
-    require(spec['container'] == 'trading_system-hrs' and set(spec['files']) == FILES, 'exact HRS two-file overlay required')
+    require(spec['container'] == 'trading_system-hrs' and set(spec['files']) == FILES, 'exact HRS three-file overlay required')
     require(bool(re.fullmatch('ghcr.io/bearflower/trading-hrs@sha256:[a-f0-9]{64}', spec['base_image'])), 'immutable HRS base required')
-    require(all(isinstance(v, str) and re.fullmatch('[a-f0-9]{64}', v) for v in spec['files'].values()), 'exact predecessor SHA required')
+    require(spec['files'][SHIM] is None and all(isinstance(v, str) and re.fullmatch('[a-f0-9]{64}', v) for p, v in spec['files'].items() if p != SHIM), 'exact predecessor SHA required')
     baseline = json.loads((BUNDLE/'deployment/daily-dec7-cap-followup/plan.json').read_text())['services'][1]
     expected = {**baseline['guard_files'], 'services/market_cap/assets.json':'4679656b4bdf44682c58fe3b5ae5e7bb64bfe671f0dec29d11440b00be797550',
                 'scripts/hrs_entry_protocol_publish.py':'96c78a31f2ea91437eeb3d638dee624a1e38a15dea68c28b73f9ad3f0d048ccc'}
-    require(spec['guard_files'] == expected and len(expected) == 29, 'preserved HRS guards changed')
+    require(set(plan['foreign_changed_files']) == FOREIGN_FILES and all(re.fullmatch('[a-f0-9]{64}', v) for v in plan['foreign_changed_files'].values()), 'exact reviewed drawdown source scope required')
+    expected.update(plan['foreign_changed_files'])
+    require(spec['guard_files'] == expected and len(expected) == 32, 'exact inherited HRS 32-guard union changed')
     require(spec['readonly_files_sha256'] == baseline['readonly_files_sha256'], 'readonly HRS profile changed')
-    require(plan['predecessor_release'] == PREDECESSOR and re.fullmatch('[a-f0-9]{64}', plan['predecessor_receipt_sha256']), 'verified f7 predecessor required')
+    require(plan['predecessor_release'] == PREDECESSOR and plan['predecessor_state'] == PREDECESSOR_STATE
+            and re.fullmatch('[a-f0-9]{64}', plan['predecessor_receipt_sha256']), 'actual verified drawdown predecessor required')
+    require(len(plan['predecessor_consumer_receipts']) == len(plan['predecessor_services']) == 20
+            and set(plan['predecessor_consumer_receipts']) == {r['name']+'-verified.json' for r in plan['predecessor_services']}
+            and all(re.fullmatch('[a-f0-9]{64}', v) for v in plan['predecessor_consumer_receipts'].values()), 'complete twenty-consumer receipt inventory required')
+    pins = plan['active_pin_contract']
+    require(pins['drawdown_source'] == PREDECESSOR and pins['active_pin_hashes'].get('hrs-drawdown-budget-active.json') == plan['predecessor_receipt_sha256']
+            and all(re.fullmatch('[a-f0-9]{64}', v) for v in pins['active_pin_hashes'].values()), 'active drawdown pin identity changed')
+    protocol = plan['protocol']
+    from strategies.hrs.entry_protocol_contract import GUARD_FILES
+    require(set(protocol['guard_files']) == set(GUARD_FILES) and len(protocol['guard_files']) == 11 and all(expected.get(p) == v for p,v in protocol['guard_files'].items())
+            and protocol['account_id'] == 'default' and re.fullmatch('[a-f0-9]{64}', protocol['profile_hash'])
+            and re.fullmatch('[a-f0-9]{64}', protocol['baseline_digest']), 'protocol eleven guards must remain separate and unchanged')
+    require(plan['risk_state']['allowed'] is False and plan['risk_state']['rolling_latched'] is True, 'inherited drawdown refusal must remain latched')
     host = plan['host_diagnostics']
     require(set(host['files']) == {'scripts/hrs_entry_protocol_host.py'}, 'single diagnostic host file required')
     require(host['current'] == '/root/trading_system/.ops/hrs-entry-protocol/current'
-            and host['expected_target'] == '/root/trading_system/.deploy_tmp/diagnostics-' + PREDECESSOR
+            and host['expected_target'] == HOST_TARGET
             and host['destination_parent'] == '/root/trading_system/.deploy_tmp', 'host path scope changed')
     require(host['observation'] == dict(path='/root/trading_system/ai_tuner/ops/hrs_observation.py',
             sha256=spec['files']['ai_tuner/ops/hrs_observation.py'], mode=420, uid=0, gid=0), 'observation host scope changed')
+    legacy = host['legacy_report']
+    require(legacy['path'] == '/root/trading_system/.releases/hrs-mode-report/fba781ac7bdceae3834801ce0d92e7ad427ce157/release/hrs-observer/activate.py'
+            and legacy['sha256'] == '45c03781608b5adc490304fb9c005ea6eb96905cd01ec2c82ba4ad89ce39387c'
+            and legacy['sidecar'] == str(Path(legacy['path']).with_name('activate.legacy-'+legacy['sha256']+'.py'))
+            and (legacy['mode'],legacy['uid'],legacy['gid']) == (436,0,0), 'legacy host entry scope changed')
 
 def prepare(root, output, plan, env):
     validate_plan(plan)

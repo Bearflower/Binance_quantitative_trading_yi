@@ -1,11 +1,13 @@
 """单 HRS 调用侧修复，旧负证据保留，真实只读报告纳入发布连续验收。"""
 import hashlib
+import fcntl
 import importlib.util
 import json
 from pathlib import Path
 import sys
 import time
 
+REPORTING_LOCK = Path('/run/lock/trading-morning-reporting.lock')
 BUNDLE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BUNDLE))
 
@@ -22,43 +24,90 @@ def require(value, message):
 
 
 def verify_receipt(root, plan):
-    folder = root/'.releases'/('daily-dec7-cap-followup-' + plan['predecessor_release'])
-    require(not (folder/'rollback.json').exists() and not (folder/'pre-rollback-verification.json').exists(), 'predecessor rolled back')
+    folder = root/'.releases'/plan['predecessor_state']
+    require(not any((folder/name).exists() for name in ('blocked.json','pre-failure-verification.json','rollback.json','pre-rollback-verification.json')), 'drawdown predecessor did not complete cleanly')
     raw = (folder/'verified.json').read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == plan['predecessor_receipt_sha256'], 'verified f7 receipt drift')
+    require(hashlib.sha256(raw).hexdigest() == plan['predecessor_receipt_sha256'], 'verified drawdown receipt drift')
     receipt = json.loads(raw)
-    require(receipt.get('source') == plan['predecessor_release'] and len(receipt.get('services', [])) == 2,
-            'complete f7 predecessor receipt required')
-    actual = [dict(name=r['name'], id=r['new_id'], image=r['image'], started_at=r['started_at'], files=r['files']) for r in receipt['services']]
-    require(actual == plan['predecessor_services'], 'f7 predecessor identities or sources changed')
-    for spec in plan['services']:
-        row = next(r for r in receipt['services'] if r['name'] == spec['container'])
-        require((row['new_id'], row['image'], row['started_at']) == (spec['id'], spec['base_image'], spec['started_at']),
-                'HRS target is not the verified f7 predecessor')
-        expected = {**spec['guard_files'], **spec['files']}
-        require(all(expected.get(path) == sha for path, sha in row['files'].items()), 'published f7 HRS source drift')
+    require(receipt.get('source_sha') == plan['predecessor_release'] and receipt.get('status') == 'active'
+            and receipt.get('state') == str(folder) and len(receipt.get('containers', [])) == 20,
+            'complete active twenty-consumer predecessor required')
+    actual = []
+    for name, expected in sorted(plan['predecessor_consumer_receipts'].items()):
+        path = folder/name
+        require(path.is_file() and not path.is_symlink(), 'consumer receipt type drift')
+        data = path.read_bytes()
+        require(hashlib.sha256(data).hexdigest() == expected, 'consumer receipt digest drift')
+        row = json.loads(data)
+        require(dict(line.split('=',1) for line in row['version'].splitlines()) == plan['predecessor_ci'], 'foreign consumer CI identity drift')
+        actual.append(dict(name=name.removesuffix('-verified.json'), id=row['container_id'], image=row['image'], started_at=row['started_at'], files=row['hashes']))
+    require(actual == plan['predecessor_services'] and len({r['id'] for r in actual}) == 20
+            and {r['id'] for r in actual} == set(receipt['containers']), 'complete foreign consumer identities changed')
+    spec, = plan['services']
+    row = next(r for r in actual if r['name'] == spec['container'])
+    require((row['id'],row['image'],row['started_at']) == (spec['id'],spec['base_image'],spec['started_at']), 'HRS target is not the verified foreign predecessor')
+    require(row['files'] == plan['foreign_changed_files'] and all(spec['guard_files'].get(p) == h for p,h in row['files'].items()), 'foreign HRS risk source preservation changed')
     return receipt
 
 
 def run_observation(driver, state, index):
-    code = """import importlib.util,json,sys,datetime
+    ops_sha = hashlib.sha256((BUNDLE/'ai_tuner/ops/hrs_observation.py').read_bytes()).hexdigest()
+    shim_sha = hashlib.sha256((BUNDLE/'deployment/daily-dec7-observation-fix/legacy_report_entry.py').read_bytes()).hexdigest()
+    code = """import importlib.util,json,sys,datetime,hashlib
+from pathlib import Path
 sys.path.insert(0,'/root/trading_system')
 spec=importlib.util.spec_from_file_location('release_observation_runner','/root/inspection/morning-reporting/runner.py')
 runner=importlib.util.module_from_spec(spec);spec.loader.exec_module(runner)
 module=runner.configure_observation('hrs_observation')
-report=module.read_mode_report(datetime.datetime.now(datetime.timezone.utc))
-assert isinstance(report,dict) and set(report['modes'])=={'standard','emm','semi_emm','lv_rm','unknown'}
-print(json.dumps(dict(ok=True,mode_count=len(report['modes']),report='configured_readonly_mode_report')))
-"""
-    proof = json.loads(driver.run('python3', '-B', '-c', code, timeout=120))
-    require(proof == dict(ok=True, mode_count=5, report='configured_readonly_mode_report'), 'configured readonly observation report failed')
+assert hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()==OPS_SHA
+folder=Path('/root/trading_system/.releases/hrs-mode-report/fba781ac7bdceae3834801ce0d92e7ad427ce157')
+helper=folder/'release/hrs-observer/activate.py'
+assert hashlib.sha256(helper.read_bytes()).hexdigest()==SHIM_SHA
+now=datetime.datetime.now(datetime.timezone.utc)
+start=(now-datetime.timedelta(days=7)).isoformat();end=now.isoformat()
+def safe(report):
+ assert isinstance(report,dict) and set(report['modes'])=={'standard','emm','semi_emm','lv_rm','unknown'}
+ canonical=json.loads(module.output(['docker','exec','trading_system-hrs-acceptance','cat','/app/logs/hrs-acceptance.json']))
+ assert canonical.get('account_id')=='default' and canonical.get('database_snapshot_coherent') is True
+ text,issues=module.canonical_modes(report,canonical,datetime.datetime.now(datetime.timezone.utc))
+ return dict(mode_count=5,canonical_guard_exercised=True,canonical_issue_count=len(issues),account_id=report['account_id'],
+  generated_at=report['generated_at'],start_inclusive=report['start_inclusive'],end_exclusive=report['end_exclusive'],
+  sealed_source_sha256=module.REPORT_PACKET_HASHES['mode_report.py'],report_runtime_id=module.REPORT_RUNTIME_ID,
+  report_runtime_started_at=module.REPORT_RUNTIME_STARTED_AT,report_runtime_image=module.REPORT_RUNTIME_IMAGE)
+daily=safe(module.read_mode_report(now))
+legacy=safe(json.loads(module.output(['python3','-B',str(helper),str(folder),module.REPORT_PACKET_REVISION,
+ '--report-start',start,'--report-end',end],timeout=135)))
+assert legacy['start_inclusive']==start and legacy['end_exclusive']==end
+print(json.dumps(dict(report='configured_and_official_readonly_mode_reports',daily=daily,legacy=legacy)))
+""".replace('OPS_SHA', repr(ops_sha)).replace('SHIM_SHA', repr(shim_sha))
+    proof = json.loads(driver.run('python3', '-B', '-c', code, timeout=240))
+    require(proof.get('report') == 'configured_and_official_readonly_mode_reports' and all(
+            proof.get(kind, {}).get('mode_count') == 5 and proof[kind].get('canonical_guard_exercised') is True
+            for kind in ('daily', 'legacy')), 'configured or official readonly report evidence missing')
     driver.write_private(state/('observation-report-' + str(index) + '.json'), proof)
 
-def observe_generation(driver, ident, state):
+
+def protocol_check(driver, state, contract):
+    proof = json.loads(driver.run('python3', '-B', str(BUNDLE/'deployment/daily-dec7-observation-fix/evidence.py'),
+        input_text=json.dumps(dict(check='protocol', protocol=contract['protocol'])), timeout=60))
+    require(proof['protocol']['profile_hash'] == contract['protocol']['profile_hash'], 'frozen profile readback drift')
+    driver.write_private(state/'protocol-before.json', proof)
+
+
+def generation_evidence(driver, ident, state, contract):
+    proof = json.loads(driver.run('python3', '-B', str(BUNDLE/'deployment/daily-dec7-observation-fix/evidence.py'),
+        input_text=json.dumps(dict(container_id=ident, protocol=contract['protocol'], risk_state=contract['risk_state'])), timeout=120))
+    require(proof['certificate']['container_id'] == ident and proof['certificate']['profile_hash'] == contract['protocol']['profile_hash']
+            and proof['equity']['allowed'] is contract['risk_state']['allowed'], 'new generation evidence identity drift')
+    driver.write_private(state/'generation-settled-evidence.json', proof)
+    return proof
+
+
+def observe_generation(driver, ident, state, *, contract=None):
     """发布验收窗口内绑定同一新进程及代，负证据立即交给统一回退。"""
     require(len(ident) == 64 and all(c in '0123456789abcdef' for c in ident), 'invalid generation runtime identity')
     sql = """BEGIN READ ONLY;
-SELECT json_build_object('generation',a.generation,'profile_hash',a.profile_hash,
+SELECT json_build_object('generation',a.generation,'profile_hash',a.profile_hash,'slot',a.slot_id,
  'boots',(SELECT count(*) FROM trading.entry_protocol_boot_claim b WHERE b.account_id=a.account_id AND b.slot_id=a.slot_id AND b.generation=a.generation),
  'event_time',(SELECT max(e.event_time) FROM trading.entry_protocol_runtime_event e WHERE e.account_id=a.account_id AND e.slot_id=a.slot_id AND e.generation=a.generation AND kind='observed'),
  'observed',(SELECT count(*) FROM trading.entry_protocol_runtime_event e WHERE e.account_id=a.account_id AND e.slot_id=a.slot_id AND e.generation=a.generation AND kind='observed'),
@@ -86,6 +135,8 @@ FROM trading.entry_protocol_runtime_admission a WHERE a.container_id='""" + iden
         row = rows[0]
         require(row['boots'] == 1 and row['negative'] == 0 and row['observed'] >= 2,
                 'new HRS generation produced negative or missing continuity evidence')
+        if contract is not None:
+            require(row['profile_hash'] == contract['protocol']['profile_hash'] and row['slot'] == contract['protocol']['slot'], 'new generation left frozen protocol')
         elapsed = time.monotonic() - started
         if not samples:
             last_progress = time.monotonic()
@@ -98,21 +149,39 @@ FROM trading.entry_protocol_runtime_admission a WHERE a.container_id='""" + iden
         samples.append(dict(row, elapsed_seconds=round(elapsed, 3)))
         if elapsed >= 600:
             require(row['observed'] > samples[0]['observed'], 'new HRS observations did not advance')
+            if contract is not None:
+                evidence = generation_evidence(driver, ident, state, contract)
+                require(evidence['certificate']['generation'] == row['generation'], 'certificate generation differs from observed boot')
+                tail_raw = driver.run('docker', 'exec', '-i', 'trading_system-postgres', 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1',
+                    '-U', 'trading_migration_admin', '-d', 'trading_platform', input_text=sql)
+                tail = [json.loads(line) for line in tail_raw.splitlines() if line.startswith('{')]
+                require(len(tail) == 1 and tail[0]['negative'] == 0 and tail[0]['boots'] == 1
+                        and tail[0]['generation'] == row['generation'] and tail[0]['profile_hash'] == row['profile_hash']
+                        and tail[0]['slot'] == row['slot'] and tail[0]['observed'] >= row['observed'], 'late HRS generation evidence drift')
+                live = driver.inspect(ident)
+                require(live['Id'] == ident and live['State']['StartedAt'] == boot and live['RestartCount'] == 0
+                        and live['State']['Running'] and not live['State']['OOMKilled']
+                        and live['State']['Health']['Status'] == 'healthy', 'HRS runtime changed during certificate verification')
+                samples.append(dict(tail[0], elapsed_seconds=round(time.monotonic()-started, 3)))
             driver.write_private(state/'hrs-continuity-10min.json', dict(container_id=ident, started_at=boot,
                                  duration_seconds=elapsed, samples=samples, observation_reports=reports))
             return
         time.sleep(min(30, 600 - elapsed))
 
 
-def configure_driver(driver, day5, plan, source):
+def configure_driver(driver, day5, plan, source, image):
     rules = load('deployment/daily-dec7/business.py', 'observation_fix_mount_rules')
     state = driver.ROOT/'.releases'/('daily-dec7-observation-fix-' + source)
     driver.PLAN_RELATIVE = 'deployment/daily-dec7-observation-fix/plan.json'
     driver.STATE_PREFIX = 'daily-dec7-observation-fix-'
     host = load('deployment/daily-dec7-observation-fix/install_host.py', 'observation_fix_host')
     host_state = {}
+    pin_rules = load('deployment/daily-dec7-observation-fix/pins.py', 'observation_pin_rules')
+    continuation = {}
     original_stop = getattr(driver, 'before_stop', lambda row: None)
     def before_stop(row):
+        pin_rules.freeze(driver.ROOT, plan['active_pin_contract'])
+        protocol_check(driver, state, plan)
         if 'receipt' not in host_state:
             host_state['receipt'] = host.stage(BUNDLE, plan['host_diagnostics'], source, state)
             host.activate(host_state['receipt'])
@@ -123,11 +192,14 @@ def configure_driver(driver, day5, plan, source):
 
     def verify(old, spec):
         # 在三把部署锁内复核完整 f7 发布凭据，再允许停止唯一 HRS 目标。
+        pin_rules.freeze(driver.ROOT, plan['active_pin_contract'])
         verify_receipt(driver.ROOT, plan)
-        for prior in plan['predecessor_services']:
-            if prior['name'] != spec['container']:
-                current = driver.inspect(prior['name'])
-                require(current['Id'] == prior['id'] and current['State']['StartedAt'] == prior['started_at'] and current['State']['Running'], 'protected f7 market-cap predecessor changed')
+        for name, prior in plan.get('protected_predecessors', {}).items():
+            current = driver.inspect(name)
+            require(current['Id'] == prior['id'] and current['State']['StartedAt'] == prior['started_at']
+                    and current['Image'] == prior['image_id'] and current['State']['Running'], 'reviewed protected runtime changed')
+            if prior.get('files'):
+                require(driver.sources(prior['id'], prior['files']) == prior['files'], 'protected runtime source changed')
         day5.check_predecessor(old, spec)
         original(old, spec)
         driver.require(old['State']['StartedAt'] == spec['started_at'], 'predecessor process restarted')
@@ -136,6 +208,7 @@ def configure_driver(driver, day5, plan, source):
 
     def candidate(body, old, spec, metadata, source):
         rules.verify_mounts(body, spec)
+        continuation['proof'] = pin_rules.stage(driver, state, source, image, plan['active_pin_contract'])
         return body
     driver.prepare_candidate = candidate
 
@@ -144,7 +217,7 @@ def configure_driver(driver, day5, plan, source):
         driver.require(driver.sources(row['new_id'], spec['guard_files']) == spec['guard_files'], 'preserved runtime guard drift')
         if spec['name'] == 'hrs':
             day5.generation(driver, row['new_id'], state)
-            observe_generation(driver, row['new_id'], state)
+            observe_generation(driver, row['new_id'], state, contract=plan)
             return
     driver.verify_business = business
 
@@ -159,11 +232,24 @@ def configure_driver(driver, day5, plan, source):
         return original_registry(value)
     driver.registry_check = registry
     retire = driver.register_retirements
-    driver.register_retirements = lambda rows, state, success: retire(
-        rows if success else [r for r in rows if not r.get('removed_unused_candidate')], state, success)
+    def retire_with_pin(rows, state, success):
+        result = retire(rows if success else [r for r in rows if not r.get('removed_unused_candidate')], state, success)
+        if success:
+            continuation['proof'].update(state=str(state), containers=[r['new_id'] for r in rows],
+                protocol=dict(capture_boundary_id=plan['protocol']['boundary_id'], profile_hash=plan['protocol']['profile_hash'],
+                              baseline_digest=plan['protocol']['baseline_digest'], slot=plan['protocol']['slot']),
+                services=[dict(name=r['spec']['container'],id=r['new_id'],image=r['image'],started_at=r['started_at'],files=r['expected'],version=r['version']) for r in rows])
+            pin_rules.commit(driver, continuation['proof'], plan['active_pin_contract'])
+        return result
+    driver.register_retirements = retire_with_pin
     def rollback(rows, activated, state, source):
         driver._rollback_rows = rows
         failures = []
+        if 'proof' in continuation:
+            try:
+                pin_rules.rollback(driver, continuation['proof'], plan['active_pin_contract'])
+            except Exception as exc:
+                failures.append(dict(component='scoped-active-pin', error_type=type(exc).__name__, error=str(exc)))
         if 'receipt' in host_state:
             try:
                 host.rollback(host_state['receipt'])
@@ -180,11 +266,15 @@ def main():
     images = json.loads(images_json)
     require(set(images) == {'hrs'}, 'exact single HRS scope required')
     plan = json.loads((BUNDLE/'deployment/daily-dec7-observation-fix/plan.json').read_text())
+    require(all(key in plan for key in ('active_pin_contract', 'protocol', 'risk_state')), 'actual foreign successor pins/profile/risk snapshot required before activation')
     load('deployment/daily-dec7-observation-fix/prepare.py', 'observation_fix_prepare').validate_plan(plan)
     day5 = load('deployment/daily-dec5/activate.py', 'observation_fix_daily5')
-    driver = configure_driver(day5.load_driver(), day5, plan, source)
+    driver = configure_driver(day5.load_driver(), day5, plan, source, images['hrs'])
     sys.argv = [sys.argv[0], source, images['hrs'], images['hrs'], number, run_id, attempt]
-    driver.main(images=images)
+    # 沿用晨报 runner 的顺序：先报表锁，再由 driver 取三把部署锁；覆盖完整验收及回退。
+    with REPORTING_LOCK.open('a') as reporting_lock:
+        fcntl.flock(reporting_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        driver.main(images=images)
 
 
 if __name__ == '__main__':

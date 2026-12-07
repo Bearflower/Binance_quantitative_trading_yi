@@ -99,7 +99,8 @@ def stage(bundle, plan, source, state):
             stream.write((Path(bundle)/OBSERVATION).read_bytes())
         next_source.chmod(0o600)
         check_observation(observation, observation['sha256'])
-        return dict(observation=dict(observation, backup=str(backup), next_source=str(next_source),
+        legacy = stage_legacy(bundle, plan['legacy_report'], state) if 'legacy_report' in plan else None
+        return dict(legacy_report=legacy, observation=dict(observation, backup=str(backup), next_source=str(next_source),
                     next_sha256=hashlib.sha256(next_source.read_bytes()).hexdigest()), current=current, old_target=old, new_target=str(candidate),
                     old_digest=plan['tree_sha256'], new_digest=tree_digest(expected),
                     files={p:expected[p]['sha256'] for p in SCRIPTS})
@@ -146,14 +147,75 @@ def replace_observation(spec, expected, source, desired):
         temporary.unlink(missing_ok=True)
 
 
+def check_sidecar(spec):
+    path = Path(spec['sidecar'])
+    require(path.is_file() and not path.is_symlink(), 'legacy sealed sidecar unavailable')
+    info = path.stat()
+    require(info.st_uid == spec['uid'] and info.st_gid == spec['gid'] and not stat.S_IMODE(info.st_mode) & 0o002
+            and hashlib.sha256(path.read_bytes()).hexdigest() == spec['sha256'], 'legacy sealed sidecar drift')
+
+
+def stage_legacy(bundle, spec, state):
+    check_observation(spec, spec['sha256'])
+    helper = Path(spec['path'])
+    sidecar = helper.with_name('activate.legacy-' + spec['sha256'] + '.py')
+    require(str(sidecar) == spec['sidecar'], 'legacy sidecar path scope changed')
+    if sidecar.exists() or sidecar.is_symlink():
+        check_sidecar(spec)
+    source = Path(bundle)/'deployment/daily-dec7-observation-fix/legacy_report_entry.py'
+    compile(source.read_bytes(), str(source), 'exec')
+    backup = Path(state)/'legacy-helper-before.py'
+    with backup.open('xb') as stream:
+        stream.write(helper.read_bytes())
+    backup.chmod(0o600)
+    require(hashlib.sha256(backup.read_bytes()).hexdigest() == spec['sha256'], 'legacy helper backup drift')
+    staged = Path(state)/'legacy-helper-next.py'
+    with staged.open('xb') as stream:
+        stream.write(source.read_bytes())
+    staged.chmod(0o600)
+    return dict(spec, backup=str(backup), next_source=str(staged), next_sha256=hashlib.sha256(staged.read_bytes()).hexdigest(), sidecar_created=False)
+
+
+def ensure_sidecar(spec):
+    target = Path(spec['sidecar'])
+    if target.exists() or target.is_symlink():
+        check_sidecar(spec)
+        return
+    data = Path(spec['backup']).read_bytes()
+    require(hashlib.sha256(data).hexdigest() == spec['sha256'], 'legacy sealed backup drift')
+    # 不覆盖已存在的封存副本；只记录本次真实创建的文件。
+    with target.open('xb') as stream:
+        spec['sidecar_created'] = True
+        stream.write(data)
+        os.fchmod(stream.fileno(), spec['mode'])
+        if (target.stat().st_uid, target.stat().st_gid) != (spec['uid'], spec['gid']):
+            os.fchown(stream.fileno(), spec['uid'], spec['gid'])
+        stream.flush()
+        os.fsync(stream.fileno())
+    check_sidecar(spec)
+
+
+def current_version(spec):
+    actual = hashlib.sha256(Path(spec['path']).read_bytes()).hexdigest()
+    require(actual in (spec['sha256'], spec['next_sha256']), 'host source rollback CAS drift')
+    check_observation(spec, actual)
+    return actual
+
+
 def activate(receipt):
     check_tree(receipt['old_target'], receipt['old_digest'])
     check_tree(receipt['new_target'], receipt['new_digest'])
     check_link(receipt['current'], receipt['old_target'])
-    ops = receipt['observation']
+    ops, legacy = receipt['observation'], receipt.get('legacy_report')
     check_observation(ops, ops['sha256'])
+    if legacy:
+        check_observation(legacy, legacy['sha256'])
     try:
+        if legacy:
+            ensure_sidecar(legacy)
         replace_observation(ops, ops['sha256'], ops['next_source'], ops['next_sha256'])
+        if legacy:
+            replace_observation(legacy, legacy['sha256'], legacy['next_source'], legacy['next_sha256'])
         swap(receipt['current'], receipt['old_target'], receipt['new_target'])
     except BaseException:
         rollback(receipt)
@@ -165,11 +227,19 @@ def rollback(receipt):
     current = Path(receipt['current'])
     require(current.is_symlink() and os.readlink(current) in (receipt['old_target'], receipt['new_target']),
             'host current symlink CAS drift')
-    ops = receipt['observation']
-    actual = hashlib.sha256(Path(ops['path']).read_bytes()).hexdigest()
-    require(actual in (ops['sha256'], ops['next_sha256']), 'observation rollback CAS drift')
-    check_observation(ops, actual)
-    if os.readlink(current) == receipt['new_target']:
-        swap(receipt['current'], receipt['new_target'], receipt['old_target'])
+    ops, legacy = receipt['observation'], receipt.get('legacy_report')
+    actual = current_version(ops)
+    legacy_actual = current_version(legacy) if legacy else None
+    if legacy and legacy['sidecar_created'] and not legacy.get('sidecar_removed'):
+        check_sidecar(legacy)
+    # 在任何回退写入之前一次核完三处 CAS，拒绝覆盖另一发布的状态。
+    if legacy and legacy_actual == legacy['next_sha256']:
+        replace_observation(legacy, legacy_actual, legacy['backup'], legacy['sha256'])
     if actual == ops['next_sha256']:
         replace_observation(ops, actual, ops['backup'], ops['sha256'])
+    if os.readlink(current) == receipt['new_target']:
+        swap(receipt['current'], receipt['new_target'], receipt['old_target'])
+    if legacy and legacy['sidecar_created'] and not legacy.get('sidecar_removed'):
+        check_sidecar(legacy)
+        Path(legacy['sidecar']).unlink()
+        legacy['sidecar_removed'] = True

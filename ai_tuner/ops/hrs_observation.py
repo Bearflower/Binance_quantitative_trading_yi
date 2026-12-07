@@ -93,16 +93,23 @@ def quotes(now, path=STORE):
     return text, issues
 
 
-OBSERVER_REVISION = 'fba781ac7bdceae3834801ce0d92e7ad427ce157'
-OBSERVER_ID = '72243462b5691fce2f2300a7e715023da808dde2cb974c85b93130a2dddf53f7'
-OBSERVER_STARTED_AT = '2026-11-25T13:26:49.637052702Z'
-OBSERVER_IMAGE = 'sha256:e2a38b3e5a2e41d5592c427d0cb2cbb332cf1aff8aaaa1311f9e3d880eadf207'
-MODE_REPORT_SHA256 = '8cf06ae9d61019bce16e456911fe42b525bfad930108fb1bb02658d40660e7fb'
-REPORT_IMPORT_HASHES = {
+REPORT_PACKET_REVISION = 'fba781ac7bdceae3834801ce0d92e7ad427ce157'
+REPORT_RUNTIME = 'trading_system-hrs-acceptance'
+REPORT_RUNTIME_ID = '8c22e2625e2f018999ead194094d4e715eee9bf955a9b72df1d16b8e467f4a8b'
+REPORT_RUNTIME_STARTED_AT = '2026-12-07T10:07:53.309808876Z'
+REPORT_RUNTIME_IMAGE = 'sha256:abdba5691672d27021c517e73a4eea45f234141377b915a8c4baf86d665a4960'
+REPORT_PYTHON = '/usr/local/bin/python3.11'
+REPORT_PYTHON_SHA256 = '92d7e40ec50be176cb1b790c7568b7e08cd862137b5aa69f1413ba1967886b79'
+REPORT_PACKET_HASHES = {
     'research_liquidity.py': '926b7de919a948202b4bab2d7e9e54c0acd3a772b0e67ed19f0499b1a6994602',
     'research_export.py': '1aa5f206f14088eda9f75ce6b78c6d306837311a30e9e7e918f005129783bb0f',
+    'mode_report.py': '8cf06ae9d61019bce16e456911fe42b525bfad930108fb1bb02658d40660e7fb',
     'acceptance_report.py': '859f06634f1dbe40f25bd58a007bf52764893c71ed4550fc9b725bd1f76efe4c',
 }
+_IMAGE_ENV_KEYS = {'PATH', 'LANG', 'GPG_KEY', 'PYTHON_VERSION', 'PYTHON_SHA256', 'HRS_IMAGE_REVISION', 'PYTHONPATH'}
+_SERVICE_ENV_KEYS = _IMAGE_ENV_KEYS | {'TRADE_ACCOUNT_ID', 'DATABASE_URL', 'HRS_RELEASE_SHA',
+    'HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES', 'BINANCE_ACCOUNT_MODE', 'BINANCE_CLASSIC_CUTOVER_MS',
+    'USE_UNIFIED_ACCOUNT', 'HRS_PROTECTION_MAX_SOURCE_PAYLOAD_BYTES'}
 
 
 def inspect_instance(name):
@@ -112,71 +119,132 @@ def inspect_instance(name):
     return rows[0]
 
 
-def verify_report_observer(row):
-    config, host, state = row['Config'], row['HostConfig'], row['State']
-    expected_command = ['-m', 'strategies.hrs.research_liquidity', '--dsn-env',
-                        'DATABASE_URL', '--sqlite', '/observations/receipts.sqlite']
-    safe = (row['Id'] == OBSERVER_ID and row['Image'] == OBSERVER_IMAGE
-        and state['Running'] is True and state['StartedAt'] == OBSERVER_STARTED_AT
-        and row['RestartCount'] == 0 and config['User'] == '65532:65532'
-        and config['WorkingDir'] == '/app' and config['Entrypoint'] == ['python']
-        and config['Cmd'] == expected_command
-        and config.get('Labels', {}).get('hrs.observer.revision') == OBSERVER_REVISION
-        and host['ReadonlyRootfs'] is True and host['Privileged'] is False
-        and not host.get('CapAdd') and host.get('CapDrop') == ['ALL']
-        and host.get('SecurityOpt') == ['no-new-privileges'])
-    entries = config.get('Env', [])
+def report_environment(entries, *, image=False):
     env = dict(entry.split('=', 1) for entry in entries)
-    safe = safe and len(env) == len(entries) and not any(key in env for key in ('BINANCE_API_KEY', 'BINANCE_API_SECRET'))
-    safe = safe and env.get('PYTHONPATH', '') in ('', '/app') and not any(env.get(k) for k in (
-        'PYTHONHOME', 'PYTHONSTARTUP', 'LD_PRELOAD', 'LD_LIBRARY_PATH'))
-    module_root = '/root/trading_system/.deploy_tmp/hrs-mode-observer-' + OBSERVER_REVISION + '/strategies/hrs/'
-    expected = {'/app/strategies/hrs/' + name: (module_root + name, False)
-                for name in (*REPORT_IMPORT_HASHES, 'mode_report.py')}
-    expected['/observations'] = ('/root/trading_system/research/hrs-mode-observer/observations', True)
+    allowed = _IMAGE_ENV_KEYS if image else _SERVICE_ENV_KEYS
+    if (len(env) != len(entries) or not set(env) <= allowed
+        or (image and set(env) != _IMAGE_ENV_KEYS)
+        or any(k.startswith('LD_') or re.search('SECRET|TOKEN|PASSWORD|API_KEY|ACCESS_KEY', k) for k in env)
+        or env.get('PYTHONPATH', '') not in ('', '/app')):
+        raise ValueError('unsafe report execution environment')
+    return env
+
+
+def report_image_environment(entries):
+    env = report_environment(entries, image=True)
+    if (not re.fullmatch('[A-Fa-f0-9]{40}', env['GPG_KEY'])
+        or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', env['PYTHON_VERSION'])
+        or not re.fullmatch('[a-f0-9]{64}', env['PYTHON_SHA256'])
+        or not re.fullmatch('[a-f0-9]{40}', env['HRS_IMAGE_REVISION'])
+        or any(not part.startswith('/') for part in env['PATH'].split(':'))):
+        raise ValueError('invalid sealed image environment')
+    return env
+
+
+def verify_report_runtime(row, baseline):
+    config, host, state = row['Config'], row['HostConfig'], row['State']
+    env = report_environment(config.get('Env', []))
+    safe = (row['Id'] == REPORT_RUNTIME_ID and row['Image'] == REPORT_RUNTIME_IMAGE
+        and state['Running'] is True and state['StartedAt'] == REPORT_RUNTIME_STARTED_AT
+        and row['RestartCount'] == 0 and config['User'] == '' and config['WorkingDir'] == '/app'
+        and config['Entrypoint'] is None
+        and config['Cmd'] == ['python', '-m', 'strategies.hrs.acceptance_report', '--interval', '900']
+        and host['ReadonlyRootfs'] is True and host['Privileged'] is False
+        and not host.get('CapAdd') and not host.get('CapDrop') and not host.get('SecurityOpt')
+        and host.get('Tmpfs') == {'/tmp': ''} and env.get('PATH') == baseline['PATH']
+        and len(row['NetworkSettings']['Networks']) == 1)
     mounts = row['Mounts']
-    safe = safe and len(mounts) == len(expected) and {m.get('Destination') for m in mounts} == set(expected) and all(
-        m.get('Type') == 'bind' and expected.get(m.get('Destination')) == (m.get('Source'), m.get('RW'))
-        for m in mounts)
+    safe = safe and len(mounts) == 1 and all(
+        m.get('Type') == 'bind' and m.get('Source') == '/root/trading_system/logs/hrs-acceptance'
+        and m.get('Destination') == '/app/logs' and m.get('RW') is True for m in mounts)
     if not safe:
-        raise ValueError('reviewed report observer runtime drift')
+        raise ValueError('reviewed report runtime drift')
+
+
+def report_process_security_code():
+    return """import ctypes,os
+libc=ctypes.CDLL(None,use_errno=True)
+if libc.prctl(38,1,0,0,0)!=0 or libc.prctl(39,0,0,0,0)!=1:
+ raise ValueError('report process no-new-privileges unproven')
+with open('/proc/self/status') as status_file:
+ status=dict(line.split(':',1)for line in status_file if ':'in line)
+if (any(status[k].split()!=['65532']*4 for k in ('Uid','Gid'))
+ or any(int(status[k].strip(),16)!=0 for k in ('CapEff','CapPrm','CapInh','CapAmb'))
+ or status['NoNewPrivs'].strip()!='1' or os.getgroups()!=[65532]
+ or os.access('/app/logs',os.W_OK)):
+ raise ValueError('report process identity or capabilities unproven')
+"""
+
+
+def sealed_packet_loader_code():
+    return """import importlib.abc,importlib.util
+class SealedPacketFinder(importlib.abc.MetaPathFinder,importlib.abc.Loader):
+ def __init__(self,sources):
+  self.sources=sources
+ def find_spec(self,fullname,path=None,target=None):
+  prefix='strategies.hrs.'
+  if fullname.startswith(prefix) and fullname[len(prefix):]+'.py' in self.sources:
+   return importlib.util.spec_from_loader(fullname,self)
+ def create_module(self,spec):return None
+ def exec_module(self,module):
+  filename=module.__name__.rsplit('.',1)[1]+'.py'
+  module.__file__='/app/strategies/hrs/'+filename
+  module.__package__='strategies.hrs'
+  exec(compile(self.sources[filename],module.__file__,'exec'),module.__dict__)
+"""
 
 
 def mode_report_wrapper():
-    # The mounted historical mode_report is older than the canonical packet.
-    # Execute only the sealed packet bytes in memory; never replace a bind mount.
-    return """import hashlib,json,os,sys,types
+    # Original --report-start used this same acceptance image plus four packet
+    # mounts, image.Config.Env and exactly three overrides. Reproduce those
+    # inputs in one unprivileged exec process; never consume service-only env or
+    # old observer monthly accounting. SQL, CLI arguments and packet bytes stay
+    # unchanged. Without --output the sealed report only prints JSON; -B and a
+    # non-writable /app/logs also prevent persistent source/log writes.
+    return report_process_security_code() + """import hashlib,json,sys,types
 body=json.load(sys.stdin)
-if set(body)!={'source','database_url','account','start','end'}:
+if set(body)!={'sources','image_env','database_url','account','start','end'}:
  raise ValueError('invalid report inputs')
-if hashlib.sha256(body['source'].encode()).hexdigest()!=%r:
- raise ValueError('report source digest mismatch')
-os.environ['DATABASE_URL']=body['database_url']
-os.environ['TRADE_ACCOUNT_ID']=body['account']
+expected=%r
+if (set(body['sources'])!=set(expected)
+ or any(hashlib.sha256(body['sources'][name].encode()).hexdigest()!=sha for name,sha in expected.items())):
+ raise ValueError('report packet digest mismatch')
+os.environ.clear()
+os.environ.update(body['image_env'])
+os.environ.update(DATABASE_URL=body['database_url'],TRADE_ACCOUNT_ID=body['account'],PYTHONDONTWRITEBYTECODE='1')
+sys.path.insert(0,'/app')
+""" % REPORT_PACKET_HASHES + sealed_packet_loader_code() + """
+sys.meta_path.insert(0,SealedPacketFinder(body['sources']))
 path='/app/strategies/hrs/mode_report.py'
-sys.argv=[path,'--start',body['start'],'--end',body['end']]
+sys.argv=[path,'--start',body['start']]
+if body['end'] is not None:sys.argv+=['--end',body['end']]
 module=types.ModuleType('__main__')
 module.__file__=path
 module.__package__='strategies.hrs'
 sys.modules['__main__']=module
 sys.modules['strategies.hrs.mode_report']=module
-exec(compile(body['source'],path,'exec'),module.__dict__)
-""" % MODE_REPORT_SHA256
+exec(compile(body['sources']['mode_report.py'],path,'exec'),module.__dict__)
+"""
 
 
-def read_mode_report(now):
-    """Read only: no new container, publisher event or digest/outbox mutation."""
-    before = inspect_instance(OBSERVER)
-    verify_report_observer(before)
-    packet = ROOT/'.releases/hrs-mode-report'/OBSERVER_REVISION/'strategies/hrs/mode_report.py'
-    source = packet.read_bytes()
-    if hashlib.sha256(source).hexdigest() != MODE_REPORT_SHA256:
-        raise ValueError('sealed mode report packet drift')
-    paths = ['/app/strategies/hrs/' + name for name in REPORT_IMPORT_HASHES]
-    actual = output(['docker', 'exec', before['Id'], 'sha256sum', *paths])
-    hashes = {Path(path).name: sha for sha, path in (line.split() for line in actual.splitlines())}
-    if hashes != REPORT_IMPORT_HASHES:
-        raise ValueError('mode report import source drift')
+def read_mode_report(now, *, start=None, end=None):
+    """Original full raw report semantics, without creating a producer container."""
+    before = inspect_instance(REPORT_RUNTIME)
+    images = json.loads(output(['docker', 'image', 'inspect', REPORT_RUNTIME_IMAGE]))
+    if len(images) != 1 or images[0]['Id'] != REPORT_RUNTIME_IMAGE:
+        raise ValueError('report image identity drift')
+    baseline = report_image_environment(images[0]['Config'].get('Env', []))
+    verify_report_runtime(before, baseline)
+    packet = ROOT/'.releases/hrs-mode-report'/REPORT_PACKET_REVISION/'strategies/hrs'
+    sources = {}
+    for name, sha in REPORT_PACKET_HASHES.items():
+        raw = (packet/name).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != sha:
+            raise ValueError('sealed mode report packet drift')
+        sources[name] = raw.decode()
+    actual = output(['docker', 'exec', before['Id'], '/usr/bin/sha256sum', REPORT_PYTHON])
+    if actual.split() != [REPORT_PYTHON_SHA256, REPORT_PYTHON]:
+        raise ValueError('sealed report interpreter drift')
     live = inspect_instance('trading_system-hrs')
     if live['State']['Running'] is not True:
         raise ValueError('HRS report account source not running')
@@ -184,17 +252,20 @@ def read_mode_report(now):
     env = dict(entry.split('=', 1) for entry in entries)
     if len(env) != len(entries) or not env.get('DATABASE_URL') or not env.get('TRADE_ACCOUNT_ID', 'default'):
         raise ValueError('invalid HRS report account identity')
-    body = dict(source=source.decode(), database_url=env['DATABASE_URL'],
-                account=env.get('TRADE_ACCOUNT_ID', 'default'),
-                start=(now-dt.timedelta(days=7)).isoformat(), end=now.isoformat())
-    report = json.loads(output(['docker', 'exec', '-i', before['Id'], 'python', '-c', mode_report_wrapper()],
-                               timeout=55, input_text=json.dumps(body)))
-    after = inspect_instance(OBSERVER)
-    verify_report_observer(after)
+    # The standalone legacy CLI used docker(timeout=120); daily digest used 55.
+    report_timeout = 120 if start is not None else 55
+    if start is None:
+        start, end = (now-dt.timedelta(days=7)).isoformat(), now.isoformat()
+    body = dict(sources=sources, image_env=baseline, database_url=env['DATABASE_URL'],
+                account=env.get('TRADE_ACCOUNT_ID', 'default'), start=start, end=end)
+    report = json.loads(output(['docker', 'exec', '--user', '65532:65532', '--workdir', '/app', '-i',
+                               before['Id'], REPORT_PYTHON, '-I', '-B', '-c', mode_report_wrapper()],
+                              timeout=report_timeout, input_text=json.dumps(body)))
+    after = inspect_instance(REPORT_RUNTIME)
+    verify_report_runtime(after, baseline)
     if (after['Id'], after['State']['StartedAt']) != (before['Id'], before['State']['StartedAt']):
-        raise ValueError('report observer changed during read')
+        raise ValueError('report runtime changed during read')
     return report
-
 
 def modes(now):
     report = read_mode_report(now)

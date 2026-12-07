@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = ROOT/'deployment/daily-dec7-observation-fix'
-FILES = {'scripts/hrs_entry_protocol_host.py', 'ai_tuner/ops/hrs_observation.py'}
+FILES = {'scripts/hrs_entry_protocol_host.py', 'ai_tuner/ops/hrs_observation.py', 'deployment/daily-dec7-observation-fix/legacy_report_entry.py'}
 
 
 def load(name):
@@ -26,11 +26,11 @@ def plan():
     return json.loads((RELEASE/'plan.json').read_text())
 
 
-def test_exact_single_hrs_overlay_and_29_preservation_guards(tmp_path):
+def test_exact_single_hrs_overlay_and_32_preservation_guards(tmp_path):
     p = plan(); prepare = load('prepare');prepare.validate_plan(p)
     assert [s['name'] for s in p['services']] == ['hrs']
     spec = p['services'][0]
-    assert set(spec['files']) == FILES and len(spec['guard_files']) == 29
+    assert set(spec['files']) == FILES and len(spec['guard_files']) == 32
     for path in FILES:
         target=tmp_path/path;target.parent.mkdir(parents=True,exist_ok=True);target.write_text('pass\n')
     prepare.prepare(tmp_path,tmp_path/'build',p,dict(GITHUB_SHA='a'*40,GITHUB_RUN_ID='1',GITHUB_RUN_NUMBER='1',GITHUB_RUN_ATTEMPT='1'))
@@ -40,7 +40,7 @@ def test_exact_single_hrs_overlay_and_29_preservation_guards(tmp_path):
     assert not (tmp_path/'build/market-cap').exists()
 
 
-@pytest.mark.parametrize('mutation',['extra','overlay','guard','base','readonly','host_scope'])
+@pytest.mark.parametrize('mutation',['extra','overlay','guard','base','readonly','host_scope','protocol_scope'])
 def test_scope_and_guard_drift_fail_closed(mutation):
     p=plan()
     if mutation=='extra':p['services'].append(copy.deepcopy(p['services'][0]))
@@ -48,22 +48,32 @@ def test_scope_and_guard_drift_fail_closed(mutation):
     elif mutation=='guard':p['services'][0]['guard_files'].pop('services/market_cap/assets.json')
     elif mutation=='base':p['services'][0]['base_image']='ghcr.io/bearflower/trading-hrs:latest'
     elif mutation=='readonly':p['services'][0]['readonly_files_sha256']={}
-    else:p['host_diagnostics']['files']['scripts/hrs_entry_protocol_publish.py']='a'*64
+    elif mutation=='host_scope':p['host_diagnostics']['files']['scripts/hrs_entry_protocol_publish.py']='a'*64
+    else:
+        p['protocol']['guard_files'].pop('shared/binance_api.py')
+        p['protocol']['guard_files']['ai_tuner/monitor/classic_observation.py']=p['services'][0]['guard_files']['ai_tuner/monitor/classic_observation.py']
     with pytest.raises(ValueError):load('prepare').validate_plan(p)
 
 
-def test_full_f7_receipt_is_required_and_rollback_forbidden(tmp_path):
-    p=plan();folder=tmp_path/'.releases'/('daily-dec7-cap-followup-'+p['predecessor_release']);folder.mkdir(parents=True)
-    rows=[]
-    for s in p['predecessor_services']:
-        rows.append(dict(name=s['name'],new_id=s['id'],image=s['image'],started_at=s['started_at'],files=s['files']))
-    raw=json.dumps(dict(source=p['predecessor_release'],services=rows)).encode();(folder/'verified.json').write_bytes(raw)
-    p['predecessor_receipt_sha256']=hashlib.sha256(raw).hexdigest()
+def test_full_foreign_receipt_is_required_and_blocked_predecessor_forbidden(tmp_path):
+    p=plan();folder=tmp_path/'.releases'/p['predecessor_state'];folder.mkdir(parents=True)
+    version='\n'.join(k+'='+v for k,v in p['predecessor_ci'].items())
+    receipts={}
+    for r in p['predecessor_services']:
+        row=dict(container_id=r['id'],image=r['image'],started_at=r['started_at'],hashes=r['files'],version=version)
+        raw=json.dumps(row).encode();name=r['name']+'-verified.json';(folder/name).write_bytes(raw)
+        receipts[name]=hashlib.sha256(raw).hexdigest()
+    p['predecessor_consumer_receipts']=receipts
+    raw=json.dumps(dict(source_sha=p['predecessor_release'],status='active',state=str(folder),containers=[r['id'] for r in p['predecessor_services']])).encode()
+    (folder/'verified.json').write_bytes(raw);p['predecessor_receipt_sha256']=hashlib.sha256(raw).hexdigest()
     load('activate').verify_receipt(tmp_path,p)
-    for key, value in (('id','b'*64), ('base_image','ghcr.io/bearflower/trading-hrs@sha256:'+'b'*64), ('started_at','different')):
+    for key,value in (('id','b'*64),('base_image','ghcr.io/bearflower/trading-hrs@sha256:'+'b'*64),('started_at','different')):
         drift=copy.deepcopy(p);drift['services'][0][key]=value
         with pytest.raises(RuntimeError):load('activate').verify_receipt(tmp_path,drift)
-    (folder/'rollback.json').write_text('{}')
+    (folder/'blocked.json').write_text('{}')
+    with pytest.raises(RuntimeError):load('activate').verify_receipt(tmp_path,p)
+    (folder/'blocked.json').unlink()
+    name=next(iter(p['predecessor_consumer_receipts']));(folder/name).write_text('{}')
     with pytest.raises(RuntimeError):load('activate').verify_receipt(tmp_path,p)
 
 
@@ -93,9 +103,10 @@ def test_configured_report_calls_readonly_dto_and_never_digest_or_financial_outp
         code=args[3]
         assert "configure_observation('hrs_observation')" in code and '.read_mode_report(' in code
         assert 'prepare_digest' not in code and 'send' not in code and "'modes'" in code
-        return json.dumps(dict(ok=True,mode_count=5,report='configured_readonly_mode_report'))
+        assert '--report-start' in code and 'canonical_modes(' in code
+        return json.dumps(dict(report='configured_and_official_readonly_mode_reports',daily=dict(mode_count=5,canonical_guard_exercised=True),legacy=dict(mode_count=5,canonical_guard_exercised=True)))
     module.run_observation(SimpleNamespace(run=run,write_private=lambda p,v:proof.append(v)),tmp_path,1)
-    assert len(captured)==1 and proof[-1]==dict(ok=True,mode_count=5,report='configured_readonly_mode_report')
+    assert len(captured)==1 and proof[-1]['report']=='configured_and_official_readonly_mode_reports'
 
 
 def test_activation_rejects_cap_or_grid_before_driver_loading(monkeypatch):
@@ -126,3 +137,86 @@ def test_first_report_duration_does_not_count_as_stalled_progress(tmp_path, monk
     driver=SimpleNamespace(inspect=lambda ident:dict(Id=ident,RestartCount=0,State=dict(StartedAt='fixed',Running=True,OOMKilled=False,Health=dict(Status='healthy'))),run=run,write_private=lambda *a:proofs.append(a))
     module.observe_generation(driver,'a'*64,tmp_path)
     assert proofs and clock[0]>=600
+
+
+def test_old_f7_plan_cannot_activate_without_actual_foreign_successor_snapshot(tmp_path,monkeypatch):
+    module=load('activate');old=plan()
+    for key in ('active_pin_contract','protocol','risk_state'):old.pop(key,None)
+    target=tmp_path/'deployment/daily-dec7-observation-fix/plan.json';target.parent.mkdir(parents=True);target.write_text(json.dumps(old))
+    monkeypatch.setattr(module,'BUNDLE',tmp_path)
+    monkeypatch.setattr(module.sys,'argv',['activate.py','a'*40,json.dumps({'hrs':'immutable'}),'1','1','1'])
+    with pytest.raises(RuntimeError,match='actual foreign successor'):
+        module.main()
+
+
+def test_late_negative_after_certificate_probe_cannot_escape_final_hold_readback(tmp_path,monkeypatch):
+    module=load('activate');clock=[0];late=[False];proof=[]
+    monkeypatch.setattr(module,'time',SimpleNamespace(monotonic=lambda:clock[0],sleep=lambda n:clock.__setitem__(0,clock[0]+n)))
+    monkeypatch.setattr(module,'run_observation',lambda *a:None)
+    def evidence(*args):
+        late[0]=True
+        return dict(certificate=dict(generation=22))
+    monkeypatch.setattr(module,'generation_evidence',evidence)
+    def run(*args,**kwargs):
+        return json.dumps(dict(generation=22,profile_hash='fixed',slot='slot',boots=1,observed=2+int(clock[0]/30),event_time='fixed',negative=int(late[0])))
+    driver=SimpleNamespace(inspect=lambda ident:dict(Id=ident,RestartCount=0,State=dict(StartedAt='fixed',Running=True,OOMKilled=False,Health=dict(Status='healthy'))),run=run,write_private=lambda *a:proof.append(a))
+    with pytest.raises(RuntimeError):module.observe_generation(driver,'a'*64,tmp_path,contract=dict(protocol=dict(profile_hash='fixed',slot='slot')))
+    assert not proof
+
+
+@pytest.mark.parametrize('failure',[False,True])
+def test_morning_reporting_lock_wraps_entire_driver_including_rollback(tmp_path,monkeypatch,failure):
+    import fcntl
+    module=load('activate');lock=tmp_path/'morning.lock';events=[]
+    monkeypatch.setattr(module,'REPORTING_LOCK',lock,raising=False)
+    p=tmp_path/'deployment/daily-dec7-observation-fix/plan.json';p.parent.mkdir(parents=True)
+    p.write_text(json.dumps(dict(active_pin_contract={},protocol={},risk_state={})))
+    monkeypatch.setattr(module,'BUNDLE',tmp_path)
+    monkeypatch.setattr(module.sys,'argv',['activate.py','a'*40,json.dumps({'hrs':'candidate'}),'1','1','1'])
+    def assert_held():
+        with lock.open('a') as competing:
+            with pytest.raises(BlockingIOError):fcntl.flock(competing,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    def main(**kwargs):
+        # 报表锁必须先于 driver 内部三把部署锁，沿用晨报 server 分支的顺序。
+        assert_held();events.append('before_deployment_locks')
+        try:
+            events.append('activation')
+            if failure:raise RuntimeError('injected activation failure')
+        finally:
+            assert_held();events.append('rollback_or_final_verification')
+    driver=SimpleNamespace(main=main)
+    monkeypatch.setattr(module,'configure_driver',lambda *a,**k:driver)
+    monkeypatch.setattr(module,'load',lambda path,name:SimpleNamespace(validate_plan=lambda p:None) if path.endswith('prepare.py') else SimpleNamespace(load_driver=lambda:driver))
+    if failure:
+        with pytest.raises(RuntimeError,match='injected activation failure'):module.main()
+    else:module.main()
+    assert events==['before_deployment_locks','activation','rollback_or_final_verification']
+    with lock.open('a') as competing:fcntl.flock(competing,fcntl.LOCK_EX|fcntl.LOCK_NB)
+
+
+def test_occupied_morning_reporting_lock_blocks_before_any_deployment_lock_or_action(tmp_path,monkeypatch):
+    import fcntl
+    module=load('activate');lock=tmp_path/'morning.lock';calls=[]
+    monkeypatch.setattr(module,'REPORTING_LOCK',lock,raising=False)
+    p=tmp_path/'deployment/daily-dec7-observation-fix/plan.json';p.parent.mkdir(parents=True)
+    p.write_text(json.dumps(dict(active_pin_contract={},protocol={},risk_state={})))
+    monkeypatch.setattr(module,'BUNDLE',tmp_path)
+    monkeypatch.setattr(module.sys,'argv',['activate.py','a'*40,json.dumps({'hrs':'candidate'}),'1','1','1'])
+    driver=SimpleNamespace(main=lambda **k:calls.append('must_not_enter'))
+    monkeypatch.setattr(module,'configure_driver',lambda *a,**k:driver)
+    monkeypatch.setattr(module,'load',lambda path,name:SimpleNamespace(validate_plan=lambda p:None) if path.endswith('prepare.py') else SimpleNamespace(load_driver=lambda:driver))
+    with lock.open('a') as owner:
+        fcntl.flock(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        with pytest.raises(BlockingIOError):module.main()
+    assert calls==[]
+
+
+def test_foreign_actual_complete_predecessor_and_independent_host_target_are_frozen():
+    p=plan()
+    assert p['predecessor_release']=='cd34e3cb82b752a4acfc8dac76966fc508d0cf6f'
+    assert p['predecessor_state'].endswith('-forward-3')
+    assert len(p['predecessor_consumer_receipts'])==20
+    assert len(p['protocol']['guard_files'])==11
+    assert p['host_diagnostics']['expected_target'].endswith('diagnostics-f7e3196cc31a79341f06b7f55a6f2e621c1618cd')
+    assert 'hrs-drawdown-budget-active.json' in p['active_pin_contract']['active_pin_hashes']
+    assert p['risk_state']['allowed'] is False and p['risk_state']['rolling_latched'] is True

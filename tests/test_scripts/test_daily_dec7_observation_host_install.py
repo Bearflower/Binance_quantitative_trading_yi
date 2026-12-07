@@ -129,3 +129,50 @@ def test_ops_cas_drift_before_activation_or_rollback_never_overwritten(tmp_path)
     ops.write_text('OTHER_RELEASE = True\n')
     with pytest.raises(RuntimeError): module.rollback(receipt)
     assert ops.read_text() == 'OTHER_RELEASE = True\n'
+
+
+def test_legacy_helper_and_sidecar_are_third_owned_cas_target(tmp_path):
+    module,old,bundle,state,current,plan=fixture(tmp_path)
+    helper=tmp_path/'legacy/activate.py';helper.parent.mkdir();helper.write_text('ORIGINAL_HELPER = True\n')
+    digest=hashlib.sha256(helper.read_bytes()).hexdigest();sidecar=helper.with_name('activate.legacy-'+digest+'.py')
+    template=bundle/'deployment/daily-dec7-observation-fix/legacy_report_entry.py';template.parent.mkdir(parents=True);template.write_text('SHIM = True\n')
+    plan['legacy_report']=dict(path=str(helper),sha256=digest,sidecar=str(sidecar),mode=0o644,uid=os.getuid(),gid=os.getgid())
+    receipt=module.stage(bundle,plan,'a'*40,state)
+    module.activate(receipt)
+    assert helper.read_text()=='SHIM = True\n' and sidecar.read_text()=='ORIGINAL_HELPER = True\n'
+    assert receipt['legacy_report']['sidecar_created'] is True
+    module.rollback(receipt)
+    assert helper.read_text()=='ORIGINAL_HELPER = True\n' and not sidecar.exists()
+
+
+def test_preexisting_matching_sidecar_is_reused_and_never_removed(tmp_path):
+    module,old,bundle,state,current,plan=fixture(tmp_path)
+    helper=tmp_path/'legacy/activate.py';helper.parent.mkdir();helper.write_text('ORIGINAL_HELPER = True\n')
+    digest=hashlib.sha256(helper.read_bytes()).hexdigest();sidecar=helper.with_name('activate.legacy-'+digest+'.py');sidecar.write_bytes(helper.read_bytes())
+    template=bundle/'deployment/daily-dec7-observation-fix/legacy_report_entry.py';template.parent.mkdir(parents=True);template.write_text('SHIM = True\n')
+    plan['legacy_report']=dict(path=str(helper),sha256=digest,sidecar=str(sidecar),mode=0o644,uid=os.getuid(),gid=os.getgid())
+    receipt=module.stage(bundle,plan,'a'*40,state);module.activate(receipt);module.rollback(receipt)
+    assert sidecar.exists() and receipt['legacy_report']['sidecar_created'] is False
+
+
+def test_matching_readonly_sidecar_does_not_need_same_mode_as_original_helper(tmp_path):
+    module,old,bundle,state,current,plan=fixture(tmp_path)
+    helper=tmp_path/'legacy/activate.py';helper.parent.mkdir();helper.write_text('ORIGINAL_HELPER = True\n')
+    digest=hashlib.sha256(helper.read_bytes()).hexdigest();sidecar=helper.with_name('activate.legacy-'+digest+'.py');sidecar.write_bytes(helper.read_bytes());sidecar.chmod(0o600)
+    template=bundle/'deployment/daily-dec7-observation-fix/legacy_report_entry.py';template.parent.mkdir(parents=True);template.write_text('SHIM = True\n')
+    plan['legacy_report']=dict(path=str(helper),sha256=digest,sidecar=str(sidecar),mode=0o644,uid=os.getuid(),gid=os.getgid())
+    receipt=module.stage(bundle,plan,'a'*40,state);module.activate(receipt);module.rollback(receipt)
+    assert sidecar.exists() and (sidecar.stat().st_mode & 0o777)==0o600
+
+
+def test_failed_activation_then_outer_driver_rollback_is_idempotent_with_owned_sidecar(tmp_path,monkeypatch):
+    module,old,bundle,state,current,plan=fixture(tmp_path)
+    helper=tmp_path/'legacy/activate.py';helper.parent.mkdir();helper.write_text('ORIGINAL_HELPER = True\n')
+    digest=hashlib.sha256(helper.read_bytes()).hexdigest();sidecar=helper.with_name('activate.legacy-'+digest+'.py')
+    template=bundle/'deployment/daily-dec7-observation-fix/legacy_report_entry.py';template.parent.mkdir(parents=True);template.write_text('SHIM = True\n')
+    plan['legacy_report']=dict(path=str(helper),sha256=digest,sidecar=str(sidecar),mode=0o644,uid=os.getuid(),gid=os.getgid())
+    receipt=module.stage(bundle,plan,'a'*40,state)
+    monkeypatch.setattr(module,'swap',lambda *a:(_ for _ in ()).throw(OSError('switch failed')))
+    with pytest.raises(OSError):module.activate(receipt)
+    module.rollback(receipt)
+    assert helper.read_text()=='ORIGINAL_HELPER = True\n' and not sidecar.exists() and os.readlink(current)==str(old)

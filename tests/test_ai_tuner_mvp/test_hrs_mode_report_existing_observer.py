@@ -1,4 +1,4 @@
-"""Mode digests execute sealed report code in the existing reviewed observer."""
+"""Both report callers reuse the matching acceptance image without a new container."""
 import copy
 import datetime as dt
 import hashlib
@@ -14,36 +14,41 @@ NOW=dt.datetime(2026,12,7,12,tzinfo=dt.timezone.utc)
 
 
 def observer():
-    revision='fba781ac7bdceae3834801ce0d92e7ad427ce157'
-    root='/root/trading_system/.deploy_tmp/hrs-mode-observer-'+revision+'/strategies/hrs/'
-    return dict(Id='72243462b5691fce2f2300a7e715023da808dde2cb974c85b93130a2dddf53f7',
-        Image='sha256:e2a38b3e5a2e41d5592c427d0cb2cbb332cf1aff8aaaa1311f9e3d880eadf207',RestartCount=0,
-        State=dict(Running=True,StartedAt='2026-11-25T13:26:49.637052702Z'),
-        Config=dict(User='65532:65532',WorkingDir='/app',Entrypoint=['python'],
-            Cmd=['-m','strategies.hrs.research_liquidity','--dsn-env','DATABASE_URL','--sqlite','/observations/receipts.sqlite'],
-            Labels={'hrs.observer.revision':revision},Env=['DATABASE_URL=postgresql://hrs_acceptance_reader:reader-secret@postgres/db']),
-        HostConfig=dict(ReadonlyRootfs=True,Privileged=False,CapAdd=None,CapDrop=['ALL'],SecurityOpt=['no-new-privileges']),
-        Mounts=[dict(Type='bind',Source=root+n,Destination='/app/strategies/hrs/'+n,RW=False)for n in ('research_liquidity.py','research_export.py','mode_report.py','acceptance_report.py')]
-          +[dict(Type='bind',Source='/root/trading_system/research/hrs-mode-observer/observations',Destination='/observations',RW=True)])
+    return dict(Id=hrs.REPORT_RUNTIME_ID,Image=hrs.REPORT_RUNTIME_IMAGE,RestartCount=0,
+        State=dict(Running=True,StartedAt=hrs.REPORT_RUNTIME_STARTED_AT),
+        Config=dict(User='',WorkingDir='/app',Entrypoint=None,
+            Cmd=['python','-m','strategies.hrs.acceptance_report','--interval','900'],
+            Env=[*image_entries(),'DATABASE_URL=postgresql://hrs_acceptance_reader:reader-secret@postgres/db']),
+        HostConfig=dict(ReadonlyRootfs=True,Privileged=False,CapAdd=None,CapDrop=None,SecurityOpt=None,Tmpfs={'/tmp':''}),
+        NetworkSettings=dict(Networks={'reviewed-network':{}}),
+        Mounts=[dict(Type='bind',Source='/root/trading_system/logs/hrs-acceptance',Destination='/app/logs',RW=True)])
+
+
+def image_entries():
+    return ['PATH=/usr/local/bin:/usr/bin:/bin','LANG=C.UTF-8','GPG_KEY='+'A'*40,
+            'PYTHON_VERSION=3.11.14','PYTHON_SHA256='+'a'*64,'HRS_IMAGE_REVISION='+'b'*40,'PYTHONPATH=/app']
 
 
 def setup_report(tmp_path,monkeypatch):
     source='print("sealed fixture")\n'
     monkeypatch.setattr(hrs,'ROOT',tmp_path)
-    monkeypatch.setattr(hrs,'MODE_REPORT_SHA256',hashlib.sha256(source.encode()).hexdigest())
+    sources={name:'VALUE=1\n'for name in hrs.REPORT_PACKET_HASHES};sources['mode_report.py']=source
+    monkeypatch.setattr(hrs,'REPORT_PACKET_HASHES',{name:hashlib.sha256(code.encode()).hexdigest()for name,code in sources.items()})
     folder=tmp_path/'.releases/hrs-mode-report/fba781ac7bdceae3834801ce0d92e7ad427ce157/strategies/hrs'
-    folder.mkdir(parents=True);(folder/'mode_report.py').write_text(source)
+    folder.mkdir(parents=True)
+    for name,code in sources.items():(folder/name).write_text(code)
     calls=[]; live=observer(); report=dict(modes={k:dict(live=dict(lifecycles=[]))for k in ('standard','emm','semi_emm','lv_rm','unknown')})
     canonical=dict(account_id='default',generated_at=NOW.isoformat(),database_snapshot_coherent=True,
         financial=dict(status='READY',reasons=[],research_lifecycles=[]))
     def output(args,timeout=20,*,input_text=None):
         calls.append((args,input_text))
-        assert args[:2]in (['docker','inspect'],['docker','exec'])
+        assert args[:2]in (['docker','inspect'],['docker','exec'],['docker','image'])
         if args[:2]==['docker','inspect']:
-            if args[-1]==hrs.OBSERVER:return json.dumps([live])
+            if args[-1]==hrs.REPORT_RUNTIME:return json.dumps([live])
             return json.dumps([dict(Id='a'*64,State=dict(Running=True),Config=dict(Env=[
                 'DATABASE_URL=postgresql://trading_user:business-secret@postgres/db','TRADE_ACCOUNT_ID=default','BINANCE_API_KEY=never-forward']))])
-        if 'sha256sum'in args:return '\n'.join(sha+'  /app/strategies/hrs/'+name for name,sha in hrs.REPORT_IMPORT_HASHES.items())
+        if args[:3]==['docker','image','inspect']:return json.dumps([dict(Id=hrs.REPORT_RUNTIME_IMAGE,Config=dict(Env=image_entries()))])
+        if '/usr/bin/sha256sum'in args:return hrs.REPORT_PYTHON_SHA256+'  '+hrs.REPORT_PYTHON
         if input_text is not None:return json.dumps(report)
         return json.dumps(canonical)
     monkeypatch.setattr(hrs,'output',output)
@@ -57,16 +62,19 @@ def test_report_reuses_existing_observer_and_keeps_secrets_only_on_stdin(tmp_pat
     execution=[(args,data)for args,data in calls if data is not None]
     assert len(execution)==1
     args,raw=execution[0]
-    assert args[:6]==['docker','exec','-i',live['Id'],'python','-c']
-    assert len(args)==7
+    assert args[:12]==['docker','exec','--user','65532:65532','--workdir','/app','-i',live['Id'],hrs.REPORT_PYTHON,'-I','-B','-c']
+    assert len(args)==13
     assert 'business-secret'not in str(args)and 'never-forward'not in raw
     data=json.loads(raw)
     assert data['database_url']=='postgresql://trading_user:business-secret@postgres/db'
+    assert data['image_env']==dict(e.split('=',1)for e in image_entries())
+    assert set(data['sources'])==set(hrs.REPORT_PACKET_HASHES)
+    assert 'DATABASE_URL'not in data['image_env']
     assert data['start']==(NOW-dt.timedelta(days=7)).isoformat()and data['end']==NOW.isoformat()
     assert not any('run'in args for args,_ in calls)
 
 
-@pytest.mark.parametrize('mutation',['id','started','user','readonly','caps','nnp','cmd','binance','mount','mount_duplicate'])
+@pytest.mark.parametrize('mutation',['id','started','user','readonly','caps','nnp','cmd','binance','mount','mount_duplicate','path','ld_audit','python_startup'])
 def test_report_rejects_observer_runtime_drift_before_execution(tmp_path,monkeypatch,mutation):
     calls,live,_=setup_report(tmp_path,monkeypatch)
     if mutation=='id':live['Id']='c'*64
@@ -74,11 +82,14 @@ def test_report_rejects_observer_runtime_drift_before_execution(tmp_path,monkeyp
     elif mutation=='user':live['Config']['User']='0'
     elif mutation=='readonly':live['HostConfig']['ReadonlyRootfs']=False
     elif mutation=='caps':live['HostConfig']['CapAdd']=['SYS_ADMIN']
-    elif mutation=='nnp':live['HostConfig']['SecurityOpt']=[]
+    elif mutation=='nnp':live['HostConfig']['SecurityOpt']=['seccomp=unconfined']
     elif mutation=='cmd':live['Config']['Cmd']=['-m','strategies.hrs.main']
     elif mutation=='binance':live['Config']['Env'].append('BINANCE_API_KEY=secret')
-    elif mutation=='mount':live['Mounts'][0]['RW']=True
-    else:live['Mounts'][1]=copy.deepcopy(live['Mounts'][0])
+    elif mutation=='mount':live['Mounts'][0]['RW']=False
+    elif mutation=='mount_duplicate':live['Mounts'].append(copy.deepcopy(live['Mounts'][0]))
+    elif mutation=='path':live['Config']['Env']=[e if not e.startswith('PATH=')else 'PATH=/tmp'for e in live['Config']['Env']]
+    elif mutation=='ld_audit':live['Config']['Env'].append('LD_AUDIT=private')
+    else:live['Config']['Env'].append('PYTHONSTARTUP=private')
     with pytest.raises(ValueError):hrs.modes(NOW)
     assert not any(raw is not None for _,raw in calls)
 
@@ -98,24 +109,24 @@ class Row:
     value: int
 print(json.dumps(dict(value=Row(7).value,package=__package__,path=__file__,args=sys.argv[1:],dsn=os.environ['DATABASE_URL'])))
 '''
-    monkeypatch.setattr(hrs,'MODE_REPORT_SHA256',hashlib.sha256(source.encode()).hexdigest())
+    sources={name:'VALUE=1\n'for name in hrs.REPORT_PACKET_HASHES};sources['mode_report.py']=source
+    monkeypatch.setattr(hrs,'REPORT_PACKET_HASHES',{name:hashlib.sha256(code.encode()).hexdigest()for name,code in sources.items()})
     wrapper=hrs.mode_report_wrapper()
-    payload=dict(source=source,database_url='test-dsn',account='default',start='start',end='end')
-    done=subprocess.run([sys.executable,'-c',wrapper],input=json.dumps(payload),capture_output=True,text=True,check=True)
-    row=json.loads(done.stdout)
+    payload=dict(sources=sources,image_env=dict(image_entries_pair.split('=',1)for image_entries_pair in image_entries()),database_url='test-dsn',account='default',start='start',end='end')
+    from tests.test_ai_tuner_mvp.test_hrs_report_acceptance_runtime import execute_wrapper
+    row=json.loads(execute_wrapper(monkeypatch,payload))
     assert row['value']==7 and row['package']=='strategies.hrs'
     assert row['path']=='/app/strategies/hrs/mode_report.py'
     assert row['args']==['--start','start','--end','end']and row['dsn']=='test-dsn'
-    payload['source']+='\nprint("tampered")'
-    done=subprocess.run([sys.executable,'-c',wrapper],input=json.dumps(payload),capture_output=True,text=True)
-    assert done.returncode!=0 and 'tampered'not in done.stdout
+    payload['sources']['mode_report.py']+='\nprint("tampered")'
+    with pytest.raises(ValueError):execute_wrapper(monkeypatch,payload)
 
 
 def test_report_rejects_import_hash_drift_before_sending_credentials(tmp_path,monkeypatch):
     calls,_,_=setup_report(tmp_path,monkeypatch)
     original=hrs.output
     def output(args,timeout=20,*,input_text=None):
-        if 'sha256sum'in args:return 'a'*64+'  /app/strategies/hrs/acceptance_report.py'
+        if '/usr/bin/sha256sum'in args:return 'a'*64+'  '+hrs.REPORT_PYTHON
         return original(args,timeout,input_text=input_text)
     monkeypatch.setattr(hrs,'output',output)
     with pytest.raises(ValueError):hrs.modes(NOW)
@@ -131,3 +142,32 @@ def test_report_rejects_observer_replacement_after_execution(tmp_path,monkeypatc
         return result
     monkeypatch.setattr(hrs,'output',output)
     with pytest.raises(ValueError):hrs.modes(NOW)
+
+
+@pytest.mark.parametrize('end',['2026-12-06T18:00:00+08:00',None])
+def test_explicit_legacy_window_is_not_replaced_by_daily_seven_days(tmp_path,monkeypatch,end):
+    calls,_,_=setup_report(tmp_path,monkeypatch)
+    start='2026-10-01T01:02:03+08:00'
+    hrs.read_mode_report(NOW,start=start,end=end)
+    body=json.loads(next(raw for _,raw in calls if raw is not None))
+    assert body['start']==start and body['end']==end
+
+
+def test_fixed_wrapper_preserves_legacy_omitted_end(monkeypatch):
+    source='import json,sys;print(json.dumps(sys.argv))'
+    sources={name:'VALUE=1\n'for name in hrs.REPORT_PACKET_HASHES};sources['mode_report.py']=source
+    monkeypatch.setattr(hrs,'REPORT_PACKET_HASHES',{name:hashlib.sha256(code.encode()).hexdigest()for name,code in sources.items()})
+    body=dict(sources=sources,image_env={},database_url='test',account='default',start='explicit-start',end=None)
+    from tests.test_ai_tuner_mvp.test_hrs_report_acceptance_runtime import execute_wrapper
+    assert json.loads(execute_wrapper(monkeypatch,body))==['/app/strategies/hrs/mode_report.py','--start','explicit-start']
+
+
+def test_explicit_legacy_window_keeps_original_120_second_docker_timeout(tmp_path,monkeypatch):
+    setup_report(tmp_path,monkeypatch)
+    original=hrs.output;deadlines=[]
+    def output(args,timeout=20,*,input_text=None):
+        if input_text is not None:deadlines.append(timeout)
+        return original(args,timeout,input_text=input_text)
+    monkeypatch.setattr(hrs,'output',output)
+    hrs.read_mode_report(NOW,start='2026-10-01T00:00:00Z',end=NOW.isoformat())
+    assert deadlines==[120]
