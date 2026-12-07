@@ -20,6 +20,10 @@ def main():
   rules.verify_mounts(body,spec);return body
  d.prepare_candidate=candidate
  d.PLAN_RELATIVE='deployment/daily-dec7/plan.json';d.STATE_PREFIX='daily-dec7-'
+ previous=plan['approved_predecessor']
+ d.require(bool(re.fullmatch('[a-f0-9]{40}',previous)),'后继发布来源非法')
+ receipt=json.loads((d.ROOT/'.releases/server-inspection'/previous/'activation.json').read_text())
+ d.require(receipt.get('source')==previous and receipt.get('status')=='complete','已核验后继发布尚未完成')
  state=d.ROOT/'.releases'/('daily-dec7-'+source)
  original=d.verify_predecessor
  def verify(old,spec):

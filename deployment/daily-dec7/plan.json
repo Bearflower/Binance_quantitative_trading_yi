@@ -34,9 +34,9 @@
     {
       "name": "hrs",
       "container": "trading_system-hrs",
-      "id": "373c9b984dc8efbcf8d33f82b30731c317e11fc5dcfa4416e9c73890d483faf8",
-      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:bacd5f746af3145a26aa0eea897d39171f5f5cda4c42fc07ccd55f781cf6e675",
-      "runtime_fingerprint": "8b78fd3ff8cceac668802d3350111e1d21a4d385db1c648e6eed791f5a3cac63",
+      "id": "cdf04229b622dd9279f19e4922b0b00347f112209aa3bfd4e51fe0bd35bce45d",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:184b98ee2daaabc6761d4e75722c7518936be712ff4fb3f7d61557e503deec2d",
+      "runtime_fingerprint": "e9d8a6433b2fa7d484579bbac8e154362fd51209b62a28c1df574f71bc7d9092",
       "files": {
         "strategies/grid/realtime/main.py": "e36134be7ab1f5d96651f523d34f9e83b35dbcce08e90eb5cbf12acae1b7c71b",
         "services/market_cap/assets.json": "d450260486d35a251a5fdd31027de5cc312415d3da85fe460e2fbdce29fbd7d2",
@@ -58,7 +58,7 @@
         "ai_tuner/monitor/classic_account_risk.py": "9246a77441e063ac6a800cc9def422760f576797c27a9bee04e0c8f577cefab2",
         "ai_tuner/monitor/evidence_jobs.py": "81388039b2cd8a23b43ee9a9e505d25bc979be5f6e975bfefe71aff4957700d9",
         "ai_tuner/monitor/risk_incidents.py": "ea0162bf8944c89417adf76be96da8e03385e1ac6c7af4e89490b41d3749fe79",
-        "ai_tuner/engine/request_budget.py": "0fd4756417d620153d6f6d1526117755fe034071b570cbcefe90871e2f18b55c",
+        "ai_tuner/engine/request_budget.py": "63329cfc2c2da95b2ffb9fceffa282585ad1878624483cfd3379c38ce52c87d5",
         "shared/accounting/equity_bridge.py": "715af651c526f715f51cf6ec5ce8b0194241b58b0b33671d613313c7ee44edfd",
         "strategies/hrs/equity_service.py": "c5febbe37659c5d227af5cf256fef2235d6946f6c5110d233b5e126a402e3ca7",
         "strategies/hrs/equity_evidence.py": "830ebc01ed0c9b43a5ff46d3a45e495611d8c6716b9accacec85173a0e366017",
@@ -66,7 +66,8 @@
         "strategies/hrs/equity_history_gap.py": "480f01519348773bff444749a66ad243d4344a52209629a0b51c939091335ef9",
         "services/aggtrade_collector/repository.py": "38728646f442f8b7b24bd79a057b08855517e9cd54115075dd8dae101c3c99a4",
         "strategies/hrs/acceptance_report.py": "a19e3e526d224be7d3f6fbdb98c4bb14e41fdea4f8b5aa1d1c258ed72c64967b",
-        "ai_tuner/ops/hrs_acceptance.py": "24e96d7bef760fd778b8a033ba022e484101852c64b42d45f31789cfe7facd4c"
+        "ai_tuner/ops/hrs_acceptance.py": "24e96d7bef760fd778b8a033ba022e484101852c64b42d45f31789cfe7facd4c",
+        "ai_tuner/adapters/grid_adapter.py": "e341de8c093d3b5241d4efdc568bb5c12e8d902a2d2fe5d18426599b4d9bef1b"
       },
       "readonly_files_sha256": {
         "/root/trading_system/.releases/ai-tuner-full-review/c0ad0c99-retry3/configs/hrs/config.yaml": "80c3cdfe3181a32493722cd282ed24a9a3e7c13b1e2e86fc8ed53c74f61b33d5"
@@ -118,5 +119,6 @@
   },
   "host_files": {
     "ai_tuner/ops/grid_shadow_check.py": "e3f74ef2020ff53367b5acc0e99ebcf246013b6522323b96217f02ebc548604a"
-  }
+  },
+  "approved_predecessor": "76c6c8c6cca7ad64a39fd9f17e3eba1fbf06e978"
 }
