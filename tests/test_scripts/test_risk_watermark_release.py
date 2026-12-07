@@ -202,3 +202,141 @@ def test_watermark_collector_uses_exact_current_hrs_repository_without_relaxing_
     with pytest.raises(module.ReleaseError,match='source scope'):module.validate_plan(doc)
     module.use_collector_diagnostics_plan()
     assert module.TARGETS['execution-facts'][2]=='ghcr.io/bearflower/trading-execution-facts'
+
+
+def test_flattening_is_required_only_for_watermark_hrs():
+    module=load()
+    for row in plan(module)['targets']:
+        if row['name']=='hrs':
+            with pytest.raises(module.ReleaseError,match='flatten'):
+                module.validate_flatten_scope(row)
+            row['flatten_proof']={'schema_version':1}
+            module.validate_flatten_scope(row)
+        else:
+            module.validate_flatten_scope(row)
+            row['flatten_proof']={'schema_version':1}
+            with pytest.raises(module.ReleaseError,match='flatten'):
+                module.validate_flatten_scope(row)
+    module.use_risk_observation_shadow_plan()
+    with pytest.raises(module.ReleaseError,match='flatten'):
+        module.validate_flatten_scope({'name':'hrs','flatten_proof':{'schema_version':1}})
+
+
+def test_flatten_validator_is_shipped_only_in_watermark_bundle():
+    module=load()
+    assert 'scripts/flatten_release_image.py' in module.BUNDLE_FILES
+    module.use_risk_observation_shadow_plan()
+    assert 'scripts/flatten_release_image.py' not in module.BUNDLE_FILES
+
+
+def test_workflow_flattens_only_hrs_and_passes_proof_to_finish_build():
+    text=(ROOT/'.github/workflows/risk-watermark.yml').read_text()
+    assert "matrix.name == 'hrs'" in text
+    assert 'scripts/flatten_release_image.py' in text
+    assert '--flatten-proof' in text
+    assert '-${{ matrix.name }}-flat' in text
+
+
+def flattened_row(module):
+    row=next(r for r in plan(module)['targets'] if r['name']=='hrs')
+    row.update(source='e'*40,deploy_id='00000042',hashes={p:'f'*64 for p in row['files']},
+               image=row['repository']+'@sha256:'+'d'*64)
+    row['flatten_proof']=dict(schema_version=1,profile='risk-watermark',name='hrs',
+        source=row['source'],deploy_id=row['deploy_id'],source_hashes=row['hashes'],
+        base_repo_digest=row['base'],base_image_id=row['old_image'],flat_repo_digest=row['image'],
+        parent_repo_digest=row['repository']+'@sha256:'+'c'*64)
+    return row
+
+
+@pytest.mark.parametrize('key', ['source','deploy_id','source_hashes','base_repo_digest','base_image_id','flat_repo_digest','parent_repo_digest','profile','name','schema_version'])
+def test_flattened_receipt_cannot_change_identity_or_pinned_base(key):
+    module=load();row=flattened_row(module)
+    assert module.validate_flatten_binding(row)
+    row['flatten_proof'][key]='wrong'
+    with pytest.raises(module.ReleaseError,match='flatten'):module.validate_flatten_binding(row)
+
+
+def test_flatten_server_validates_parent_ancestry_before_calling_helper(tmp_path,monkeypatch):
+    module=load();row=flattened_row(module)
+    base=dict(Id=row['old_image'],RootFS={'Layers':['base-layer']},RepoDigests=[row['base']])
+    parent=dict(Id='sha256:'+'1'*64,RootFS={'Layers':['unrelated-layer']},
+                RepoDigests=[row['flatten_proof']['parent_repo_digest']],
+                Config={'Labels':{'org.opencontainers.image.revision':row['source']}})
+    monkeypatch.setattr(module,'run',lambda *args,**kwargs:json.dumps([parent]) if args[:3]==('docker','image','inspect') else '')
+    with pytest.raises(module.ReleaseError,match='parent base'):
+        module.verify_flatten_image(row,{},base,tmp_path)
+
+
+def test_flatten_server_invokes_bundled_proof_validator_with_exact_images(tmp_path,monkeypatch):
+    module=load();row=flattened_row(module)
+    base=dict(Id=row['old_image'],RootFS={'Layers':['base-layer']},RepoDigests=[row['base']])
+    parent=dict(Id='sha256:'+'1'*64,RootFS={'Layers':['base-layer','patch-layer']},
+                RepoDigests=[row['flatten_proof']['parent_repo_digest']],
+                Config={'Labels':{'org.opencontainers.image.revision':row['source']}})
+    final=dict(Id='sha256:'+'2'*64)
+    helper=tmp_path/'scripts/flatten_release_image.py';helper.parent.mkdir()
+    helper.write_text("def validate_flatten_proof(proof,receipt,*,parent_inspect,base_inspect,flat_inspect):\n"
+        " assert proof == receipt['flatten_proof']\n"
+        " assert parent_inspect['RootFS']['Layers']==['base-layer','patch-layer']\n"
+        " assert base_inspect['Id']==receipt['old_image']\n"
+        " assert flat_inspect['Id']=='sha256:'+'2'*64\n"
+        " raise ValueError('tampered tree proof')\n")
+    calls=[]
+    def run(*args,**kwargs):
+        calls.append(args)
+        return json.dumps([parent]) if args[:3]==('docker','image','inspect') else ''
+    monkeypatch.setattr(module,'run',run)
+    with pytest.raises(module.ReleaseError,match='proof verification failed'):
+        module.verify_flatten_image(row,final,base,tmp_path)
+    assert ('docker','pull',row['flatten_proof']['parent_repo_digest']) in calls
+    assert not any(call[:2]==('docker','run') for call in calls)
+
+
+def test_finish_build_attaches_proof_and_runs_only_flat_image(tmp_path,monkeypatch):
+    module=load();row=flattened_row(module);proof=row.pop('flatten_proof')
+    final=row.pop('image');receipt=tmp_path/'receipt.json';receipt.write_text(json.dumps(row))
+    path=tmp_path/'proof.json';path.write_text(json.dumps(proof))
+    checked=[];calls=[]
+    monkeypatch.setattr(module,'verify_flatten_image',lambda row,*args:checked.append(copy.deepcopy(row)))
+    def run(*args,**kwargs):
+        calls.append(args)
+        return json.dumps([{}]) if args[:3]==('docker','image','inspect') else ''
+    monkeypatch.setattr(module,'run',run)
+    module.finish_build(receipt,final,path)
+    saved=json.loads(receipt.read_text())
+    assert saved['flatten_proof']==proof and saved['image']==final
+    assert checked[0]==saved
+    runs=[r for r in calls if r[:2]==('docker','run')]
+    assert len(runs)==1 and final in runs[0]
+    assert proof['parent_repo_digest'] not in runs[0]
+
+
+def test_finish_build_rejects_proof_on_unrelated_target_before_any_docker(tmp_path,monkeypatch):
+    module=load();row=next(r for r in plan(module)['targets'] if r['name']=='ai-tuner')
+    receipt=tmp_path/'receipt.json';receipt.write_text(json.dumps(row))
+    proof=tmp_path/'proof.json';proof.write_text('{}')
+    docker=Mock();monkeypatch.setattr(module,'run',docker)
+    with pytest.raises(module.ReleaseError,match='flatten'):
+        module.finish_build(receipt,row['repository']+'@sha256:'+'d'*64,proof)
+    docker.assert_not_called()
+
+
+@pytest.mark.parametrize('tamper', [None,'excluded_paths','version_sha256','runtime_config'])
+def test_real_flatten_helper_proof_is_checked_by_release_integration(tmp_path,monkeypatch,tamper):
+    from tests.test_scripts import test_flatten_release_image as fixture
+    from scripts.flatten_release_image import flatten_hrs_image
+    module=load();docker=fixture.Docker(tmp_path);row=fixture.receipt()
+    proof=flatten_hrs_image(fixture.PARENT,fixture.BASE,fixture.SOURCE,fixture.TAG,
+                           tmp_path/'real-proof',build_receipt=row,runner=docker)
+    row.update(old_image=proof['base_image_id'],image=proof['flat_repo_digest'],flatten_proof=proof)
+    base=json.loads(docker('docker','image','inspect',fixture.BASE))[0]
+    final=json.loads(docker('docker','image','inspect',row['image']))[0]
+    if tamper=='excluded_paths':proof['excluded_paths'].append('app/strategies')
+    elif tamper=='version_sha256':proof['version_sha256']='missing'
+    elif tamper=='runtime_config':final['Config']['User']='root'
+    monkeypatch.setattr(module,'run',docker)
+    if tamper:
+        with pytest.raises(module.ReleaseError,match='flatten proof verification failed'):
+            module.verify_flatten_image(row,final,base,ROOT)
+    else:
+        module.verify_flatten_image(row,final,base,ROOT)

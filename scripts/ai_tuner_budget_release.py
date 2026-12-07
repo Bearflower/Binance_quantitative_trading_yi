@@ -168,7 +168,8 @@ def use_risk_watermark_plan():
     PLAN_PATH = RISK_WATERMARK_PLAN
     BUNDLE_FILES = (str(PLAN_PATH), 'scripts/ai_tuner_budget_release.py', *ai, *collector, *AUDIT_FILES,
                    'deployment/daily-dec5/activate.py', 'deployment/ai-tuner-risk-alerts/activate.py',
-                   'scripts/deploy_full_regression.py', 'scripts/full_regression_build.py')
+                   'scripts/deploy_full_regression.py', 'scripts/full_regression_build.py',
+                   'scripts/flatten_release_image.py')
 
 
 def validate_runtime_override(row):
@@ -700,13 +701,68 @@ def code_check(receipt):
             "[importlib.import_module(m) for m in " + repr(receipt['modules']) + "]; print('source_verified')")
 
 
-def finish_build(receipt_path, image):
+def validate_flatten_scope(row):
+    required = PLAN_PATH == RISK_WATERMARK_PLAN and row.get('name') == 'hrs'
+    if required:
+        require(isinstance(row.get('flatten_proof'), dict), 'watermark HRS flatten proof required')
+    else:
+        require('flatten_proof' not in row, 'flatten proof outside reviewed scope')
+    return required
+
+
+def validate_flatten_binding(row):
+    if not validate_flatten_scope(row):
+        return False
+    proof = row['flatten_proof']
+    require(proof.get('schema_version') == 1 and proof.get('profile') == 'risk-watermark'
+            and proof.get('name') == 'hrs', 'flatten proof profile mismatch')
+    for key, expected in (('source', row['source']), ('deploy_id', row['deploy_id']),
+                          ('source_hashes', row['hashes']), ('base_repo_digest', row['base']),
+                          ('base_image_id', row['old_image']), ('flat_repo_digest', row['image'])):
+        require(proof.get(key) == expected, 'flatten proof binding mismatch: ' + key)
+    parent = proof.get('parent_repo_digest', '')
+    require(re.fullmatch(re.escape(row['repository']) + r'@sha256:[a-f0-9]{64}', parent)
+            and parent != row['image'], 'flatten parent digest mismatch')
+    return True
+
+
+def verify_flatten_image(row, image, base, helper_root):
+    require(validate_flatten_binding(row), 'flatten image outside reviewed scope')
+    proof = row['flatten_proof']
+    run('docker', 'pull', proof['parent_repo_digest'], timeout=600)
+    parent = json.loads(run('docker', 'image', 'inspect', proof['parent_repo_digest']))[0]
+    require(parent['RootFS']['Layers'][:len(base['RootFS']['Layers'])] == base['RootFS']['Layers']
+            and bool(base['RootFS']['Layers']), 'flatten parent base mismatch')
+    require(parent['Config'].get('Labels', {}).get('org.opencontainers.image.revision') == row['source']
+            and proof['parent_repo_digest'] in parent.get('RepoDigests', [])
+            and row['base'] in base.get('RepoDigests', []) and base['Id'] == row['old_image'],
+            'flatten parent provenance mismatch')
+    spec = importlib.util.spec_from_file_location('release_flatten_validator',
+        Path(helper_root) / 'scripts/flatten_release_image.py')
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    try:
+        helper.validate_flatten_proof(proof, row, parent_inspect=parent,
+                                     base_inspect=base, flat_inspect=image)
+    except (ValueError, KeyError, TypeError, RuntimeError) as exc:
+        raise ReleaseError('flatten proof verification failed') from exc
+
+
+def finish_build(receipt_path, image, flatten_proof=None):
     receipt = json.loads(receipt_path.read_text())
     require(re.fullmatch(re.escape(receipt['repository']) + r'@sha256:[a-f0-9]{64}', image), 'unexpected image repository')
+    if flatten_proof is not None:
+        receipt['flatten_proof'] = json.loads(Path(flatten_proof).read_text())
+    receipt['image'] = image
+    flattened = validate_flatten_binding(receipt)
     run('docker', 'pull', image, timeout=600)
+    if flattened:
+        run('docker', 'pull', receipt['base'], timeout=600)
+        final = json.loads(run('docker', 'image', 'inspect', image))[0]
+        base = json.loads(run('docker', 'image', 'inspect', receipt['base']))[0]
+        verify_flatten_image(receipt, final, base, ROOT)
     run('docker', 'run', '--rm', '--network', 'none', '--read-only', '--tmpfs', '/tmp',
         '--tmpfs', '/app/logs:rw,mode=1777', '--entrypoint', 'python', image, '-B', '-c', code_check(receipt))
-    receipt['image'] = image
     private_write(receipt_path, receipt)
 
 
@@ -721,6 +777,7 @@ def bundle(receipts, output, source):
                     else target['expected_hashes'] if PLAN_PATH == Path('deployment/uid-reconnect/plan.json')
                     else {p:sha256(ROOT/p) for p in target['files']})
         require(row['hashes'] == expected, 'receipt source mismatch')
+        validate_flatten_binding(row)
         require(re.fullmatch(re.escape(row['repository']) + r'@sha256:[a-f0-9]{64}', row.get('image', '')), 'unverified image receipt')
     require(len({r['deploy_id'] for r in rows}) == 1, 'build version mismatch')
     output.mkdir(parents=True, exist_ok=False)
@@ -754,6 +811,7 @@ class Release:
             if PLAN_PATH == Path('deployment/uid-reconnect/plan.json'):
                 require(r['hashes']==t['expected_hashes'],'reconnect release output differs from reviewed variant')
             require(re.fullmatch(re.escape(r['repository']) + r'@sha256:[a-f0-9]{64}', r.get('image', '')), 'invalid release image')
+            validate_flatten_binding(r)
         require(sha256(INVENTORY_FILE) == plan['inventory_sha256'], 'inspection inventory tool drift')
         self.source, self.project = source, project
         self.state = project / '.releases/server-inspection' / source
@@ -779,8 +837,12 @@ class Release:
         base = json.loads(run('docker', 'image', 'inspect', row['old_image']))[0]
         require(row['image'] in image.get('RepoDigests', []) and image['Config'].get('Labels', {}).get('org.opencontainers.image.revision') == self.source,
                 'image provenance mismatch')
-        require(image['Os'] == 'linux' and image['Architecture'] == 'amd64'
-                and image['RootFS']['Layers'][:len(base['RootFS']['Layers'])] == base['RootFS']['Layers'], 'image base mismatch')
+        require(image['Os'] == 'linux' and image['Architecture'] == 'amd64', 'image platform mismatch')
+        if validate_flatten_scope(row):
+            verify_flatten_image(row, image, base, self.bundle)
+        else:
+            require(image['RootFS']['Layers'][:len(base['RootFS']['Layers'])] == base['RootFS']['Layers'],
+                    'image base mismatch')
         run('docker', 'run', '--rm', '--network', 'none', '--read-only', '--tmpfs', '/tmp',
             '--tmpfs', '/app/logs:rw,mode=1777', '--entrypoint', 'python', row['image'], '-B', '-c', code_check(row))
         self.save(row['name'] + '-image.json', {'image_id': image['Id'], 'created': image['Created'], 'digest': row['image'], 'hashes': row['hashes']})
@@ -1230,6 +1292,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['matrix','prepare','finish-build','bundle','stage','activate','finalize','deploy'])
     parser.add_argument('--name'); parser.add_argument('--output', type=Path); parser.add_argument('--source')
+    parser.add_argument('--flatten-proof', type=Path)
     parser.add_argument('--deploy-id'); parser.add_argument('--receipt', type=Path); parser.add_argument('--image')
     parser.add_argument('--receipts', type=Path); parser.add_argument('--bundle', type=Path)
     profiles = parser.add_mutually_exclusive_group()
@@ -1257,7 +1320,7 @@ def main():
         use_collector_diagnostics_plan()
     if args.action == 'matrix': print(json.dumps({'include': read_plan(ROOT/PLAN_PATH)['targets']}))
     elif args.action == 'prepare': prepare(args.name,args.output,args.source,args.deploy_id)
-    elif args.action == 'finish-build': finish_build(args.receipt,args.image)
+    elif args.action == 'finish-build': finish_build(args.receipt,args.image,args.flatten_proof)
     elif args.action == 'bundle': bundle(args.receipts,args.output,args.source)
     else:
         release = Release(args.bundle,args.source)
