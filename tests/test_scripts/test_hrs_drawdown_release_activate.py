@@ -124,3 +124,22 @@ def test_missing_historical_compose_source_is_preserved_as_missing(tmp_path):
     validate_stack_sources({str(missing):None})
     missing.write_text('{}')
     with pytest.raises(RuntimeError):validate_stack_sources({str(missing):None})
+
+
+def test_compose_config_renders_all_profiles_without_starting_services(tmp_path,monkeypatch):
+    import scripts.hrs_drawdown_release as mod
+    ops=object.__new__(mod.ProductionOps);ops.project=tmp_path
+    files=[str(tmp_path/'semantic-compose.yml'),str(tmp_path/'compose.images.json')]
+    calls=[]
+    def render(*args,**kwargs):
+        calls.append(args)
+        return '{"services":{"ai-tuner-funding-schedule":{"image":"candidate"}}}'
+    monkeypatch.setattr(mod,'run',render)
+    result=ops.compose_config(files)
+    assert result['services']['ai-tuner-funding-schedule']['image']=='candidate'
+    command=calls[0]
+    assert command[:2]==('docker','compose')
+    assert command[command.index('--profile')+1]=='*'
+    assert command[-3:]==('config','--format','json')
+    assert [command[i+1] for i,arg in enumerate(command) if arg=='-f']==files
+    assert not any(arg in ('up','start','restart') for arg in command)

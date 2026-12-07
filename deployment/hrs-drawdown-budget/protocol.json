@@ -10,15 +10,22 @@
   },
   "boundary_id": 251225,
   "compose_file_hashes": {
+    "/root/trading_system/.ops/hrs-drawdown-budget/semantic-compose-010df04b0753.yml": "010df04b07537b910843874e7b9c05fac2fab74961c24e9834943270fef14ff0",
     "/root/trading_system/docker-compose.logging.yml": "429cd797de324dea2566d0b1f768977ce8a103acd6f7af7d9f7e29a59d3847ab",
-    "/root/trading_system/docker-compose.override.yml": "2b82ebde4a6cd28fa264631119dd7ef8fbc6eedbc99979bc5174a7feec0870d4",
-    "/root/trading_system/docker-compose.yml": "29a290f92565610f03587d5c5212e18064f740463d5c3000f8972f41badd88c0"
+    "/root/trading_system/docker-compose.override.yml": "2b82ebde4a6cd28fa264631119dd7ef8fbc6eedbc99979bc5174a7feec0870d4"
   },
   "compose_files": [
-    "/root/trading_system/docker-compose.yml",
+    "/root/trading_system/.ops/hrs-drawdown-budget/semantic-compose-010df04b0753.yml",
     "/root/trading_system/docker-compose.override.yml",
     "/root/trading_system/docker-compose.logging.yml"
   ],
+  "compose_semantic_source": {
+    "ci_run": 47742885831,
+    "file_sha256": "010df04b07537b910843874e7b9c05fac2fab74961c24e9834943270fef14ff0",
+    "git_path": "docker-compose.yml",
+    "source_sha": "251663d3b15b71d5ed63acf8dec22477f583ca8a"
+  },
+  "compose_validation_only": true,
   "consumer_compose_stacks": {
     "ai-tuner": {
       "files": [
