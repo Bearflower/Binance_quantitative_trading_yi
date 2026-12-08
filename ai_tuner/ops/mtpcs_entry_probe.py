@@ -11,7 +11,6 @@ import sys
 import asyncpg
 import structlog
 
-structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
 from shared.accounting.account_cutover import account_cutover_ms, collection_window
 from shared.binance_account_mode import configured_pm
 from shared.readonly_client import ReadOnlyBinanceClient
@@ -107,7 +106,9 @@ async def inspect_first(db, api):
             )
             owners = await db.fetch(
                 "SELECT DISTINCT strategy,source_kind FROM trading.order_strategy_evidence "
-                "WHERE account_id=$1 AND symbol=$2 AND order_id::text=$3",
+                "WHERE account_id=$1 AND symbol=$2 AND order_id::text=$3 UNION "
+                "SELECT DISTINCT strategy,'trade_records' AS source_kind FROM trading.trade_records "
+                "WHERE account_id=$1 AND symbol=$2 AND order_id=$3",
                 ACCOUNT, symbol, order_id,
             )
             fill_ids = await db.fetch(
@@ -142,6 +143,7 @@ async def inspect_first(db, api):
 
 
 async def main():
+    structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
     pm = configured_pm()
     if os.getenv("TRADE_ACCOUNT_ID", ACCOUNT) != ACCOUNT or sys.argv[1] != ('pm' if pm else 'classic'):
         raise RuntimeError("account mismatch")
@@ -157,4 +159,5 @@ async def main():
         await db.close()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

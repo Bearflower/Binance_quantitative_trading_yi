@@ -22,10 +22,10 @@ AI_SOURCES = {
     "hrs_acceptance": "cefa53a70c40d74ca842626c00f9565a5eb84d8649eb1c1cf98edf2b9103bc7f",
     "hrs_observation": "2778ad9e3bc4c60d8c34812f9589bc8162f917c560b608a3831ef3a73c07bd08",
     "log_retention_check": "1135d85d08cee05ae8476935f50669e67971da02ed7e5205ff63de5f13ac4667",
-    "mtpcs_entry_probe": "c33768fbfd04e8f2009305750c63130e818bec9a64ef47b41cc8527b12bd3c66",
-    "mtpcs_observation": "adf1112cfb6c4aee2fbf36e8d3eda5302d8b370a699e15381737a54a7f768705",
+    "mtpcs_entry_probe": "535a0f79afa33fcb848cec5efabe4dde84a581bb82ef90c73e202d6ad3db0baf",
+    "mtpcs_observation": "b5b8a86730188d1e6440b988a38f4c754199497e81e7068d1fc46cf46264dd77",
     "mtpcs_order_archive": "718a33c4cf727508b36fb380d14ce08b8e4deb547efc107157116f951e58511d",
-    "mtpcs_shadow_summary": "5468aeb6f60f3a5a80f38783d3a52e369cca5710b1d8db900db50ab7e86ca802",
+    "mtpcs_shadow_summary": "bbd45ab9babf48b23fa7d96df732ae5d76afbdba0dfc904cbeb4ac0c343e1574",
 }
 MONTHLY = "scripts/maintain_monthly_facts_host.py"
 MONTHLY_DEST = ".deploy_tmp/dashboard-monthly-facts-host.py"
