@@ -19,7 +19,7 @@ def collect_execution(containers, now_ms):
         import importlib.util
         import os
         source=Path(os.environ.get('TRADING_ROOT','/root/trading_system'))/'strategies/grid/execution/risk_evidence.py'
-        if source.exists():
+        if os.path.isfile(source):
             spec=importlib.util.spec_from_file_location('grid_execution_risk_evidence',source)
             module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
             inspect_execution=module.inspect_execution
