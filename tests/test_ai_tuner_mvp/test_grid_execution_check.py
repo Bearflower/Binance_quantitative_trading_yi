@@ -29,7 +29,8 @@ def test_collect_execution_reads_declared_account_and_heartbeats(tmp_path):
  pg={'Name':'/trading_system-grid-pg-projector','Mounts':mounts,'Config':{'Env':[
   'GRID_ACCOUNT_ID=grid_pm_ethusdt_01','GRID_SUBACCOUNT_MODE=pm']}}
  r=collect_execution([ex,pg],5001)
- assert r['available'] is True and r['account_id']=='grid_pm_ethusdt_01' and not r['failures']
+ assert r.get('failures')==[], r
+ assert r['available'] is True and r['account_id']=='grid_pm_ethusdt_01'
 
 def test_collector_script_import_without_pythonpath(tmp_path):
  import os,subprocess,sys
