@@ -1,0 +1,15 @@
+{
+  "permission_manifest_sha256": "350cb88ca4b4b461d27ee25151e0b7f7c232f8ab68a8213156c034624c96221d",
+  "services": [
+    {
+      "name": "grid",
+      "container": "trading_system-grid-executor",
+      "base_image": "ghcr.io/bearflower/trading-grid@sha256:f6ff1497ba48028dfbce83cca70678ad9590a1e5aad0600f9bd49650e8779ad2",
+      "files": {
+        "strategies/grid/execution/engine.py": "6edf08b60355a95d6df5b4174643d5f3efe9ed3bff27897690f0bb838af90267",
+        "strategies/grid/execution/main.py": "c609eba04757dca70f15bd56835bfcfb86dcf896ab6848b6c458e6924a4db732",
+        "strategies/grid/execution/risk_evidence.py": null
+      }
+    }
+  ]
+}
