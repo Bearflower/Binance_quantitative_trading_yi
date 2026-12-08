@@ -42,7 +42,9 @@ def at(value):
 
 
 def test_original_104_definitions_and_bytes_prefix_remain_unchanged():
-    old = {key: value for key, value in registry().items() if key not in EXPECTED}
+    # ESPUSDT / AZTECUSDT 为本次补丁追加，不在原 108 中；排除后原 104 哈希应完整保留。
+    original_scope = set(EXPECTED) | {'ESPUSDT', 'AZTECUSDT'}
+    old = {key: value for key, value in registry().items() if key not in original_scope}
     assert len(old) == 104
     assert hashlib.sha256(json.dumps(old, sort_keys=True, separators=(',', ':')).encode()).hexdigest() == '3964e816d4c694994c7a64bf78d51bb8e9c4a6367381488a48a8777504ea5c47'
     raw = (ROOT / 'services/market_cap/assets.json').read_bytes()

@@ -19,7 +19,9 @@ def registry():
 
 
 def test_original_94_deployed_entries_survive_source_reconciliation():
-    old = {k:v for k,v in registry().items() if k not in EXPECTED and k not in {'XLMUSDT','ZROUSDT','MEMEUSDT','POWERUSDT','CKBUSDT','AVAAIUSDT','1000XECUSDT','ESPORTSUSDT'}}
+    # ESPUSDT / AZTECUSDT 为本次补丁追加，不在原 108 中；排除后原 94 哈希应完整保留。
+    original_scope = set(EXPECTED) | {'XLMUSDT','ZROUSDT','MEMEUSDT','POWERUSDT','CKBUSDT','AVAAIUSDT','1000XECUSDT','ESPORTSUSDT','ESPUSDT','AZTECUSDT'}
+    old = {k:v for k,v in registry().items() if k not in original_scope}
     assert len(old) == 94
     assert hashlib.sha256(json.dumps(old,sort_keys=True,separators=(',',':')).encode()).hexdigest() == '214247d11e1452d367664c86c14f501f57435a26146903f0b92cd083e7ea214d'
 

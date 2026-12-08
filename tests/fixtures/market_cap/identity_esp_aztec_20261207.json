@@ -1,0 +1,700 @@
+{
+  "cg_espresso": {
+    "url": "https://api.coingecko.com/api/v3/coins/espresso?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+    "status": 200,
+    "available_at": "2026-12-07T13:14:55.647857+00:00",
+    "response_sha256": "d3c2c9ded7d1f573005df8a880da009d886630fc913a9d8be8e0b5ea9af52306",
+    "raw_response_file": "identity_esp_aztec_20261207_cg_espresso.json.gz",
+    "identity": {
+      "id": "espresso",
+      "name": "Espresso",
+      "symbol": "esp",
+      "platforms": {
+        "ethereum": "0x031de51f3e8016514bd0963d0b2ab825a591db9a",
+        "arbitrum-one": "0x3b8db18e69d6686ad9371a423afe3dd1065c94f1"
+      },
+      "asset_platform_id": "ethereum",
+      "links": {
+        "homepage": [
+          "https://www.espresso.foundation/",
+          "https://www.espressosys.com/"
+        ],
+        "whitepaper": "https://docs.espressosys.com/network",
+        "blockchain_site": [
+          "https://explorer.main.net.espresso.network/",
+          "https://intel.arkm.com/explorer/token/espresso",
+          "https://etherscan.io/token/0x031de51f3e8016514bd0963d0b2ab825a591db9a",
+          "https://ethplorer.io/address/0x031de51f3e8016514bd0963d0b2ab825a591db9a",
+          "https://arbiscan.io/token/0x3b8db18e69d6686ad9371a423afe3dd1065c94f1"
+        ],
+        "official_forum_url": [
+          "https://www.youtube.com/@espressosys",
+          "https://medium.com/@espressosys",
+          "https://farcaster.xyz/espressosys"
+        ],
+        "chat_url": [],
+        "announcement_url": [],
+        "snapshot_url": null,
+        "twitter_screen_name": "EspressoSys",
+        "facebook_username": "",
+        "bitcointalk_thread_identifier": null,
+        "telegram_channel_identifier": "",
+        "subreddit_url": null,
+        "repos_url": {
+          "github": [
+            "https://github.com/EspressoSystems"
+          ],
+          "bitbucket": []
+        }
+      }
+    }
+  },
+  "cg_aztec": {
+    "url": "https://api.coingecko.com/api/v3/coins/aztec?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+    "status": 200,
+    "available_at": "2026-12-07T13:15:16.158460+00:00",
+    "response_sha256": "e9010dd850ad06df6bac6b82341e483bcbbb12aa9a351cc855d58d5ef89d978a",
+    "raw_response_file": "identity_esp_aztec_20261207_cg_aztec.json.gz",
+    "identity": {
+      "id": "aztec",
+      "name": "Aztec",
+      "symbol": "aztec",
+      "asset_platform_id": "ethereum",
+      "platforms": {
+        "ethereum": "0xa27ec0006e59f245217ff08cd52a7e8b169e62d2",
+        "hyperliquid": "0x32b15e526a6136d7215cbbbfa924afc7",
+        "hyperevm": "0x5515b8079793caa680df5391a6ef4c73911a3920"
+      },
+      "links": {
+        "homepage": [
+          "https://aztec.network/"
+        ],
+        "whitepaper": "https://docs.aztec.network/",
+        "blockchain_site": [
+          "https://etherscan.io/token/0xA27EC0006e59f245217Ff08CD52A7E8b169E62D2",
+          "https://ethplorer.io/address/0xA27EC0006e59f245217Ff08CD52A7E8b169E62D2",
+          "https://app.hyperliquid.xyz/explorer/token/0x32b15e526a6136d7215cbbbfa924afc7",
+          "https://hypurrscan.io/token/0x32b15e526a6136d7215cbbbfa924afc7",
+          "https://hyperevmscan.io/token/0x5515b8079793caa680df5391a6ef4c73911a3920"
+        ],
+        "official_forum_url": [
+          "https://discord.com/invite/aztec",
+          "https://www.youtube.com/channel/UCyr94cC0lyNJkyCmmLwbh7A"
+        ],
+        "chat_url": [],
+        "announcement_url": [],
+        "snapshot_url": null,
+        "twitter_screen_name": "aztecnetwork",
+        "facebook_username": "",
+        "bitcointalk_thread_identifier": null,
+        "telegram_channel_identifier": "",
+        "subreddit_url": null,
+        "repos_url": {
+          "github": [],
+          "bitbucket": []
+        }
+      }
+    }
+  },
+  "cg_quotes": {
+    "url": "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=espresso,aztec&per_page=250",
+    "started_at": "2026-12-07T13:19:14.673878+00:00",
+    "available_at": "2026-12-07T13:19:15.543233+00:00",
+    "status": 200,
+    "response_sha256": "3a92ceb4ae8c893de96734cff4c05e296d0dd795ca2d0fd6abbd58ca4c80f3c2",
+    "raw_response_file": "identity_esp_aztec_20261207_cg_quotes.json.gz",
+    "data": [
+      {
+        "id": "espresso",
+        "symbol": "esp",
+        "name": "Espresso",
+        "image": "https://coin-images.coingecko.com/coins/images/67626/large/espresso.jpg?1753324525",
+        "current_price": 0.121864,
+        "market_cap": 90069193,
+        "market_cap_rank": 237,
+        "fully_diluted_valuation": 441477831,
+        "total_volume": 37673189,
+        "high_24h": 0.125472,
+        "low_24h": 0.089634,
+        "price_change_24h": 0.03152926,
+        "price_change_percentage_24h": 34.9026,
+        "market_cap_change_24h": 23361138,
+        "market_cap_change_percentage_24h": 35.01997,
+        "circulating_supply": 738581351.8212926,
+        "total_supply": 3620186665.8212924,
+        "max_supply": null,
+        "ath": 0.217368,
+        "ath_change_percentage": -43.93646,
+        "ath_date": "2026-02-24T00:10:22.000Z",
+        "atl": 0.05223,
+        "atl_change_percentage": 133.32178,
+        "atl_date": "2026-02-15T11:15:15.000Z",
+        "roi": null,
+        "last_updated": "2026-12-07T13:18:54.000Z"
+      },
+      {
+        "id": "aztec",
+        "symbol": "aztec",
+        "name": "Aztec",
+        "image": "https://coin-images.coingecko.com/coins/images/70681/large/aztec.png?1763091883",
+        "current_price": 0.00966629,
+        "market_cap": 38709020,
+        "market_cap_rank": 432,
+        "fully_diluted_valuation": 100005425,
+        "total_volume": 38631292,
+        "high_24h": 0.01205389,
+        "low_24h": 0.00673708,
+        "price_change_24h": 0.00255494,
+        "price_change_percentage_24h": 35.92755,
+        "market_cap_change_24h": 10274345,
+        "market_cap_change_percentage_24h": 36.13316,
+        "circulating_supply": 4006166215.94,
+        "total_supply": 10350000000.0,
+        "max_supply": 10350000000.0,
+        "ath": 0.03989623,
+        "ath_change_percentage": -75.77141,
+        "ath_date": "2026-02-20T21:05:24.000Z",
+        "atl": 0.00578771,
+        "atl_change_percentage": 67.01409,
+        "atl_date": "2026-12-05T13:10:10.000Z",
+        "roi": null,
+        "last_updated": "2026-12-07T13:18:54.000Z"
+      }
+    ]
+  },
+  "cmc_quotes": {
+    "url": "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/quotes/latest?id=39548,39521",
+    "started_at": "2026-12-07T13:19:15.543345+00:00",
+    "available_at": "2026-12-07T13:19:16.245833+00:00",
+    "status": 200,
+    "response_sha256": "0113e8ef3f5b907aa1bdbabed0b8f6125f834169e1889fd452d826b8429c759b",
+    "raw_response_file": "identity_esp_aztec_20261207_cmc_quotes.json.gz",
+    "data": [
+      {
+        "tags": [
+          {
+            "slug": "platform",
+            "name": "Platform",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "privacy",
+            "name": "Privacy",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "zero-knowledge-proofs",
+            "name": "Zero Knowledge Proofs",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "smart-contracts",
+            "name": "Smart Contracts",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "ethereum-ecosystem",
+            "name": "Ethereum Ecosystem",
+            "category": "PLATFORM"
+          },
+          {
+            "slug": "layer-2",
+            "name": "Layer 2",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "hashkey-capital-portfolio",
+            "name": "Hashkey Capital Portfolio",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "a16z-portfolio",
+            "name": "a16z Portfolio",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "paradigm-portfolio",
+            "name": "Paradigm Portfolio",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-ecosystem",
+            "name": "Binance Ecosystem",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-listing",
+            "name": "Binance Listing",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "coinlist-launchpad",
+            "name": "Coinlist Launchpad",
+            "category": "CATEGORY"
+          }
+        ],
+        "id": 39521,
+        "name": "Aztec",
+        "symbol": "AZTEC",
+        "slug": "aztec",
+        "is_active": 1,
+        "infinite_supply": false,
+        "is_fiat": 0,
+        "circulating_supply": 2879599600,
+        "total_supply": 10350000000,
+        "max_supply": 10350000000,
+        "date_added": "2026-02-12T07:00:00.000Z",
+        "num_market_pairs": 147,
+        "cmc_rank": 430,
+        "last_updated": "2026-12-07T13:19:12.135Z",
+        "tvl_ratio": null,
+        "platform": {
+          "id": 1027,
+          "slug": "ethereum",
+          "name": "Ethereum",
+          "symbol": "ETH",
+          "token_address": "0xA27EC0006e59f245217Ff08CD52A7E8b169E62D2"
+        },
+        "self_reported_circulating_supply": 2879599600,
+        "self_reported_market_cap": 28016094.916785717,
+        "minted_market_cap": 100696840.77,
+        "quote": [
+          {
+            "id": 2781,
+            "symbol": "USD",
+            "price": 0.009729163358956473,
+            "volume_24h": 76682172.64663517,
+            "volume_change_24h": 245.191059792073,
+            "cex_volume_24h": 70583753.49782418,
+            "dex_volume_24h": 6098419.148811005,
+            "percent_change_1h": -1.818569815999,
+            "percent_change_24h": 33.918943182542,
+            "percent_change_7d": 16.497382020127,
+            "percent_change_30d": -29.110030608564,
+            "percent_change_60d": -36.072873589541,
+            "percent_change_90d": -34.276387948376,
+            "market_cap": 28016094.916785717,
+            "market_cap_dominance": 0.0016,
+            "fully_diluted_market_cap": 100696840.77,
+            "minted_market_cap": 100696840.77,
+            "tvl": null,
+            "last_updated": "2026-12-07T13:18:02.000Z"
+          }
+        ]
+      },
+      {
+        "tags": [
+          {
+            "slug": "interoperability",
+            "name": "Interoperability",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "scaling",
+            "name": "Scaling",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "ethereum-ecosystem",
+            "name": "Ethereum Ecosystem",
+            "category": "PLATFORM"
+          },
+          {
+            "slug": "arbitrum-ecosystem",
+            "name": "Arbitrum Ecosystem",
+            "category": "PLATFORM"
+          },
+          {
+            "slug": "binance-wallet-ido",
+            "name": "Binance Wallet IDO",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-ecosystem",
+            "name": "Binance Ecosystem",
+            "category": "CATEGORY"
+          },
+          {
+            "slug": "binance-listing",
+            "name": "Binance Listing",
+            "category": "CATEGORY"
+          }
+        ],
+        "id": 39548,
+        "name": "Espresso",
+        "symbol": "ESP",
+        "slug": "espresso",
+        "is_active": 1,
+        "infinite_supply": true,
+        "is_fiat": 0,
+        "circulating_supply": 520550000,
+        "total_supply": 3590000000,
+        "max_supply": null,
+        "date_added": "2026-02-12T11:00:00.000Z",
+        "num_market_pairs": 152,
+        "cmc_rank": 182,
+        "last_updated": "2026-12-07T13:19:12.208Z",
+        "tvl_ratio": null,
+        "platform": {
+          "id": 11841,
+          "slug": "arbitrum",
+          "name": "Arbitrum",
+          "symbol": "ARB",
+          "token_address": "0x3b8db18e69d6686ad9371a423afe3dd1065c94f1"
+        },
+        "self_reported_circulating_supply": 538500000,
+        "self_reported_market_cap": 65573463.01921305,
+        "minted_market_cap": 437156420.13,
+        "quote": [
+          {
+            "id": 2781,
+            "symbol": "USD",
+            "price": 0.12177059056492674,
+            "volume_24h": 59532264.54554396,
+            "volume_change_24h": 743.017049484355,
+            "cex_volume_24h": 58673020.366942726,
+            "dex_volume_24h": 859244.1786012386,
+            "percent_change_1h": 0.024014737299,
+            "percent_change_24h": 34.750718871892,
+            "percent_change_7d": 57.161578058053,
+            "percent_change_30d": 60.401760116541,
+            "percent_change_60d": 11.011463340365,
+            "percent_change_90d": 31.173785432718,
+            "market_cap": 63387680.91857261,
+            "market_cap_dominance": 0.0037,
+            "fully_diluted_market_cap": 437156420.13,
+            "minted_market_cap": 437156420.13,
+            "tvl": null,
+            "last_updated": "2026-12-07T13:18:02.000Z"
+          }
+        ]
+      }
+    ]
+  },
+  "binance_coins": {
+    "url": "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll",
+    "status": 200,
+    "available_at": "2026-12-07T02:27:57.893687+00:00",
+    "response_sha256": "8cab825ad73c3da6410843ffa8aa59d02c97dbe90559b0119b8c69727cc66cd2",
+    "raw_response_file": "identity_natural_four_20261207_binance_coins.json.gz",
+    "data": [
+      {
+        "coin": "ESP",
+        "name": "Espresso",
+        "depositAllEnable": true,
+        "withdrawAllEnable": true,
+        "depositHideAll": false,
+        "withdrawHideAll": false,
+        "logoUrl": "https://bin.bnbstatic.com/image/admin_mgs_image_upload/20260212/5cba848a-d675-450d-9a91-6e29ee45cd1b.png",
+        "totalAmount": null,
+        "hotFlag": 0,
+        "btcValuation": null,
+        "isLegalMoney": false,
+        "networkList": [
+          {
+            "network": "ARBITRUM",
+            "networkDisplay": "ARBITRUM",
+            "coin": "ESP",
+            "name": "Arbitrum One",
+            "depositDust": "0.00000001",
+            "depositEnable": true,
+            "withdrawEnable": true,
+            "depositHideEnable": false,
+            "withdrawHideEnable": false,
+            "depositDesc": "",
+            "depositMsgCategoryDesc": "Wallet Maintenance",
+            "withdrawDesc": "",
+            "withdrawMsgCategoryDesc": "Wallet Maintenance",
+            "specialTips": "",
+            "specialWithdrawTips": "",
+            "depositFee": "0",
+            "withdrawFee": "1.73",
+            "withdrawMin": "3.46",
+            "estimatedRecoveryTime": null,
+            "estimatedArrivalTime": 1,
+            "label": "",
+            "busy": false,
+            "contractAddress": "0x3b8db18e69d6686ad9371a423afe3dd1065c94f1",
+            "denomination": 1,
+            "entityTag": "main",
+            "withdrawIntegerMultiple": "0.00000001",
+            "isDefault": false,
+            "withdrawIsTag": false,
+            "insertTime": 1770882227000,
+            "updateTime": 1796605273000,
+            "blockUrl": "https://arbiscan.io/block/",
+            "txUrl": "https://arbiscan.io/tx/",
+            "addressUrl": "https://arbiscan.io/address/",
+            "resetAddressStatus": false,
+            "forceStatus": false,
+            "sameAddress": false,
+            "minConfirm": 30,
+            "lockConfirm": 120,
+            "confirmType": 1,
+            "addressRegex": "^(0x)[0-9A-Fa-f]{40}$",
+            "addressRule": "",
+            "memoRegex": "",
+            "withdrawMax": "99999999",
+            "withdrawInternalMin": "0.00000001",
+            "estimatedUnlockTime": 36,
+            "contractAddressUrl": "https://arbiscan.io/token/",
+            "quest": ""
+          },
+          {
+            "network": "ETH",
+            "networkDisplay": "ETH",
+            "coin": "ESP",
+            "name": "Ethereum (ERC20)",
+            "depositDust": "0.00000001",
+            "depositEnable": true,
+            "withdrawEnable": true,
+            "depositHideEnable": false,
+            "withdrawHideEnable": false,
+            "depositDesc": "",
+            "depositMsgCategoryDesc": "Wallet Maintenance",
+            "withdrawDesc": "",
+            "withdrawMsgCategoryDesc": "Low Hot Wallet Balance",
+            "specialTips": "",
+            "specialWithdrawTips": "",
+            "depositFee": "0",
+            "withdrawFee": "3.61",
+            "withdrawMin": "7.22",
+            "estimatedRecoveryTime": null,
+            "estimatedArrivalTime": 2,
+            "label": "",
+            "busy": false,
+            "contractAddress": "0x031de51f3e8016514bd0963d0b2ab825a591db9a",
+            "denomination": 1,
+            "entityTag": "main",
+            "withdrawIntegerMultiple": "0.00000001",
+            "isDefault": true,
+            "withdrawIsTag": false,
+            "insertTime": 1770882161000,
+            "updateTime": 1796605254000,
+            "blockUrl": "https://etherscan.io/block/",
+            "txUrl": "https://etherscan.io/tx/",
+            "addressUrl": "https://etherscan.io/address/",
+            "resetAddressStatus": false,
+            "forceStatus": false,
+            "sameAddress": false,
+            "minConfirm": 6,
+            "lockConfirm": 64,
+            "confirmType": 0,
+            "addressRegex": "^(0x)[0-9A-Fa-f]{40}$",
+            "addressRule": "",
+            "memoRegex": "",
+            "withdrawMax": "99999999",
+            "withdrawInternalMin": "0.00000001",
+            "estimatedUnlockTime": 14,
+            "contractAddressUrl": "https://etherscan.io/token/",
+            "quest": ""
+          }
+        ],
+        "free": null,
+        "locked": null,
+        "freeze": null,
+        "withdrawing": null,
+        "ipoing": null,
+        "ipoable": null,
+        "storage": null,
+        "trading": true,
+        "etf": false
+      }
+    ]
+  },
+  "binance_futures": {
+    "url": "https://fapi.binance.com/fapi/v1/exchangeInfo",
+    "status": 200,
+    "available_at": "2026-12-07T02:27:58.054887+00:00",
+    "response_sha256": "4899079a515a63cc54fbaa17437cec78e2c1d34556b318e4ab8d24f7a1879f66",
+    "raw_response_file": "identity_natural_four_20261207_binance_futures.json.gz",
+    "data": [
+      {
+        "symbol": "ESPUSDT",
+        "pair": "ESPUSDT",
+        "contractType": "PERPETUAL",
+        "deliveryDate": 4133404800000,
+        "onboardDate": 1770711000000,
+        "status": "TRADING",
+        "maintMarginPercent": "2.5000",
+        "requiredMarginPercent": "5.0000",
+        "baseAsset": "ESP",
+        "quoteAsset": "USDT",
+        "marginAsset": "USDT",
+        "pricePrecision": 7,
+        "quantityPrecision": 0,
+        "baseAssetPrecision": 8,
+        "quotePrecision": 8,
+        "underlyingType": "COIN",
+        "underlyingSubType": [
+          "Crypto"
+        ],
+        "triggerProtect": "0.1500",
+        "liquidationFee": "0.015000",
+        "marketTakeBound": "0.15",
+        "maxMoveOrderLimit": 10000,
+        "filters": [
+          {
+            "minPrice": "0.0000100",
+            "tickSize": "0.0000100",
+            "maxPrice": "200",
+            "filterType": "PRICE_FILTER"
+          },
+          {
+            "maxQty": "10000000",
+            "stepSize": "1",
+            "filterType": "LOT_SIZE",
+            "minQty": "1"
+          },
+          {
+            "stepSize": "1",
+            "minQty": "1",
+            "filterType": "MARKET_LOT_SIZE",
+            "maxQty": "1000000"
+          },
+          {
+            "limit": 200,
+            "filterType": "MAX_NUM_ORDERS"
+          },
+          {
+            "filterType": "MIN_NOTIONAL",
+            "notional": "5"
+          },
+          {
+            "multiplierDown": "0.8500",
+            "filterType": "PERCENT_PRICE",
+            "multiplierUp": "1.1500",
+            "multiplierDecimal": "4"
+          },
+          {
+            "filterType": "POSITION_RISK_CONTROL",
+            "positionControlSide": "NONE"
+          }
+        ],
+        "orderTypes": [
+          "LIMIT",
+          "MARKET",
+          "STOP",
+          "STOP_MARKET",
+          "TAKE_PROFIT",
+          "TAKE_PROFIT_MARKET",
+          "TRAILING_STOP_MARKET"
+        ],
+        "timeInForce": [
+          "GTC",
+          "IOC",
+          "FOK",
+          "GTX",
+          "GTD"
+        ],
+        "permissionSets": [
+          "GRID",
+          "COPY",
+          "RPI",
+          "DCA",
+          "PSB"
+        ]
+      },
+      {
+        "symbol": "AZTECUSDT",
+        "pair": "AZTECUSDT",
+        "contractType": "PERPETUAL",
+        "deliveryDate": 4133404800000,
+        "onboardDate": 1770784200000,
+        "status": "TRADING",
+        "maintMarginPercent": "2.5000",
+        "requiredMarginPercent": "5.0000",
+        "baseAsset": "AZTEC",
+        "quoteAsset": "USDT",
+        "marginAsset": "USDT",
+        "pricePrecision": 7,
+        "quantityPrecision": 0,
+        "baseAssetPrecision": 8,
+        "quotePrecision": 8,
+        "underlyingType": "COIN",
+        "underlyingSubType": [
+          "Layer-2",
+          "Crypto"
+        ],
+        "triggerProtect": "0.1500",
+        "liquidationFee": "0.020000",
+        "marketTakeBound": "0.15",
+        "maxMoveOrderLimit": 10000,
+        "filters": [
+          {
+            "tickSize": "0.0000100",
+            "minPrice": "0.0000100",
+            "filterType": "PRICE_FILTER",
+            "maxPrice": "200"
+          },
+          {
+            "filterType": "LOT_SIZE",
+            "minQty": "1",
+            "maxQty": "20000000",
+            "stepSize": "1"
+          },
+          {
+            "stepSize": "1",
+            "minQty": "1",
+            "maxQty": "5000000",
+            "filterType": "MARKET_LOT_SIZE"
+          },
+          {
+            "filterType": "MAX_NUM_ORDERS",
+            "limit": 200
+          },
+          {
+            "notional": "5",
+            "filterType": "MIN_NOTIONAL"
+          },
+          {
+            "filterType": "PERCENT_PRICE",
+            "multiplierDecimal": "4",
+            "multiplierDown": "0.8500",
+            "multiplierUp": "1.1500"
+          },
+          {
+            "positionControlSide": "NONE",
+            "filterType": "POSITION_RISK_CONTROL"
+          }
+        ],
+        "orderTypes": [
+          "LIMIT",
+          "MARKET",
+          "STOP",
+          "STOP_MARKET",
+          "TAKE_PROFIT",
+          "TAKE_PROFIT_MARKET",
+          "TRAILING_STOP_MARKET"
+        ],
+        "timeInForce": [
+          "GTC",
+          "IOC",
+          "FOK",
+          "GTX",
+          "GTD"
+        ],
+        "permissionSets": [
+          "GRID",
+          "COPY",
+          "RPI",
+          "DCA",
+          "PSB"
+        ]
+      }
+    ]
+  },
+  "official_urls": {
+    "ESPUSDT": "https://www.binance.com/en/support/announcement/detail/d60d3f7a16144a26ade3e9a84cd9156f",
+    "AZTECUSDT": "https://www.binance.com/en/support/announcement/detail/2bf6526552a8464da4420fd0d5a412a9",
+    "aztec_issuer": "https://docs.aztec.network/participate/token"
+  },
+  "aztec_issuer": {
+    "url": "https://docs.aztec.network/participate/token",
+    "status": 200,
+    "available_at": "2026-12-07T13:19:50.987259+00:00",
+    "raw_response_file": "identity_esp_aztec_20261207_aztec_issuer.html.gz",
+    "response_sha256": "dc310d61cb1ba75870b3d9ba3573064b8307915064fd7b1cc5ee4dfd5bba7e90",
+    "bytes": 31000
+  }
+}

@@ -1,0 +1,89 @@
+{
+  "permission_manifest_sha256": "350cb88ca4b4b461d27ee25151e0b7f7c232f8ab68a8213156c034624c96221d",
+  "predecessor": {
+    "release": "daily-dec7-observation-fix",
+    "source": "beceaa4639e5310941e059e9e7c4aa5f6f837037",
+    "state": ".releases/daily-dec7-observation-fix-beceaa4639e5310941e059e9e7c4aa5f6f837037",
+    "verified_sha256": "9b5776f1a2be41da2d6dc338b97ce2081240f6be79984942817d9ebae44b50ef"
+  },
+  "services": [
+    {
+      "name": "market-cap",
+      "container": "trading_system-market-cap",
+      "id": "5420320efeed3e6d2c9fbed7efa905e8f69c5fcf095b58322f005e5d59b8c07e",
+      "image_id": "sha256:c7cf27752a00d33d074aa6797dae6169a3991c39bb58a8b008bbc9c75479a9cc",
+      "base_image": "ghcr.io/bearflower/trading-hrs@sha256:e9cae8852594cf7f8230a8bfe96c37434d8496a4b52dfb7c75c913f767dd140d",
+      "started_at": "2026-12-07T10:06:25.354173913Z",
+      "files": {
+        "services/market_cap/assets.json": "4679656b4bdf44682c58fe3b5ae5e7bb64bfe671f0dec29d11440b00be797550"
+      },
+      "guard_files": {
+        "services/market_cap/hub.py": "c80189a1f68edf12984962e91c4a51df0de9e689d545ef5af61ffcd92863680d",
+        "services/market_cap/main.py": "1f19ee570cfde8c859e84d16875e949a36443948d5dae861be9dbc54a387e865"
+      }
+    }
+  ],
+  "image_limits": {
+    "max_layers": 4,
+    "max_size_bytes": 700000000
+  },
+  "probe": {
+    "consumer_container": "trading_system-hrs",
+    "consumer_id": "96186187685e043d14bda722a83745401484688b08641d6c4ab9f81ea5f515c6",
+    "consumer_started_at": "2026-12-07T14:22:24.929207161Z",
+    "MARKET_CAP_SERVICE_URL": "http://localhost:8080",
+    "requested_symbols": [
+      "SUIUSDT",
+      "BTWUSDT",
+      "LTCUSDT",
+      "1000PEPEUSDT",
+      "AAVEUSDT",
+      "BCHUSDT",
+      "PAXGUSDT",
+      "ESPUSDT",
+      "UNIUSDT",
+      "PIEVERSEUSDT",
+      "WLDUSDT",
+      "XLMUSDT",
+      "POWERUSDT",
+      "TAOUSDT",
+      "EVAAUSDT",
+      "TRUMPUSDT",
+      "ZECUSDT",
+      "ADAUSDT",
+      "ARBUSDT",
+      "HBARUSDT",
+      "AVAAIUSDT",
+      "AZTECUSDT",
+      "XMRUSDT",
+      "LINKUSDT",
+      "AVAXUSDT",
+      "ESPORTSUSDT",
+      "FIGHTUSDT",
+      "NEARUSDT",
+      "HYPEUSDT",
+      "ENAUSDT",
+      "INJUSDT",
+      "DOGEUSDT",
+      "XPLUSDT",
+      "ALGOUSDT",
+      "CKBUSDT",
+      "STRKUSDT",
+      "RIVERUSDT"
+    ],
+    "required_identities": [
+      {"symbol": "MEMEUSDT", "cg_id": "memecoin-2", "cmc_id": 28301, "contracts": {"ethereum": "0xb131f4a55907b10d1f0a50d8ab8fa09ec342cd74"}},
+      {"symbol": "POWERUSDT", "cg_id": "power-protocol", "cmc_id": 39042, "contracts": {"ethereum": "0x9dc44ae5be187eca9e2a67e33f27a4c91cea1223"}},
+      {"symbol": "CKBUSDT", "cg_id": "nervos-network", "cmc_id": 4948, "contracts": {}},
+      {"symbol": "AVAAIUSDT", "cg_id": "ava-ai", "cmc_id": 34116, "contracts": {"solana": "DKu9kykSfbN5LBfFXtNNDPaX35o4Fv6vJ9FKk7pZpump"}},
+      {"symbol": "1000XECUSDT", "cg_id": "ecash", "cmc_id": 10791, "contracts": {}},
+      {"symbol": "ESPORTSUSDT", "cg_id": "yooldo-games", "cmc_id": 37414, "contracts": {"binance-smart-chain": "0xf39e4b21c84e737df08e2c3b32541d856f508e48"}},
+      {"symbol": "ESPUSDT", "cg_id": "espresso", "cmc_id": 39548, "contracts": {"ethereum": "0x031de51f3e8016514bd0963d0b2ab825a591db9a", "arbitrum-one": "0x3b8db18e69d6686ad9371a423afe3dd1065c94f1"}},
+      {"symbol": "AZTECUSDT", "cg_id": "aztec", "cmc_id": 39521, "contracts": {"ethereum": "0xa27ec0006e59f245217ff08cd52a7e8b169e62d2"}}
+    ],
+    "max_age_seconds": 3600,
+    "minimum_fresh": 35,
+    "minimum_ratio": 0.95,
+    "expected_registry_count": 110
+  }
+}

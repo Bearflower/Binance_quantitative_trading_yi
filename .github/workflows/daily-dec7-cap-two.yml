@@ -1,0 +1,117 @@
+name: December7 ESP/AZTEC two-asset cap registry patch
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: daily-dec7-cap-two
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: hrs_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      HRS_TEST_POSTGRES_DSN: postgresql://postgres:test@127.0.0.1:5432/hrs_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt -r ai_tuner/requirements.txt pytest pytest-asyncio
+      - run: |
+          # ESP/AZTEC 补丁全量 market_cap 共享测试 + 发布脚本测试
+          python -m pytest -q \
+            tests/test_shared/test_market_cap_esp_aztec.py \
+            tests/test_shared/test_market_cap_meme_power.py \
+            tests/test_shared/test_market_cap_natural_four_dec7.py \
+            tests/test_shared/test_market_cap_daily_six.py \
+            tests/test_shared/test_market_cap_hub.py \
+            tests/test_shared/test_market_cap_provenance.py \
+            tests/test_shared/test_market_cap_identity_remaining.py \
+            tests/test_shared/test_market_cap_identity_natural_gaps.py \
+            tests/test_shared/test_market_cap_identity_eight_gaps.py \
+            tests/test_scripts/test_daily_dec7_cap_two.py \
+            tests/test_scripts/test_market_cap_release_mount.py \
+            tests/test_scripts/test_daily_dec7_cap_followup.py \
+            tests/test_scripts/test_daily_dec7_release.py \
+            tests/test_scripts/test_market_cap_identity_patches.py
+          python -m compileall -q deployment/daily-dec7-cap-two
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: market-cap
+            repository: trading-hrs
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 deployment/daily-dec7-cap-two/prepare.py
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: image
+        with:
+          context: .cap-two-build/${{ matrix.name }}
+          platforms: linux/amd64
+          push: true
+          # 禁止覆盖 :latest：本发布仅叠加 assets.json，不改变共享基底的其他消费者
+          tags: ghcr.io/bearflower/${{ matrix.repository }}:cap-two-${{ github.sha }}-${{ matrix.name }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.run_number }}-${{ github.run_attempt }}
+      - name: Offline VERSION / assets / layer verification
+        env:
+          IMAGE: ghcr.io/bearflower/${{ matrix.repository }}@${{ steps.image.outputs.digest }}
+          SERVICE: ${{ matrix.name }}
+          EXPECTED_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          docker pull "$IMAGE"
+          # 读 plan.json 里的 image_limits 阈值（禁止写死 400MB/4 层）
+          LAYERS_LIMIT=$(python -c 'import json,sys; print(json.load(open("deployment/daily-dec7-cap-two/plan.json"))["image_limits"]["max_layers"])')
+          SIZE_LIMIT=$(python -c 'import json,sys; print(json.load(open("deployment/daily-dec7-cap-two/plan.json"))["image_limits"]["max_size_bytes"])')
+          echo "plan max_layers=$LAYERS_LIMIT max_size_bytes=$SIZE_LIMIT"
+          # 离线文件哈希校验：assets.json 必须是补丁后 110 项版本
+          docker run --rm -i --network none --read-only --entrypoint python "$IMAGE" -B -c 'import hashlib,json,sys; r=json.load(sys.stdin); assert all(hashlib.sha256(open("/app/"+p,"rb").read()).hexdigest()==h for p,h in r.items())' < ".cap-two-build/$SERVICE/expected.json"
+          # 离线 guard 文件哈希校验（hub.py / main.py 不应被 cap-two 发布改变）
+          docker run --rm -i --network none --read-only --entrypoint python "$IMAGE" -B -c 'import hashlib,json,sys; r=json.load(sys.stdin); assert all(hashlib.sha256(open("/app/"+p,"rb").read()).hexdigest()==h for p,h in r.items())' < ".cap-two-build/$SERVICE/guards.json"
+          # 模块导入冒烟：services.market_cap.main（含 8080 端口 HTTP）必须可导入
+          docker run --rm --network none --read-only --tmpfs /tmp --entrypoint python "$IMAGE" -B -c 'import services.market_cap.main'
+          # VERSION 断言：GIT_SHA + DEPLOY_ID(确定性反解)
+          docker run --rm --network none --read-only --entrypoint cat "$IMAGE" /app/VERSION > version.txt
+          python - <<'PY'
+          import os
+          v=dict(l.strip().split('=',1) for l in open('version.txt'))
+          deploy_id=f"{(int(os.environ['RUN_NUMBER'])<<8)|int(os.environ['ATTEMPT']):08X}"
+          assert v==dict(GIT_SHA=os.environ['EXPECTED_SHA'],DEPLOY_ID=deploy_id,BUILD_RUN_ID=os.environ['RUN_ID'],BUILD_RUN_ATTEMPT=os.environ['ATTEMPT']), f"VERSION mismatch: {v}"
+          PY
+          # 层数与大小保护（读 plan.json 阈值）
+          LAYERS=$(docker image inspect "$IMAGE" --format '{{len .RootFS.Layers}}')
+          SIZE=$(docker image inspect "$IMAGE" --format '{{.Size}}')
+          echo "layers=$LAYERS (limit $LAYERS_LIMIT) size_bytes=$SIZE (limit $SIZE_LIMIT)"
+          [ "$LAYERS" -le "$LAYERS_LIMIT" ] || (echo "FATAL: image has $LAYERS layers (>limit $LAYERS_LIMIT)" && exit 1)
+          [ "$SIZE" -lt "$SIZE_LIMIT" ] || (echo "FATAL: image size $SIZE >= limit $SIZE_LIMIT" && exit 1)
+          printf '%s\n' "$IMAGE" > "$SERVICE-image.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daily-dec7-cap-two-${{ matrix.name }}
+          path: '*-image.txt'

@@ -2475,5 +2475,96 @@
     },
     "identity_notes": "Binance Yooldo and provider Yooldo Games share the exact BNB Smart Chain contract; provider name variations do not replace contract verification.",
     "fallback_disabled_reason": "Fresh paired CoinMarketCap market cap and circulating supply differ from CoinGecko by more than the existing 5% contract."
+  },
+  "ESPUSDT": {
+    "symbol": "ESP",
+    "cg_id": "espresso",
+    "cmc_id": 39548,
+    "name": "Espresso",
+    "verified_at": "2026-12-07",
+    "evidence": [
+      "https://www.binance.com/en/support/announcement/detail/d60d3f7a16144a26ade3e9a84cd9156f",
+      "https://fapi.binance.com/fapi/v1/exchangeInfo",
+      "https://api.coingecko.com/api/v3/coins/espresso?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+      "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=espresso,aztec&per_page=250",
+      "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/quotes/latest?id=39548,39521",
+      "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll"
+    ],
+    "contracts": {
+      "ethereum": "0x031de51f3e8016514bd0963d0b2ab825a591db9a",
+      "arbitrum-one": "0x3b8db18e69d6686ad9371a423afe3dd1065c94f1"
+    },
+    "identity_notes": "Binance Espresso underlying and native Ethereum/Arbitrum network contracts match CoinGecko espresso platforms; CoinMarketCap 39548 uses the identical Arbitrum contract. The similarly named/symbolled spain-coin is not this asset.",
+    "cmc_enabled": false,
+    "fallback_disabled_reason": "Fresh paired CoinMarketCap market cap and circulating supply differ from CoinGecko by more than the existing 5% contract.",
+    "comparison": {
+      "status": "not_qualified",
+      "at": "2026-12-07T13:19:16.245833+00:00",
+      "relative_difference": 0.2962334977446438,
+      "max_relative_difference": 0.05,
+      "supply_relative_difference": 0.2952028930647136,
+      "provider_time_skew_seconds": 52.0,
+      "max_provider_time_skew_seconds": 300,
+      "coingecko_market_cap": 90069193,
+      "coingecko_circulating_supply": 738581351.8212926,
+      "coingecko_observed_at": "2026-12-07T13:18:54.000Z",
+      "coingecko_available_at": "2026-12-07T13:19:15.543233+00:00",
+      "coingecko_body_sha256": "3a92ceb4ae8c893de96734cff4c05e296d0dd795ca2d0fd6abbd58ca4c80f3c2",
+      "coinmarketcap_market_cap": 63387680.91857261,
+      "coinmarketcap_circulating_supply": 520550000,
+      "coinmarketcap_observed_at": "2026-12-07T13:18:02.000Z",
+      "coinmarketcap_available_at": "2026-12-07T13:19:16.245833+00:00",
+      "coinmarketcap_body_sha256": "0113e8ef3f5b907aa1bdbabed0b8f6125f834169e1889fd452d826b8429c759b",
+      "evidence": [
+        "tests/fixtures/market_cap/identity_esp_aztec_20261207.json",
+        "tests/fixtures/market_cap/identity_esp_aztec_20261207_cg_quotes.json.gz",
+        "tests/fixtures/market_cap/identity_esp_aztec_20261207_cmc_quotes.json.gz"
+      ]
+    }
+  },
+  "AZTECUSDT": {
+    "symbol": "AZTEC",
+    "cg_id": "aztec",
+    "cmc_id": 39521,
+    "name": "Aztec",
+    "verified_at": "2026-12-07",
+    "evidence": [
+      "https://www.binance.com/en/support/announcement/detail/2bf6526552a8464da4420fd0d5a412a9",
+      "https://fapi.binance.com/fapi/v1/exchangeInfo",
+      "https://api.coingecko.com/api/v3/coins/aztec?localization=false&tickers=true&market_data=false&community_data=false&developer_data=false",
+      "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=espresso,aztec&per_page=250",
+      "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/quotes/latest?id=39548,39521",
+      "https://docs.aztec.network/participate/token"
+    ],
+    "contracts": {
+      "ethereum": "0xa27ec0006e59f245217ff08cd52a7e8b169e62d2"
+    },
+    "identity_notes": "Binance AZTECUSDT underlying is Aztec. The issuer Ethereum ERC-20 contract matches CoinGecko aztec and CoinMarketCap 39521 exactly. Additional provider Hyperliquid/HyperEVM platforms are not asserted as the primary issuer contract.",
+    "cmc_enabled": false,
+    "fallback_disabled_reason": "Fresh paired CoinMarketCap market cap and circulating supply differ from CoinGecko by more than the existing 5% contract.",
+    "comparison": {
+      "status": "not_qualified",
+      "at": "2026-12-07T13:19:16.245833+00:00",
+      "relative_difference": 0.27623858943507956,
+      "max_relative_difference": 0.05,
+      "supply_relative_difference": 0.2812081564308396,
+      "provider_time_skew_seconds": 52.0,
+      "max_provider_time_skew_seconds": 300,
+      "coingecko_market_cap": 38709020,
+      "coingecko_circulating_supply": 4006166215.94,
+      "coingecko_observed_at": "2026-12-07T13:18:54.000Z",
+      "coingecko_available_at": "2026-12-07T13:19:15.543233+00:00",
+      "coingecko_body_sha256": "3a92ceb4ae8c893de96734cff4c05e296d0dd795ca2d0fd6abbd58ca4c80f3c2",
+      "coinmarketcap_market_cap": 28016094.916785717,
+      "coinmarketcap_circulating_supply": 2879599600,
+      "coinmarketcap_observed_at": "2026-12-07T13:18:02.000Z",
+      "coinmarketcap_available_at": "2026-12-07T13:19:16.245833+00:00",
+      "coinmarketcap_body_sha256": "0113e8ef3f5b907aa1bdbabed0b8f6125f834169e1889fd452d826b8429c759b",
+      "evidence": [
+        "tests/fixtures/market_cap/identity_esp_aztec_20261207.json",
+        "tests/fixtures/market_cap/identity_esp_aztec_20261207_cg_quotes.json.gz",
+        "tests/fixtures/market_cap/identity_esp_aztec_20261207_cmc_quotes.json.gz"
+      ]
+    }
   }
 }
