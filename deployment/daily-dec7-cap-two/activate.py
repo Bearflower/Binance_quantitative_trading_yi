@@ -68,9 +68,15 @@ def validate_runtime(container: dict, body: dict) -> None:
     validate_staged_runtime(normalized, body)
 
 
-def candidate_body(old: dict, image_id: str, source: str, spec: dict) -> dict:
-    """从旧容器 Config 构造候选容器 body，同时拒绝任何 bind mount 遮蔽被覆盖文件。"""
-    body = build_container_body(old, image_id, source)
+def candidate_body(old: dict, metadata: dict, source: str, spec: dict) -> dict:
+    """从旧容器 Config 构造候选容器 body，同时拒绝任何 bind mount 遮蔽被覆盖文件。
+
+    新基底镜像可能带有旧容器没有的 OCI 标签（如 codex.hrs_*、buildx version），
+    docker create 会把镜像标签并入容器 Config；这里先把镜像标签并入 body，
+    保证 staged 运行时与审查过的 body 精确相等。
+    """
+    body = build_container_body(old, metadata['Id'], source)
+    body['Labels'] = {**(metadata['Config'].get('Labels') or {}), **(body.get('Labels') or {})}
     targets = [bind.split(':')[1] for bind in body['HostConfig'].get('Binds') or []]
     targets.extend(m.get('Target', '') for m in body['HostConfig'].get('Mounts') or [])
     for target in targets:
@@ -374,7 +380,7 @@ def main() -> None:
 
             # --- 从旧容器 Config 构造候选容器（bind 遮蔽检查） ---
             expected = {'services/market_cap/assets.json': local_expected}
-            body = candidate_body(old, metadata['Id'], source, service)
+            body = candidate_body(old, metadata, source, service)
             new_name = service['container'] + '-cap-two-' + source[:8]
             staged_id = create_container(new_name, body)
             validate_runtime(inspect(staged_id), body)

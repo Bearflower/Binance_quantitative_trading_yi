@@ -571,3 +571,21 @@ def market_cap_from_env(): return SharedMarketCapClient()
         assert ('verify_quotes_error' in output) or output.get('required_identity_fail'), \
             f'回退到 108 基线时应暴露失败；实际 verify_quotes={output.get("verify_quotes")} ' \
             f'required_identity_fail={output.get("required_identity_fail")}'
+
+
+def test_candidate_body_merges_image_labels_for_exact_runtime_equality(monkeypatch):
+    """新基底镜像标签必须并入 body，否则 docker create 合并镜像标签后校验必失败。"""
+    activate_mod = _load('activate')
+    base = {'Image': 'x', 'Labels': {'old': '1', 'shared': 'old'},
+            'HostConfig': {'Binds': []}, 'NetworkingConfig': {'EndpointsConfig': {}}}
+    def _fake_body(old, image_id, source):
+        value = json.loads(json.dumps(base))
+        value['Image'] = image_id
+        return value
+    monkeypatch.setattr(activate_mod, 'build_container_body', _fake_body)
+    metadata = {'Id': 'sha256:' + 'a'*64,
+                'Config': {'Labels': {'shared': 'image', 'codex.new': 'yes'}}}
+    body = activate_mod.candidate_body({'Name': '/trading_system-market-cap'}, metadata, 'b'*40,
+                                       {'files': {'services/market_cap/assets.json': 'c'*64}})
+    assert body['Labels'] == {'old': '1', 'shared': 'old', 'codex.new': 'yes'}
+    assert body['Image'] == 'sha256:' + 'a'*64
