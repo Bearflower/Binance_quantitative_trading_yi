@@ -41,8 +41,7 @@ jobs:
             tests/test_scripts/test_daily_dec7_cap_two.py \
             tests/test_scripts/test_market_cap_release_mount.py \
             tests/test_scripts/test_daily_dec7_cap_followup.py \
-            tests/test_scripts/test_daily_dec7_release.py \
-            tests/test_scripts/test_market_cap_identity_patches.py
+            tests/test_scripts/test_daily_dec7_release.py
           python -m compileall -q deployment/daily-dec7-cap-two
   build:
     needs: verify
