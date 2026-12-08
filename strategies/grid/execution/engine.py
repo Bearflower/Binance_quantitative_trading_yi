@@ -40,6 +40,8 @@ def log_cancel_result(intent, response, *, trigger, resolved_by="cancel_response
     )
 
 
+from .risk_evidence import observe_decision
+
 class _StartFactsChanged(RuntimeError):
     pass
 
@@ -794,6 +796,7 @@ class GridEngine:
                       str(stop_loss_low), str(stop_loss_high)))
         return hashlib.sha256(value.encode()).hexdigest()
 
+    @observe_decision
     async def apply_decision(self, decision: dict, plan, risk_assessment, *,
                              leverage: int, now_ms: int,
                              stop_loss_low: Decimal,

@@ -30,6 +30,10 @@ api_retry:
   # newClientOrderId 前缀（幂等标识；同一交易意图内复用同一个 ID）
   client_order_id_prefix: "sq"
 
+  # 限流冷却兜底（HTTP 429/418 或响应体 code=-1003）：
+  # 当交易所未返回 Retry-After、或值非法/<=0 时，进程级全局冷却的默认秒数
+  rate_limit_default_cooldown_seconds: 60.0
+
 order_fill:
   # 总闸（D4）：false 时策略侧不使用结构化等待助手（回退到既有实现）
   enabled: true

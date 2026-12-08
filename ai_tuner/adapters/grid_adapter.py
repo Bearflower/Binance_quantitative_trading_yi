@@ -28,9 +28,16 @@ from ai_tuner.adapters.base_adapter import (
     StrategyReport,
 )
 from shared.utils import resolve_env_var
+from pydantic import Field
+from ai_tuner.research.grid_weekly_evidence import collect_weekly
 
 logger = structlog.get_logger()
 BEIJING = ZoneInfo("Asia/Shanghai")
+
+
+class GridStrategyReport(StrategyReport):
+    pnl_basis: str = '逐笔已实现盈亏减手续费；不含资金费和浮盈亏；成交笔数不等于配对次数'
+    risk_evidence: Dict[str, Any] = Field(default_factory=dict)
 
 
 class GridEvidenceError(ValueError):
@@ -77,7 +84,7 @@ class GridAdapter(BaseAdapter):
         week_start = base_week_start + timedelta(days=week_offset * 7)
         week_end = week_start + timedelta(days=7)
 
-        report = StrategyReport()
+        report = GridStrategyReport()
         report.meta = StrategyMeta(
             strategy_id=self.strategy_id,
             strategy_name=self.strategy_name,
@@ -93,6 +100,8 @@ class GridAdapter(BaseAdapter):
 
             # ========== 第一部分：真实成交数据 ==========
             trades = await self._query_weekly_trades(week_start, week_end)
+            accounts=[x.strip() for x in os.environ.get('GRID_TUNER_ACCOUNT_IDS','grid_pm_ethusdt_01,grid_pm_ethusdt_01:classic').split(',') if x.strip()]
+            report.risk_evidence=await collect_weekly(self.db_manager,week_start,week_end,accounts)
 
             if trades:
                 report.performance = self._calc_performance(trades)

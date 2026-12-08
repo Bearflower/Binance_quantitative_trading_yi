@@ -4,6 +4,7 @@
 支持普通合约账户和PM账户（Portfolio Margin）
 """
 import asyncio
+import math
 import time
 import uuid
 from typing import Dict, List, Optional, Any
@@ -26,6 +27,167 @@ logger = structlog.get_logger()
 # 不可重试的币安API错误码（API常量，非业务参数）
 # 这些错误无论重试多少次都不会自动恢复
 _NON_RETRYABLE_ERROR_CODES = {-2011, -2013, -2019, -2021, -2022, -4108, -4136, -4507, -9999}  # -2011/-2013=订单不存在（已成交或已撤销）, -4108=交割/结算中, -4136=PM账户不支持STOP+closePosition, -4507=限价超出触发价倍数上限, -9999=废弃API端点
+# 注：-1003（Too Many Requests）不在此处集合，交由"进程级冷却"拦截后续重试
+
+
+# ============ 进程级全局限流冷却（2026-12-07 新增） ============
+class GlobalRateLimitCooldown:
+    """进程级共享限流冷却。
+
+    当任一 BinanceClient 实例触发 429/418/响应体 -1003 时，
+    冷却截止时间以 time.monotonic 记录在此；本进程内所有实例
+    在发起真实 HTTP 请求前会统一等待冷却结束，避免在交易所
+    限流窗口里密集重试。
+
+    为便于单元测试，构造函数接受可注入时钟 callable（默认 time.monotonic）。
+    并发安全：所有对 _deadline 的写入均由 asyncio.Lock 保护。
+    """
+
+    def __init__(self, clock=None):
+        self._clock = clock if clock is not None else time.monotonic
+        # 截止时间：None 表示未触发；否则为 monotonic 绝对秒数
+        self._deadline: Optional[float] = None
+        # Python 3.10+ 已移除 asyncio.Lock 的 loop 参数，这里不传以兼容 3.9/3.10/3.11
+        self._lock = asyncio.Lock()
+
+    async def set_cooldown(self, seconds: float, source: str = "") -> None:
+        """设置新的冷却秒数（相对于当前单调时间）。
+
+        入参 <=0 / isfinite 非法 / None 直接跳过，避免写进负值或 nan 造成解封。
+        多协程同时命中限流时采用 max(旧值, 新值) 策略，防止冷却被并发缩短。
+        """
+        if seconds is None or seconds <= 0 or not math.isfinite(float(seconds)):
+            return
+        async with self._lock:
+            now = self._clock()
+            candidate = now + float(seconds)
+            prior = self._deadline
+            if prior is None or candidate > prior:
+                self._deadline = candidate
+            # 日志在锁内取快照，避免读到并发更新的值
+            snapshot = self._deadline
+        logger.warning(
+            "触发币安限流冷却",
+            source=source or "unknown",
+            seconds=round(float(seconds), 2),
+            deadline_monotonic=round(snapshot, 3),
+        )
+
+    async def wait_if_needed(self) -> None:
+        """若当前处于冷却期则循环等待到截止时间（支持睡眠期间被延长的并发场景）。"""
+        while True:
+            remaining = self._remaining_seconds()
+            if remaining <= 0:
+                return
+            logger.info("进程级限流冷却中，等待", wait_seconds=round(remaining, 2))
+            await asyncio.sleep(remaining)
+
+    def _remaining_seconds(self) -> float:
+        """返回剩余秒数；<=0 表示未触发或已过期。纯读取（monotonic 原子读）。"""
+        deadline = self._deadline
+        if deadline is None:
+            return 0.0
+        now = self._clock()
+        return deadline - now
+
+
+# 模块级单例，供所有 BinanceClient 实例共享
+_global_cooldown = GlobalRateLimitCooldown()
+
+
+def _parse_retry_after(headers) -> Optional[float]:
+    """从 HTTP 响应头解析 Retry-After（单位秒）；非法值返回 None。"""
+    if headers is None:
+        return None
+    value = headers.get("Retry-After") or headers.get("retry-after")
+    if value is None:
+        return None
+    try:
+        seconds = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return seconds
+
+
+def _default_cooldown_seconds() -> float:
+    """读取配置的兜底冷却秒数；缺失/非法时回落 60.0（与 _DEFAULTS 保持一致）。"""
+    fallback = 60.0
+    try:
+        value = get_api_retry().get("rate_limit_default_cooldown_seconds", fallback)
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    if not math.isfinite(seconds) or seconds <= 0:
+        return fallback
+    return seconds
+
+
+def _coerce_rate_limit_code(value) -> Optional[int]:
+    """把响应体/状态码中的候选值归一化为 int；None 或非数值字符串返回 None。"""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        # bool 是 int 子类，这里严格排除避免 True/False 被当作 1/0
+        return None
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_risk_reduction_request(method: str, params: Optional[Dict]) -> bool:
+    """判定是否为风险降低类请求（平仓/止损/撤单）。
+
+    规则：DELETE 方法（撤单）/ reduceOnly / closePosition 参数为真或字符串 'true'。
+    交易安全优先：冷却期间这类请求豁免进程级全局冷却，避免交易所限流窗口内
+    因为等待冷却而延迟撤单/平仓，导致敞口扩大的风险。
+    """
+    if method and method.upper() == "DELETE":
+        return True
+    if not params:
+        return False
+    reduce_only = params.get("reduceOnly")
+    if reduce_only is True or (isinstance(reduce_only, str) and reduce_only.lower() == "true"):
+        return True
+    close_pos = params.get("closePosition")
+    if close_pos is True or (isinstance(close_pos, str) and close_pos.lower() == "true"):
+        return True
+    return False
+
+
+async def _apply_rate_limit_cooldown(headers, source: str) -> None:
+    """根据响应头设置进程级冷却：优先 Retry-After，缺失/非法走配置兜底。"""
+    retry_after = _parse_retry_after(headers)
+    seconds = retry_after if retry_after is not None else _default_cooldown_seconds()
+    await _global_cooldown.set_cooldown(seconds, source=source)
+
+
+async def _raise_with_rate_limit_cooldown(code_val, status_val, headers, msg: str) -> None:
+    """若命中限流信号则设置进程级冷却，然后抛 BinanceAPIError。
+
+    限流信号：HTTP 429/418 或归一化后的响应体错误码等于 -1003（支持字符串 "-1003"）。
+    """
+    normalized_code = _coerce_rate_limit_code(code_val)
+    is_rate_limited = (
+        status_val in _RATE_LIMIT_HTTP_STATUSES
+        or normalized_code == _RATE_LIMIT_ERROR_CODE
+    )
+    if is_rate_limited:
+        source = f"HTTP {status_val}/code {normalized_code}"
+        await _apply_rate_limit_cooldown(headers, source=source)
+    raise BinanceAPIError(code_val, msg)
+
+
+# 触发进程级冷却的 HTTP 状态码集合
+_RATE_LIMIT_HTTP_STATUSES = (429, 418)
+# 触发进程级冷却的 Binance 响应体错误码（Too Many Requests）
+_RATE_LIMIT_ERROR_CODE = -1003
+
+
 
 # 写请求“结果未知”的异常：网络超时/连接中断，不能据此断定交易所未受理（R02-F3）
 class _AmbiguousWriteResponse(Exception):
@@ -407,10 +569,16 @@ class BinanceClient:
     ) -> Dict:
         """单次 HTTP 请求（不做任何重试），供读/写路径复用"""
         await self._init_session()
-        
-        await self.rate_limiter.acquire()
-        
+
         params = dict(params or {})
+
+        # 进程级全局限流冷却：普通请求在冷却期内统一等待；
+        # 风险降低类写请求（撤单/平仓/reduceOnly）豁免——
+        # 交易所限流窗口内不能因等待冷却而延迟敞口收敛，交易安全优先。
+        if not _is_risk_reduction_request(method, params):
+            await _global_cooldown.wait_if_needed()
+
+        await self.rate_limiter.acquire()
         
         if signed:
             endpoint = self._get_endpoint(endpoint)
@@ -467,21 +635,32 @@ class BinanceClient:
             except (ContentTypeError, ValueError) as exc:
                 if order_write and response.status == 200:
                     raise _AmbiguousWriteResponse("下单成功响应无法解码") from exc
-                # API返回非JSON内容（如废弃端点返回HTML），转换为非重试错误
-                raise BinanceAPIError(-9999, f"API返回非JSON格式(type={response.content_type}), 该端点可能已废弃")
-            
+                # HTTP 429 偶尔返回空 body（Binance 官方文档说明），这里兜底设置冷却
+                if response.status in _RATE_LIMIT_HTTP_STATUSES:
+                    await _apply_rate_limit_cooldown(
+                        response.headers, source=f"HTTP {response.status}"
+                    )
+                raise BinanceAPIError(
+                    -9999,
+                    f"API返回非JSON格式(type={response.content_type}), 该端点可能已废弃",
+                )
+
             # 检查响应体中的错误码
             # 部分 Binance 端点（如 PM 条件单取消）在 HTTP 200 中返回错误码
             # 注意：有些端点（如 DELETE /papi/v1/um/algo/allOpenOrders）返回 code=200 表示成功
             code = data.get('code', 0) if isinstance(data, dict) else 0
             if code not in (0, 200, "0", "200"):
                 message = data.get('msg', response.reason) if isinstance(data, dict) else response.reason
-                raise BinanceAPIError(code, message)
+                await _raise_with_rate_limit_cooldown(
+                    code, response.status, response.headers, message
+                )
 
             if response.status != 200:
                 code = data.get('code', response.status) if isinstance(data, dict) else response.status
                 message = data.get('msg', response.reason) if isinstance(data, dict) else response.reason
-                raise BinanceAPIError(code, message)
+                await _raise_with_rate_limit_cooldown(
+                    code, response.status, response.headers, message
+                )
             
             if signed and method.upper() == "GET" and endpoint in ("/fapi/v2/positionRisk", "/papi/v1/um/positionRisk"):
                 return _validate_position_risk(data, params.get("symbol"), not self.use_unified_account)

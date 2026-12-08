@@ -1,0 +1,18 @@
+{
+  "permission_manifest_sha256": "350cb88ca4b4b461d27ee25151e0b7f7c232f8ab68a8213156c034624c96221d",
+  "services": [
+    {
+      "name": "ai-tuner",
+      "container": "ai-tuner",
+      "base_image": "ghcr.io/bearflower/trading-ai-tuner@sha256:4ec88375362129bd20e233c49fb57fa2c4e73f4b1a9b4d0b8e0ff8850ee64814",
+      "files": {
+        "ai_tuner/adapters/grid_adapter.py": "e341de8c093d3b5241d4efdc568bb5c12e8d902a2d2fe5d18426599b4d9bef1b",
+        "ai_tuner/ops/grid_execution_check.py": null,
+        "ai_tuner/ops/grid_shadow_check.py": "766e53e5c595f0dd471411a9ddc4f755fb3c5ba630c854e1c44ce5d60a11e0d3",
+        "ai_tuner/prompts/grid_user.txt": "07d4a1e65088feb3d6993e58ce92ccaab2b581e0414c4dee0e497b7a1b2f8ad3",
+        "ai_tuner/research/grid_risk_replay.py": null,
+        "ai_tuner/research/grid_weekly_evidence.py": null
+      }
+    }
+  ]
+}

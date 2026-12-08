@@ -159,6 +159,46 @@ async def test_over_budget_plan_is_acknowledged_without_lock_or_order(active):
 
 
 @pytest.mark.asyncio
+async def test_paused_pair_maintenance_runs_without_new_decision(monkeypatch):
+    # 回归：没有新决策时不能因留证逻辑（decision=None）中断暂停配对维护。
+    maintained = []
+
+    class FakePausedPairs:
+        def __init__(self, _engine):
+            pass
+
+        async def maintain(self, epoch, filters):
+            maintained.append((epoch, filters))
+
+    monkeypatch.setattr("strategies.grid.execution.paused_pairs.PausedPairs", FakePausedPairs)
+    monkeypatch.setattr("strategies.grid.execution.paused_pairs.pause_pair_interval",
+                        lambda _env: 60)
+    service = ExecutorService.__new__(ExecutorService)
+    service.store = SimpleNamespace(
+        engine_state=lambda: {"state": "PAUSED", "lock_reason": None},
+        active_epoch_id=lambda: 7,
+        pending_decisions=lambda: [],
+        next_decision=lambda: None,
+        epoch=lambda _epoch: {"stop_loss_low": "1800", "stop_loss_high": "2200"})
+    service.engine = SimpleNamespace(
+        enforce_limits=AsyncMock(return_value=True),
+        _lock=lambda reason: pytest.fail("unexpected lock: %s" % reason))
+    service.guard = asyncio.Lock()
+    service.stream = SimpleNamespace(ready=True)
+    service.filters = object()
+    service.env = {}
+    service.trailing = None
+    service._risk = AsyncMock(return_value=SimpleNamespace(status=RiskStatus.ALLOW))
+    service._signal_stale = lambda _now: False
+    service._drain_backlog = AsyncMock(return_value=True)
+    service._maintain_active_grid = AsyncMock()
+    service._write_heartbeat = lambda _now: None
+    await service.tick()
+    assert maintained == [(7, service.filters)]
+    service._maintain_active_grid.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_over_budget_plan_waits_when_active_grid_cannot_pause():
     decision = {"decision_id": "budget-2", "state": "OSCILLATION",
                 "feasibility": {"feasible": True}, "grid_params": {

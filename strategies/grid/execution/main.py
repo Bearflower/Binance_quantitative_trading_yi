@@ -804,6 +804,8 @@ class ExecutorService:
                     from .paused_pairs import PausedPairs, pause_pair_interval
                     await PausedPairs(self.engine).maintain(current, self.filters)
                     self._paused_pairs_after = time.monotonic() + pause_pair_interval(getattr(self, "env", {}))
+                    from .risk_evidence import record_safely
+                    record_safely(self.store,decision,'after')
                 if (trailing is not None and current is not None
                         and self.store.engine_state()['state'] == 'ACTIVE'
                         and self.stream.ready and not self._signal_stale(now_ms)):
