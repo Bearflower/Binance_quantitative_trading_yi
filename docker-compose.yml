@@ -286,6 +286,7 @@ services:
     env_file:
       - .env
     environment:
+      - TRADE_ACCOUNT_ID=default
       - STRATEGY_NAME=btc_eth
       - INSTANCE_ID=mtcps_xau_shadow
       - EXECUTION_MODE=shadow_batch
