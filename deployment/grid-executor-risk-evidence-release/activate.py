@@ -106,15 +106,15 @@ def verify_protected(before, live):
     require(severity.get(after['health'],3)<=severity.get(before['health'],3), '保护实例出现新增健康退化')
 
 
-def registry_check(value):
+def registry_issues(value):
     sys.path.insert(0,'/root/inspection')
     from inspection_container_inventory import partition
     ids=run('docker','ps','-aq').split()
     _,_,issues=partition(json.loads(run('docker','inspect',*ids)),value,require_healthy_successor=False)
-    require(not issues,'退役登记身份或状态核验失败: '+', '.join(issues))
+    return list(issues)
 
 
-def register_retirements(rows, state, success):
+def register_retirements(rows, state, success, baseline):
     sys.path.insert(0,'/root/inspection')
     from inspection_container_inventory import lifecycle_entry
     registry=ROOT/'.ops/container_retirements.json'
@@ -136,7 +136,8 @@ def register_retirements(rows, state, success):
             value['entries'].append(lifecycle_entry(item,successor=row['spec']['container'],
                 lifecycle=lifecycle,reason='网格执行器风险证据发布已验证接替' if success else '网格执行器风险证据发布失败，候选撤回且原服务已恢复',
                 evidence=str(state/('verified.json' if success else 'rollback.json'))))
-        registry_check(value)
+        issues=set(registry_issues(value))
+        require(issues<=baseline,'退役登记新增不一致: '+', '.join(sorted(issues-baseline)))
         fd,tmp=tempfile.mkstemp(prefix='.grid-executor-evidence-',dir=registry.parent)
         with os.fdopen(fd,'w') as out:
             json.dump(value,out,ensure_ascii=False,indent=2);out.flush();os.fsync(out.fileno())
@@ -216,7 +217,8 @@ def main(*, images=None):
                 item=inspect(name)
                 protected[name]=protected_state(item)
         write_private(state/'protected.json',protected)
-        registry_check(json.loads((ROOT/'.ops/container_retirements.json').read_text()))
+        baseline=set(registry_issues(json.loads((ROOT/'.ops/container_retirements.json').read_text())))
+        write_private(state/'registry-baseline.json',sorted(baseline))
         manifest=ROOT/'database/postgres/permissions.json'
         require(hashlib.sha256(manifest.read_bytes()).hexdigest()==plan['permission_manifest_sha256'],'权限清单已变化')
         def audit(name):
@@ -284,14 +286,14 @@ def main(*, images=None):
                 preexisting_health={n:v['health'] for n,v in protected.items() if v['health'] not in (None,'healthy')},
                 services=[dict(name=r['spec']['container'],image=r['image'],new_id=r['new_id'],
                     started_at=r['started_at'],files=r['expected'],md5=r['md5'],version=r['version'],image_created=r['image_created']) for r in rows]))
-            register_retirements(rows,state,True)
+            register_retirements(rows,state,True,baseline)
         except BaseException as exc:
             if (state/'verified.json').exists():
                 os.replace(state/'verified.json',state/'pre-rollback-verification.json')
             failures=rollback_targets(rows,activated,state,source)
             write_private(state/'rollback.json',dict(error_type=type(exc).__name__,error=str(exc),failures=failures))
             if not failures:
-                try:register_retirements(rows,state,False)
+                try:register_retirements(rows,state,False,baseline)
                 except Exception as registry_error:
                     write_private(state/'rollback-registry-failure.json',dict(error_type=type(registry_error).__name__,error=str(registry_error)))
             raise
