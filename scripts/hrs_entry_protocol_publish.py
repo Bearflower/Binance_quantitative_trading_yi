@@ -308,7 +308,9 @@ def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False
             return blocked('invalid_or_unsettled_horizon')
         first = _observation_snapshot(session, account_id)
         expected_observation_counts = _observation_snapshot_counts(first, account_id)
-        with session.transaction(account_id):
+        with session.transaction(account_id, try_lock=True) as fence:
+            if fence is False:
+                return dict(status='WAITING', reason='account_fence_busy')
             if not _catalog_healthy(session):
                 return blocked('catalog_audit_failed')
             if _observation_counts(session, account_id) != expected_observation_counts:
@@ -321,7 +323,9 @@ def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False
             return blocked(denied)
         # Audit under the fence, then read the full MVCC prefix and recompute
         # outside it. Tx3 re-audits immutability and verifies all five row counts.
-        with session.transaction(account_id):
+        with session.transaction(account_id, try_lock=True) as fence:
+            if fence is False:
+                return dict(status='WAITING', reason='account_fence_busy')
             if not _catalog_healthy(session):
                 return blocked('catalog_audit_failed')
         snapshot = _snapshot(session, account_id)
@@ -349,7 +353,9 @@ def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False
         # Audited ALWAYS immutability + equal scoped counts establish identical
         # rows, including every late negative/transport and out-of-order ID commit.
         # Managed input writers hold this account fence through their commits.
-        with session.transaction(account_id):
+        with session.transaction(account_id, try_lock=True) as fence:
+            if fence is False:
+                return dict(status='WAITING', reason='account_fence_busy')
             if not _catalog_healthy(session):
                 return blocked('catalog_audit_failed')
             current_counts = _input_counts(session, account_id)

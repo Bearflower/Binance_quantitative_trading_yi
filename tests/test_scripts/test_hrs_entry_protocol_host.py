@@ -89,6 +89,39 @@ def test_transaction_orders_fence_before_snapshot_and_commits():
         with s.transaction('default'): raise ValueError('failed')
     assert s.calls[-1]=='ROLLBACK'
 
+
+def test_try_lock_busy_rolls_back_and_never_commits():
+    """发布任务与 HRS 权益刷新抢同一账户锁时，忙等必须安静退让。"""
+    h=host()
+    class Session(h.PsqlSession):
+        def __init__(self): self.calls=[];self._in_transaction=False
+        def execute(self,sql):
+            self.calls.append(sql)
+            return 'f' if 'pg_try_advisory_xact_lock' in sql else ''
+        def close(self): self.calls.append('CLOSE')
+    s=Session()
+    with s.transaction('default', try_lock=True) as fence:
+        assert fence is False
+    assert any('pg_try_advisory_xact_lock' in c for c in s.calls)
+    assert s.calls.count('ROLLBACK')==1 and 'COMMIT' not in s.calls
+    assert s._in_transaction is False
+
+
+def test_try_lock_acquired_yields_session_and_commits():
+    h=host()
+    class Session(h.PsqlSession):
+        def __init__(self): self.calls=[];self._in_transaction=False
+        def execute(self,sql):
+            self.calls.append(sql)
+            return 't' if 'pg_try_advisory_xact_lock' in sql else ''
+        def close(self): self.calls.append('CLOSE')
+    s=Session()
+    with s.transaction('default', try_lock=True) as fence:
+        assert fence is s
+        assert any('pg_try_advisory_xact_lock' in c for c in s.calls)
+    assert s.calls[-1]=='COMMIT' and s._in_transaction is False
+
+
 class FakeProcess:
     def __init__(self, argv, *, mode='ok', **kwargs):
         import queue

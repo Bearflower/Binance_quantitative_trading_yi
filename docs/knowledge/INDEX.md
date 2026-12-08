@@ -1,5 +1,7 @@
 # Binance_quantitative_trading 知识库索引
 
+2026-12-08 磁盘/内存告警处置：新增[服务器告警处置报告](../reports/2026-12-08-server-alert-remediation.md)，记录磁盘清理、ai-tuner cgroup OOM、HRS 咨询锁竞争与巡检无害日志过滤；未新增知识条目，未重跑全库巡检。
+
 2026-12-06 每日巡检增量：修订[HRS来源恢复](issues/2026-12-05-new-symbol-prefix-and-hrs-source-cadence.md)，新增1条[SIGTERM队列审计](issues/Binance_quantitative_trading-20261206-sigterm-queue-audit.md)，记录[当日变更](changelog/2026-12-06.md)。仅核对本轮来源；原巡检修复生产验收已补，追加[行情热查询/重试](issues/2026-12-06-grid-collector-hot-queries.md)发布验收已补，未重跑全库巡检。
 
 > 2026-11-28 本任务增量复核：[统一修复归档边界](./decisions/Binance_quantitative_trading-20261128-release-acceptance-archive-boundary.md)／[最新报告](../reports/unified-production-archive-readiness-2026-11-28.md)。原工程交付完成，后继组合及历史／自然周期验收保留；不把旧时点通过报告当作当前全量验收。

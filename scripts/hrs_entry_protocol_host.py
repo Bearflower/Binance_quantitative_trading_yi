@@ -367,24 +367,35 @@ class PsqlSession:
             raise HostAdapterError('database JSON result invalid') from None
 
     @contextmanager
-    def transaction(self, account):
+    def transaction(self, account, *, try_lock=False):
         if self._in_transaction:
             raise HostAdapterError('nested transaction forbidden')
         self._in_transaction = True
+        entered = False
         try:
             self.execute('BEGIN ISOLATION LEVEL READ COMMITTED')
             self.execute('SET LOCAL ROLE entry_protocol_reviewer')
             self.execute("SET LOCAL lock_timeout='5s'")
             self.execute("SET LOCAL statement_timeout='15s'")
             # Never combine snapshot reads with this statement: lock acquisition may wait.
-            self.execute('SELECT pg_advisory_xact_lock(hashtextextended(' + quote(account) + ',7183))')
+            fence = 'SELECT %s(hashtextextended(%s,7183))' % (
+                'pg_try_advisory_xact_lock' if try_lock else 'pg_advisory_xact_lock', quote(account))
+            acquired = self.execute(fence)
+            if try_lock and acquired.strip() not in ('t', 'true'):
+                # HRS 权益刷新会在自己的事务/会话内持有同一把账户锁；忙时安静退让，
+                # 由下一轮定时任务重试，不制造 PostgreSQL ERROR 日志。
+                self.execute('ROLLBACK')
+                yield False
+                return
+            entered = True
             yield self
             self.execute('COMMIT')
         except BaseException:
-            try:
-                self.execute('ROLLBACK')
-            except Exception:
-                self.close()
+            if entered:
+                try:
+                    self.execute('ROLLBACK')
+                except Exception:
+                    self.close()
             raise
         finally:
             self._in_transaction = False

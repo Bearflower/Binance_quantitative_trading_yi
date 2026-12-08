@@ -35,7 +35,7 @@ def fixture():
 class DB:
     def __init__(self,facts,runtime): self.facts=facts;self.runtime=runtime;self.calls=[];self.tx=0;self.audit=True;self.existing=[];self.now='2026-01-01T00:03:00+00:00';self.active=False
     @contextmanager
-    def transaction(self,account):
+    def transaction(self,account,*,try_lock=False):
         self.tx+=1;self.active=True;self.calls.append(('begin',self.tx))
         try:
             yield self
@@ -445,11 +445,11 @@ def test_observation_input_append_defers_before_docker_or_events(table,low_id):
     m=module();f,r,d=fixture();host_calls=[]
     class Drift(DB):
         @contextmanager
-        def transaction(self,account):
+        def transaction(self,account,*,try_lock=False):
             if self.tx==0:
                 row=dict(f[0] if table=='facts' else r[table][0],id=0 if low_id else 999)
                 (f if table=='facts' else r[table]).append(row)
-            with super().transaction(account):yield self
+            with super().transaction(account,try_lock=try_lock):yield self
     class CheckedHost(Host):
         def inspect_runtimes(self,*args,**kwargs):
             host_calls.append(True);return super().inspect_runtimes(*args,**kwargs)

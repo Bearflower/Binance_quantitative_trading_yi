@@ -154,7 +154,9 @@ services:
       - HRS_EQUITY_GATE_ENABLED=${HRS_EQUITY_GATE_ENABLED:-1}
       - ENTRY_EQUITY_GATE_STRATEGIES=${ENTRY_EQUITY_GATE_STRATEGIES:-hrs}
       - HRS_EQUITY_ALLOW_INCEPTION=${HRS_EQUITY_ALLOW_INCEPTION:-true}
-      - HRS_EQUITY_REFRESH_SECONDS=${HRS_EQUITY_REFRESH_SECONDS:-30}
+      # 权益证据每轮落库约 149KB；实测 30s 一审会让证据表每天增长约 0.8GB。
+      # 门禁自身允许 120s 内的权益凭证，改为 60s 可在不改变审计口径的前提下把增速减半。
+      - HRS_EQUITY_REFRESH_SECONDS=${HRS_EQUITY_REFRESH_SECONDS:-60}
       - HRS_ACCEPTANCE_REPORT_ENABLED=${HRS_ACCEPTANCE_REPORT_ENABLED:-0}
       - HRS_RELEASE_SHA=${HRS_RELEASE_SHA:-}
       - MARKET_CAP_SERVICE_URL=${MARKET_CAP_SERVICE_URL:-http://market-cap-service:8080}
@@ -678,7 +680,8 @@ services:
       resources:
         limits:
           cpus: '0.5'
-          memory: 512M
+          # 512M 已多次触发 cgroup OOM（内存峰值 536MB），提高到 768M 留出波动空间。
+          memory: 768M
         reservations:
           cpus: '0.1'
           memory: 256M
