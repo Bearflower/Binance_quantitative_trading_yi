@@ -239,7 +239,8 @@ def test_activate_verify_predecessor_passes_exact_hash(tmp_path, monkeypatch):
     pred_dir = tmp_path/'.releases'/('daily-dec7-observation-fix-' + p['predecessor']['source'])
     pred_dir.mkdir(parents=True)
     receipt = {'source': p['predecessor']['source'],
-               'services': [{'name': 'trading_system-market-cap', 'new_id': p['services'][0]['id']}]}
+               'services': [{'name': 'trading_system-hrs', 'new_id': p['probe']['consumer_id'],
+                             'started_at': p['probe']['consumer_started_at']}]}
     raw = json.dumps(receipt).encode()
     (pred_dir/'verified.json').write_bytes(raw)
     # 让 plan 里的 verified_sha256 等于 tmp_path 里 verified.json 的真实 hash
@@ -248,6 +249,24 @@ def test_activate_verify_predecessor_passes_exact_hash(tmp_path, monkeypatch):
     monkeypatch.setattr(activate_mod, 'ROOT', tmp_path)
     # 不应抛异常
     activate_mod.verify_predecessor(p_copy)
+
+
+def test_activate_verify_predecessor_rejects_consumer_identity_drift(tmp_path, monkeypatch):
+    """前驱 HRS 实例与前驱回执不一致 → RuntimeError。"""
+    p = _plan()
+    activate_mod = _load('activate')
+    pred_dir = tmp_path/'.releases'/('daily-dec7-observation-fix-' + p['predecessor']['source'])
+    pred_dir.mkdir(parents=True)
+    receipt = {'source': p['predecessor']['source'],
+               'services': [{'name': 'trading_system-hrs', 'new_id': p['probe']['consumer_id'],
+                             'started_at': '2026-01-01T00:00:00Z'}]}
+    raw = json.dumps(receipt).encode()
+    (pred_dir/'verified.json').write_bytes(raw)
+    p_copy = json.loads(json.dumps(p))
+    p_copy['predecessor']['verified_sha256'] = hashlib.sha256(raw).hexdigest()
+    monkeypatch.setattr(activate_mod, 'ROOT', tmp_path)
+    with pytest.raises(RuntimeError, match='前驱 HRS 实例启动时间'):
+        activate_mod.verify_predecessor(p_copy)
 
 
 # ========================= 5. build_probe_script =========================

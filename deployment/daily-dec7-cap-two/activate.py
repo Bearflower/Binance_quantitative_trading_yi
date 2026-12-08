@@ -96,10 +96,15 @@ def verify_predecessor(plan: dict) -> None:
     receipt = json.loads(raw)
     require(receipt.get('source') == predecessor['source'],
             f'前驱 verified.json 里 source 字段不匹配：{receipt.get("source")} != {predecessor["source"]}')
-    # verified.json 里 services 条目应该包含 production market-cap / HRS 的新身份
+    # 前驱发布只替换了 HRS；其 verified.json 的 HRS 条目必须与本轮锁定的
+    # 消费者实例完全一致（id + started_at），证明前驱回执与当前运行身份同源。
     services = receipt.get('services', [])
-    require(any(r['name'] == 'trading_system-market-cap' for r in services),
-            '前驱 verified.json 缺少 market-cap 条目')
+    hrs_entry = next((row for row in services if row.get('name') == 'trading_system-hrs'), None)
+    require(hrs_entry is not None, '前驱 verified.json 缺少 HRS 条目')
+    require(hrs_entry.get('new_id') == plan['probe']['consumer_id'],
+            '前驱 HRS 实例 id 与计划消费者不一致')
+    require(hrs_entry.get('started_at') == plan['probe']['consumer_started_at'],
+            '前驱 HRS 实例启动时间与计划消费者不一致')
 
 
 def audit_permissions(state: Path, label: str, manifest: Path) -> None:
