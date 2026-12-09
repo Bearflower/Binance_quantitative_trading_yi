@@ -6,6 +6,22 @@
 
 ## 已完成的任务
 
+### [最后更新:2026-12-09 09:45] AI Tuner 两类告警噪音修复（nightly_exit 游标口径 + 本地预算让路重试语义，已发布）
+- **状态**: 已修复并发布（代码已落地；deploy job 因既有 income-attribution 步骤失败，非本次引入）
+- **创建时间**: 2026-12-09
+- **完成时间**: 2026-12-09 09:37
+- **涉及容器**: 因 `shared/utils.py` 变更触发全部 13 个镜像构建；ai-tuner、btc_eth、btc_eth_aggressive、hrs、grid、new_coin、kline、data-backend、dashboard-api 等主容器已 recreate 且 healthy
+- **问题**: ai-tuner 近 24h 69 条 warning `条件单成交待核实`（`no eligible protective order owner`，反复为 ETHUSDT 8389766326413274532 / XRPUSDT 169188040851）+ 5 条 error `重试次数已达上限`（-1003 AI 请求预算等待超时）
+- **根因**: ① 切点后活动游标 key 变为 `classic:1795582464000:default`，但 nightly_exit.GAPS 回看下限用 `account_id=$1` 命中遗留 PM 游标（2026-11-25 03:32），窗口永久从切点前开始；两笔为切点前人工平仓、无保护单，结构不可归属。② `_check_deadline` 本地让路 -1003 复用 BinanceAPIError，retry_on_failure 无法区分，重试 3 次并记 error；真实 -1003 需重试故不能进 `_NON_RETRYABLE_ERROR_CODES`
+- **实现**: nightly_exit.GAPS 改用 `rec.progress_id` + `$3::tstzrange`(fact_epoch) + `max(event_time_utc) GROUP BY`；新增 NoEligibleProtectiveOrder/ProtectiveOrderPending/ExcludedStrategyOwner/AmbiguousProtectiveOrder 分级（人工平仓→info 不计 unresolved；延迟写入→warning 不计 unresolved；其余→warning+unresolved）；repair_order 拆为 _load_owners/_missing_owner_exception/_match_owner/_insert_repair；新增 BudgetYieldError(BinanceAPIError, retryable=False) 并让 shared.utils.retry_on_failure 识别后 info 不重试；income_reconciler + config.yaml 新增 reconciler.no_owner_grace_minutes（默认 1440，<=0 报错）；evidence_jobs 按异常族归类避免预算让路被误判非瞬态风控告警
+- **测试**: 8 个相关测试文件 216 passed（Python 3.12 venv；本机 python3 为 3.9 无法运行项目）；nightly_exit 覆盖率 98%，新增分支 100%；幻觉测试 10 项通过
+- **审查**: 代码规范检测发现 2 阻断项 + 1 回归风险（evidence_jobs 瞬态判定）已修复；深度审查无阻断；超长行已折行
+- **部署**: commit `355abb24`，push main，Actions Run `48203132489`；detect + 13 个 build job 全绿；ai-tuner 等主容器 `/app/VERSION` GIT_SHA=355abb24 且 healthy
+- **上线验证**: 容器内 `BudgetYieldError.retryable is False`；服务器只读执行新 GAPS 查询 `gap_rows=0`；活动游标 `2026-12-09 00:58:18 UTC`，旧 default 行不再被引用；ai-tuner 重启后 10 分钟 `[error` 0 / `[warning` 0
+- **遗留**: deploy job 在既有 `income-attribution` 固定发布步骤失败（`reconciliation failed: 经典实盘交易缺少账户身份、切点或数据库`），上一 Run `48199684771` 同位置同样失败，需单独立项；历史 24h 内的 69 warning/5 error 将在 24h 内自然滚出
+- **文档更新**: `docs/knowledge/issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md`、`docs/knowledge/decisions/Binance_quantitative_trading-20261209-local-budget-yield-retryable-false.md`、`docs/knowledge/changelog/2026-12-09.md`、`docs/knowledge/INDEX.md`、`docs/plans/fix-2026-12-09-ai-tuner-alert-noise-requirements.md`
+- **交接快照**: `docs/handoffs/2026-12-09-ai-tuner-alert-noise.md`
+
 ### [最后更新:2026-12-09 08:48] 巡检 execution-facts 采集器健康心跳误报修复（本地提交，宿主已同步/未重建容器）
 - **状态**: 已修复并推送 main（本地 `3c395dd9` + 文档 `423dc4ba`）；镜像已重建，容器内已携带修复
 - **创建时间**: 2026-12-09
