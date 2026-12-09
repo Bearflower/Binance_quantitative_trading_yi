@@ -206,3 +206,61 @@ python3 ".deploy_tmp/account-mode-$RELEASE_SHA/cutover_income_timer.py" pause --
 ```
 
 专用 `income-attribution` 发布在服务健康检查后，按镜像 digest 渲染并绑定 `income-attribution.service` 的 `ATTRIBUTION_IMAGE`，再对当月收益归属做影子核对。预演须确认账户 ID、经典模式、切点与核对窗口。手工执行 `cutover_income_timer.py resume --sha "$RELEASE_SHA"` 时，通过后安装 systemd 镜像覆盖配置并恢复原启用状态。核对记录在 `.deploy_tmp/account-mode-$RELEASE_SHA/income-attribution-shadow.json`。若原单元、定时器或包装脚本与已审计版本有差异，先复核宿主变更；若预演失败，处理后使用同一版本重试。保留单元及既有收益归属归档。
+
+### 镜像绑定与审计的两条路径
+
+日常 `full` 完整发布**不再**调用 `cutover_income_timer.py pause/resume`，也不向宿主暂存该脚本；定时器绑定只走下列两条显式路径。
+
+| 路径 | 触发 | 绑定对象 | 审计强度 | 适用场景 |
+|------|------|----------|----------|----------|
+| 专用 `income-attribution` 发布 | deploy-modes 标记或 `workflow_dispatch` 选择 `income-attribution` | 按 GHCR `@sha256:` digest 渲染服务单元 | 镜像 digest + 服务/定时器健康 + 看板派生账本 + 交易容器隔离 | 正式替换收益归属写入者与看板 |
+| 手工 `pause` / `resume` | 操作员按本文在切换窗口执行 | systemd override `ATTRIBUTION_IMAGE=…@sha256:…` | 单元/包装脚本哈希 + 运行中 HRS 版本与唯一 RepoDigest + 当月影子核对 | 真实 PM→经典切换窗口 |
+
+专用 `income-attribution` 发布的分工：
+
+```mermaid
+sequenceDiagram
+    participant CI as GitHub Actions
+    participant GHCR as GHCR
+    participant Host as scoped_income_attribution_release
+    participant Sys as systemd / 容器
+    CI->>GHCR: 构建并推送 hrs、dashboard-api 镜像
+    GHCR-->>CI: 返回不可变 digest（@sha256:…）
+    CI->>Host: 上传 release bundle + image-digests.json
+    Host->>Host: require_images（恰好两个镜像、digest 合法）
+    Host->>Host: render_service（注入 ATTRIBUTION_IMAGE，拒绝残留 token）
+    Host->>Sys: 停旧 timer，等待 service 退出
+    Host->>Sys: 安装新 unit/timer，daemon-reload
+    Host->>Sys: 启动 service，enable --now timer
+    Sys-->>Host: timer active、交易容器 ID 不变、看板派生账本就绪
+    alt 任一健康检查失败
+        Host->>Sys: 回滚旧 unit/timer 与原启用状态
+    end
+```
+
+手工 `pause` / `resume` 的审计链路：
+
+```mermaid
+sequenceDiagram
+    participant Op as 操作员
+    participant Timer as cutover_income_timer
+    participant HRS as trading_system-hrs
+    participant Sys as systemd
+    Op->>Timer: pause --sha RELEASE_SHA
+    Timer->>Sys: 校验单元/包装脚本哈希与路径
+    Timer->>Sys: 保存原 active/enabled，停止并禁用 timer
+    Note over Op,Sys: 修改宿主 .env、完成账户切换与经典迁移
+    Op->>Timer: resume --sha RELEASE_SHA
+    Timer->>HRS: 校验 HRS_IMAGE_REVISION == RELEASE_SHA
+    Timer->>HRS: 读取唯一 GHCR RepoDigest
+    Timer->>Timer: 以该 digest 预演当月归属（shadow）
+    Timer->>Timer: 核对账户 ID、经典模式、切点、窗口起点
+    alt 证据不符
+        Timer-->>Op: fail-closed，不写 override、不恢复 timer
+    else 全部通过
+        Timer->>Sys: 写 99-classic-account-image.conf，daemon-reload
+        Timer->>Sys: 恢复原 active/enabled，删除 pending
+    end
+```
+
+边界：日常 `full` 部署只保留 `check_staged_classic_writers`、`cutover-host-watchers.pyz --check/--apply` 与首次经典发布标记，不再自动触发上述绑定或影子核对；需要时显式执行专用发布或按本节手工操作。
