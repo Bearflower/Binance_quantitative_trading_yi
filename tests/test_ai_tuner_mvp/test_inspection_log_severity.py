@@ -36,3 +36,20 @@ def test_current_funding_refresh_message(line, expected):
 ])
 def test_boundary_retry_is_warning_but_unknown_or_final_failures_remain_errors(line, expected):
     assert severity(line) == expected
+
+@pytest.mark.parametrize('line,expected', [
+    # 完整健康周期：complete=true 且无 error_type，attempt 内部 error_count=0 不是顶层 error_type。
+    ('{"account_id":"default","attempts":[{"covered_until_ms":1796727000000,"error_count":0}],"common_covered_until_ms":1796727000000,"complete":true,"observed_at_ms":1796727003000}', 'info'),
+    # 覆盖滞后：顶层 complete=false，即便结构完整也仍是告警。
+    ('{"account_id":"default","attempts":[{"covered_until_ms":1796727000000,"error_count":0}],"common_covered_until_ms":1796727000000,"complete":false,"observed_at_ms":1796727003000}', 'error'),
+    # 真实事件：含顶层 error_type，保持 error。
+    ('{"account_id":"default","complete":false,"deferred":true,"error_type":"RuntimeError","observed_at_ms":1796727004260}', 'error'),
+    # attempt 内部 error_type 触发 complete=false，保持 error。
+    ('{"account_id":"default","attempts":[{"covered_until_ms":1796727000000,"error_type":"TimeoutError"}],"common_covered_until_ms":1796727000000,"complete":false,"observed_at_ms":1796727005000}', 'error'),
+    # 缺 common_covered_until_ms 的普通 JSON 不得放宽，保持兜底 error。
+    ('{"complete":true}', 'error'),
+    # 显式 level 优先于健康心跳判定：带 level=error 的同一报告仍是 error。
+    ('{"account_id":"default","common_covered_until_ms":1796727000000,"complete":true,"level":"error","observed_at_ms":1796727003000}', 'error'),
+])
+def test_execution_facts_complete_cycle_is_info_only_when_healthy(line, expected):
+    assert severity(line) == expected

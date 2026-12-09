@@ -33,6 +33,16 @@ def severity(line: str) -> str:
             return "error"
         if level in {"info", "debug"}:
             return level
+    # execution_facts 采集器每 30 秒用 print(json.dumps(report)) 输出一行周期报告，
+    # 顶层键名包含 error_count / error_type，会被巡检 grep -i error 命中；
+    # 只有顶层 complete=true 且没有 error_type 的完整周期才是健康心跳，其余仍按 error 处理。
+    if (
+        isinstance(event, dict)
+        and "common_covered_until_ms" in event
+        and event.get("complete") is True
+        and "error_type" not in event
+    ):
+        return "info"
     # 该采集器使用 logging 的裸消息渲染；只识别已核实的精确重试事件。
     if re.fullmatch(r"(?:XAUUSDT funding|Funding schedule) refresh unavailable for \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00: \w+", line):
         return "warning"
