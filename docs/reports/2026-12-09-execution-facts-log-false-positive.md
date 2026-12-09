@@ -33,16 +33,17 @@
 
 ## 部署与回滚
 
-仅手动同步宿主文件，未重建容器、未 push、未走 GitHub Actions。服务器 `root@43.156.242.184`（SSH 密钥 `/Users/yl/vscode/inspection_automation/docs/only.pem`）上 `/root/trading_system/ai_tuner/ops/inspection_log_severity.py` 已原子替换：sha256 `d1ed60cd3fd85d0edf98f588caaec581542c76f856eb0dfd2a59a69400dca7b6`、md5 `726116147dd6e603d9d9efab2a6b65b1b1`、权限 `644 root:root`、2624 字节；备份 `inspection_log_severity.py.bak-20261209`。
+已推送 main（`3df920e4..423dc4ba`），GitHub Actions Run `48199684771`：detect 与 13 个 build job 全绿，`ai-tuner` 镜像重建并 recreate，容器 `/app/VERSION` 为 `GIT_SHA=423dc4ba`、`DEPLOY_ID=00012C01`，容器内分级器 md5 `726116147dd6e603d9d9efab2a6b65b1b1` 与修复文件一致。deploy job 标红，失败点在既有 `income-attribution` 固定发布步骤 `run_income_attribution.sh --current-month`（`reconciliation failed: 经典实盘交易缺少账户身份、切点或数据库`），上一 Run `48038466867` 同一位置同样失败，非本次引入。
 
-回滚：用备份覆盖原文件（`cp /root/trading_system/ai_tuner/ops/inspection_log_severity.py.bak-20261209 /root/trading_system/ai_tuner/ops/inspection_log_severity.py`）。
+此前曾手动同步宿主文件：服务器 `root@43.156.242.184`（SSH 密钥 `/Users/yl/vscode/inspection_automation/docs/only.pem`）上 `/root/trading_system/ai_tuner/ops/inspection_log_severity.py` 原子替换（sha256 `d1ed60cd3fd85d0edf98f588caaec581542c76f856eb0dfd2a59a69400dca7b6`、`644 root:root`、2624 字节），备份 `inspection_log_severity.py.bak-20261209`。
 
-## 未 push 声明
+回滚：用备份覆盖原文件（`cp /root/trading_system/ai_tuner/ops/inspection_log_severity.py.bak-20261209 /root/trading_system/ai_tuner/ops/inspection_log_severity.py`），或回退镜像到上一版本。
 
-本轮未 push、未走 GitHub Actions、未重建容器；仅手动同步宿主文件，容器内镜像尚未携带该修复。
+## 部署作业红因说明
+
+deploy job 红与本次修复无关：固定发布步骤 `income-attribution` 的 `resume` 调用要求经典实盘账户身份、切点或数据库齐全，当前环境缺失该前置。连续两个 Run（`48038466867`、`48199684771`）在同一位置以同一消息失败，需单独立项排查；容器本身已重建、健康且携带修复。
 
 ## 后续待办
 
-- push main → GitHub Actions 重建镜像，方为正式交付。
-- 或经确认后继续按需同步宿主文件。
+- 单独排查 `income-attribution` 固定发布步骤的账户身份/切点缺口。
 - 本轮未重跑全库巡检；残留真实事件按既有运维跟踪，不在本轮修复范围。

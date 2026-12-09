@@ -6,7 +6,7 @@ id: Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positi
 日期: 2026-12-09
 标签: [巡检, 日志分级, 误报, ai_tuner]
 任务标识: execution-facts-heartbeat-false-positive_2026-12-09
-状态: 已修复并本地提交 3c395dd9；宿主已同步，容器未重建，未 push
+状态: 已修复并发布（Run 48199684771，镜像 423dc4ba）；deploy job 因既有 income-attribution 步骤失败标红，非本次引入
 审查: 已审查
 ---
 
@@ -31,7 +31,9 @@ id: Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positi
 
 ## 部署与回滚
 
-仅手动同步宿主文件，未重建容器、未 push、未走 GitHub Actions。服务器 `root@43.156.242.184`（SSH 密钥 `/Users/yl/vscode/inspection_automation/docs/only.pem`）上 `/root/trading_system/ai_tuner/ops/inspection_log_severity.py` 已原子替换：sha256 `d1ed60cd3fd85d0edf98f588caaec581542c76f856eb0dfd2a59a69400dca7b6`、md5 `726116147dd6e603d9d9efab2a6b65b1b1`、权限 `644 root:root`、2624 字节；备份 `inspection_log_severity.py.bak-20261209`。回滚方式＝用该备份覆盖原文件。
+已推送 main（`3df920e4..423dc4ba`），GitHub Actions Run `48199684771` 的 detect 与 13 个 build job 全绿，`ai-tuner` 镜像重建并 recreate，容器 `/app/VERSION` 为 `GIT_SHA=423dc4ba`、`DEPLOY_ID=00012C01`，容器内分级器 md5 `726116147dd6e603d9d9efab2a6b65b1b1` 与修复文件一致。deploy job 标红，失败点在既有 `income-attribution` 固定发布步骤 `run_income_attribution.sh --current-month`（`reconciliation failed: 经典实盘交易缺少账户身份、切点或数据库`），上一 Run `48038466867` 同一位置同样失败，非本次引入。
+
+此前曾手动同步宿主文件：服务器 `root@43.156.242.184`（SSH 密钥 `/Users/yl/vscode/inspection_automation/docs/only.pem`）上 `/root/trading_system/ai_tuner/ops/inspection_log_severity.py` 原子替换（sha256 `d1ed60cd3fd85d0edf98f588caaec581542c76f856eb0dfd2a59a69400dca7b6`、`644 root:root`、2624 字节），备份 `inspection_log_severity.py.bak-20261209`。回滚方式＝用该备份覆盖原文件，或回退镜像到上一版本。
 
 ## 生产实测与残留
 

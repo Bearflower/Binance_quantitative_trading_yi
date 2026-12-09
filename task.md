@@ -7,18 +7,18 @@
 ## 已完成的任务
 
 ### [最后更新:2026-12-09 08:48] 巡检 execution-facts 采集器健康心跳误报修复（本地提交，宿主已同步/未重建容器）
-- **状态**: 已修复并本地提交 `3c395dd9`；宿主已同步，容器未重建，未 push
+- **状态**: 已修复并推送 main（本地 `3c395dd9` + 文档 `423dc4ba`）；镜像已重建，容器内已携带修复
 - **创建时间**: 2026-12-09
-- **完成时间**: 2026-12-09 08:48
-- **涉及容器**: 无（仅手动同步宿主文件 `ai_tuner/ops/inspection_log_severity.py`，未重建容器）
+- **完成时间**: 2026-12-09 09:10（部署）
+- **涉及容器**: `ai-tuner`（真构建并 recreate，容器内 `/app/ai_tuner/ops/inspection_log_severity.py` md5 与修复文件一致）；其余相关容器健康
 - **问题**: 巡检告警 `❌ 容器 trading_system-execution-facts 日志中发现 1565 个错误(共1565)`
 - **根因**: 采集器 `scripts/continuous_execution_facts.py` 每 30 秒用 `print(json.dumps(report))` 输出一行周期报告，顶层/嵌套键名含 `error_count`、`error_type`（无 `level`），被巡检 `grep -i error` 命中后，`ai_tuner/ops/inspection_log_severity.py::severity()` 无显式级别时兜底返回 `"error"`，健康心跳被计成错误
 - **实现**: 仅改分级器——在 `if level:` 判定块之后新增健康心跳判定：JSON dict + 顶层含 `common_covered_until_ms` + 顶层 `complete is True` + 顶层不含 `error_type`，四条同时满足才返回 `"info"`；显式 `level` 仍最高优先，`complete=false` 或存在顶层 `error_type` 仍判 `error`，缺 `common_covered_until_ms` 的普通 JSON 不放宽
 - **测试**: 新增 6 条参数化用例（`test_execution_facts_complete_cycle_is_info_only_when_healthy`），该测试文件 27 passed；`tests/test_shared/test_retry_exception_diagnostics.py` 5 passed；`py_compile` 通过；幻觉测试 10 项全部核对通过
 - **审查**: 代码审查与文档对照通过（只改分级器，边界收窄已核对）
-- **部署**: 未 push、未走 GitHub Actions；仅手动同步宿主文件，服务器 `/root/trading_system/ai_tuner/ops/inspection_log_severity.py` 已原子替换（sha256 `d1ed60cd3fd85d0edf98f588caaec581542c76f856eb0dfd2a59a69400dca7b6`、md5 `726116147dd6e603d9d9efab2a6b65b1b1`、`644 root:root`、2624 字节），备份 `inspection_log_severity.py.bak-20261209`
-- **上线验证**: 近 24h 日志重跑分级，error 由 1669 条降为 33 条、warning 0；残留约 14 条真实周期事件（可归类：10 条 deferred 写锁让位、1 条 FOXCONNUSDT TimeoutError、1 条覆盖滞后、1 条 InterfaceError，其余同类零散）+ 约 18 行 asyncpg「database system is in recovery mode」traceback；巡检包装器 `/root/inspection/inspection_event_history.py` 链路正常（15 条非完整行）
-- **遗留**: push main 后需 GitHub Actions 重建镜像方为正式交付；或经确认后继续按需同步宿主文件；本轮未重跑全库巡检
+- **部署**: push main `3df920e4..423dc4ba`，GitHub Actions Run `48199684771`；detect + 13 个 build job 全绿，`ai-tuner` 镜像重建并 recreate，容器 `/app/VERSION` 为 `GIT_SHA=423dc4ba`、`DEPLOY_ID=00012C01`；deploy job 标红，失败点在既有 `income-attribution` 固定发布步骤 `run_income_attribution.sh --current-month`（`reconciliation failed: 经典实盘交易缺少账户身份、切点或数据库`），上一 Run `48038466867` 同一位置同样失败，非本次引入
+- **上线验证**: 容器内分级器 md5 `726116147dd6e603d9d9efab2a6b65b1b1` 与本地修复文件一致；`ai-tuner`/`trading_system-execution-facts` 等 healthy；近 24h 日志重跑分级，error 由 1669 条降为 33 条、warning 0；残留约 14 条真实周期事件（可归类：10 条 deferred 写锁让位、1 条 FOXCONNUSDT TimeoutError、1 条覆盖滞后、1 条 InterfaceError，其余同类零散）+ 约 18 行 asyncpg「database system is in recovery mode」traceback；巡检包装器 `/root/inspection/inspection_event_history.py` 链路正常（15 条非完整行）
+- **遗留**: deploy job 红由既有 `income-attribution` 发布步骤引起（连续两个 Run 同因失败），需单独立项排查；本轮未重跑全库巡检
 - **文档更新**: `docs/knowledge/changelog/2026-12-09.md`、`docs/knowledge/issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md`、`docs/knowledge/INDEX.md`、`docs/reports/2026-12-09-execution-facts-log-false-positive.md`
 - **交接快照**: `docs/handoffs/2026-12-09-execution-facts-heartbeat-false-positive.md`
 
