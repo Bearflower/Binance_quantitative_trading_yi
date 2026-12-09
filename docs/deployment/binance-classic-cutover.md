@@ -82,7 +82,7 @@ diff -u "$EVIDENCE_DIR/pm-at-freeze.json" "$EVIDENCE_DIR/pm-after-replay.json"
 
 若有差异，以新增的迟到成交、修订的审核证据或归属冲突逐项说明，保留前后两份结果。跨月再按自然月分别读取完整历史月份；固定窗口报告中的三策略净额、待归属、来源和覆盖状态须可复查。
 
-确认零敞口期间没有额外交易。修改宿主 .env 之前，用已审核候选制品执行 python3 ".deploy_tmp/account-mode-$RELEASE_SHA/cutover_income_timer.py" pause --sha "$RELEASE_SHA"，保存原收益归属定时器状态。完整发布的健康检查阶段验证并绑定新镜像摘要，对同一窗口做影子核对后按原运行状态恢复定时器。
+确认零敞口期间没有额外交易。修改宿主 .env 之前，用已审核候选制品执行 python3 ".deploy_tmp/account-mode-$RELEASE_SHA/cutover_income_timer.py" pause --sha "$RELEASE_SHA"，保存原收益归属定时器状态。**日常完整发布不再自动 pause/resume 该定时器**：镜像绑定与当月影子核对由专用 `income-attribution` 发布（`scoped_income_attribution_release.py`，按镜像 digest 渲染并做健康检查）承担；在真实切换窗口需按本文后续手工流程执行 pause/resume。
 
 在已确认的上线窗口完成各账户的币安模式切换后，分别设置主账户 BINANCE_ACCOUNT_MODE=classic、网格 GRID_SUBACCOUNT_MODE=classic。保留同一 T、同一账户 ID。已启用网格执行器时，新建独立 GRID_EXECUTION_DB 路径供信号生产、执行、导出与迁移共用，归档原 PM SQLite。保持原 PM 文件及历史快照可读取；先对新文件运行 grid execution store 迁移。网格的 PM 与经典 PostgreSQL 投影分别使用 grid_pm_ethusdt_01 和 grid_pm_ethusdt_01:classic；其他配置的账户标识沿用相同的 :classic 后缀。详见[网格运行手册](grid-order-executor.md)。独立网格检查 ETHUSDT 的单向、全仓、杠杆、余额别名和风控限额。
 
@@ -205,4 +205,4 @@ ROLLBACK;
 python3 ".deploy_tmp/account-mode-$RELEASE_SHA/cutover_income_timer.py" pause --sha "$RELEASE_SHA"
 ```
 
-经典完整发布在服务健康检查后，用实际 HRS 镜像摘要预演当月收益归属。预演须确认账户 ID、经典模式、切点与核对窗口。通过后，安装 systemd 镜像覆盖配置并恢复原启用状态。核对记录在 `.deploy_tmp/account-mode-$RELEASE_SHA/income-attribution-shadow.json`。若原单元、定时器或包装脚本与已审计版本有差异，先复核宿主变更；若预演失败，处理后使用同一版本重试。保留单元及既有收益归属归档。
+专用 `income-attribution` 发布在服务健康检查后，按镜像 digest 渲染并绑定 `income-attribution.service` 的 `ATTRIBUTION_IMAGE`，再对当月收益归属做影子核对。预演须确认账户 ID、经典模式、切点与核对窗口。手工执行 `cutover_income_timer.py resume --sha "$RELEASE_SHA"` 时，通过后安装 systemd 镜像覆盖配置并恢复原启用状态。核对记录在 `.deploy_tmp/account-mode-$RELEASE_SHA/income-attribution-shadow.json`。若原单元、定时器或包装脚本与已审计版本有差异，先复核宿主变更；若预演失败，处理后使用同一版本重试。保留单元及既有收益归属归档。

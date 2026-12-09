@@ -129,3 +129,15 @@ def test_first_classic_full_requires_staged_writers(tmp_path, unready, returncod
                           + "\ncheck_staged_classic_writers() {" + check + "\n}\ncheck_staged_classic_writers"],
                          cwd=tmp_path, capture_output=True)
     assert run.returncode == returncode
+
+
+def test_full_deploy_no_longer_pins_income_attribution_timer():
+    # 收益归属定时器的镜像绑定交给专用 income-attribution 发布；日常完整发布不得 pause/resume。
+    assert "cutover_income_timer.py" not in RUNTIME
+    assert RUNTIME.count("cutover-host-watchers.pyz") >= 2
+    assert 'printf \'%s\\n\' "$COMMIT_SHA" > "$CLASSIC_ROLLOUT_DONE"' in RUNTIME
+
+
+def test_workflow_no_longer_stages_legacy_cutover_timer():
+    workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
+    assert "cutover_income_timer.py" not in workflow

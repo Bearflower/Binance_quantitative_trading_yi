@@ -6,6 +6,8 @@
 
 2026-12-09 增量补充（部署跟踪）：新增[问题条目](issues/Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker.md)（部署固定发布步骤 `income-attribution` 失败致 deploy job 恒红，未解决待单独立项），并追加[当日变更](changelog/2026-12-09.md)「部署跟踪与遗留」段落；本轮登记 4 个 deploy 失败 Run（`48038466867` / `48199684771` / `48203132489` / `48206343480`）与 `aab546ec` 的 heredoc 独立失败（已由 `47c98791` 修复）；Run `48208026843`（`47c98791`）deploy job 仍红，报「运行中 HRS 的实际构建版本或镜像摘要未核对」（运行中 HRS 为 `aab546ec`，与部署 SHA `47c98791` 不一致），与账户身份前置同属该固定发布步骤；条目统计仅按本次实际新增 +1 问题。
 
+2026-12-09 增量补充（HRS 历史读取预算告警治理）：新增[问题条目](issues/Binance_quantitative_trading-20261209-hrs-history-budget-alert-governance.md)（权益刷新每轮全量重读历史 → IP 权重限流 + 本地 -1003 告警噪声；A 覆盖证明/B 去套娃/C 连接后重签）与[决策条目](decisions/Binance_quantitative_trading-20261209-hrs-ledger-start-vs-collection-start.md)（账本起点 vs API 采集起点解耦 + `proven_tail_start_ms` + 游标单写者/PM 例外 + fail-closed），并追加[当日变更](changelog/2026-12-09.md)「HRS 历史读取预算告警治理」段落；HRS 三组 + contract 合计 **84 passed / 75 skipped**（本地无 PostgreSQL）；**未部署、未 push**（等复审）；条目统计按本次实际新增 +1 问题 / +1 决策修正，未重算历史存量。
+
 2026-12-08 磁盘/内存告警处置：新增[服务器告警处置报告](../reports/2026-12-08-server-alert-remediation.md)，记录磁盘清理、ai-tuner cgroup OOM、HRS 咨询锁竞争与巡检无害日志过滤；未新增知识条目，未重跑全库巡检。
 
 2026-12-06 每日巡检增量：修订[HRS来源恢复](issues/2026-12-05-new-symbol-prefix-and-hrs-source-cadence.md)，新增1条[SIGTERM队列审计](issues/Binance_quantitative_trading-20261206-sigterm-queue-audit.md)，记录[当日变更](changelog/2026-12-06.md)。仅核对本轮来源；原巡检修复生产验收已补，追加[行情热查询/重试](issues/2026-12-06-grid-collector-hot-queries.md)发布验收已补，未重跑全库巡检。
@@ -28,7 +30,7 @@
 2026-11-28 09:24 增量盘点：上述清单两表 14 行去重／拆分后为 [12 项独立待办](../reports/binance-open-items-progress-2026-11-28.md)。现场只读复核已纠正网格、新币、AI、年度看板和磁盘的旧时点表述；未将自然周期或缺失原始历史标为完成。
 2026-11-28 缩量试跑归档补充：新增逐信号与权益证据决策、HRS 旧影子队列覆盖正式信号问题各一条。后续状态见[统一接手清单](../reports/binance-open-items-handoff-2026-11-28.md)。本轮核验新增条目与来源。
 2026-11-28 本对话知识筛选：补入 1 条历史导出口径 issue 与 1 条人工归属证据分层 decision；只核对已存档报告和代码，不重跑生产查询或全库巡检。
-条目统计: 问题 59 / 决策 22 / 变更日志累计 15（本轮 2026-12-09 部署跟踪按实际新增 +1 问题（income-attribution deploy 恒红），无新增决策；此前并发会话已计入 2026-12-09 AI Tuner 告警噪音 +1 问题 / +1 决策；变更日志文件未新增，2026-12-09.md 已存在；历史存量与目录实数差异未在本轮重算）
+条目统计: 问题 60 / 决策 23 / 变更日志累计 15（本轮 2026-12-09 HRS 历史读取预算告警治理按实际新增 +1 问题 / +1 决策；此前并发会话已计入 2026-12-09 部署跟踪 +1 问题、AI Tuner 告警噪音 +1 问题 / +1 决策；变更日志文件未新增，2026-12-09.md 已存在；历史存量与目录实数差异未在本轮重算）
 
 ## 历史巡检状态汇总（原增量口径，非当前全库状态）
 | 状态   | 数量 | 判定规则              |
@@ -54,7 +56,8 @@
 ## 问题模式库
 | ID | 标题 | 标签 | 日期 | 状态 |
 |----|------|------|------|------|
-| [Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker](./issues/Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker.md) | 部署固定发布步骤 income-attribution 失败导致 deploy job 恒红 | 部署,CI,income-attribution,账户切换,审计 | 2026-12-09 | 未解决，待单独立项 |
+| [Binance_quantitative_trading-20261209-hrs-history-budget-alert-governance](./issues/Binance_quantitative_trading-20261209-hrs-history-budget-alert-governance.md) | HRS 权益刷新每轮全量重读历史触发 IP 权重限流与本地预算 -1003 告警噪声（A/B/C 治理） | HRS,历史读取预算,IP限流,-1003,覆盖证明,重签 | 2026-12-09 | 已实现（84 passed / 75 skipped），未部署 |
+| [Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker](./issues/Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker.md) | 部署固定发布步骤 income-attribution 失败导致 deploy job 恒红 | 部署,CI,income-attribution,账户切换,审计 | 2026-12-09 | 已修复待上线验证（full 路径移除 pause/resume） |
 | [Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit](./issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md) | ai-tuner 两类告警噪音：遗留 PM 游标致切点前成交反复告警 + 本地预算让路被当可重试错误记 error | bug,ai_tuner,告警分级,游标口径,重试语义,对账 | 2026-12-09 | 已修复并发布（deploy job 受既有 income-attribution 步骤影响，代码已落地） |
 | [Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive](./issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md) | execution-facts 采集器健康心跳被巡检误判为 error | 巡检,日志分级,误报,ai_tuner | 2026-12-09 | 已修复并发布（Run 48199684771），deploy job 因既有步骤红 |
 | [Binance_quantitative_trading-20261128-hrs-shadow-overwrote-standard-signal](./issues/Binance_quantitative_trading-20261128-hrs-shadow-overwrote-standard-signal.md) | HRS 同币同向半 EMM 在旧执行队列覆盖正式信号 | HRS,半 EMM,信号终态 | 2026-11-28 | 已修复并发布 |
@@ -117,6 +120,7 @@
 ## 决策记录
 | ID | 标题 | 日期 | 状态 | 替代入口 |
 |----|------|------|------|----------|
+| [Binance_quantitative_trading-20261209-hrs-ledger-start-vs-collection-start](./decisions/Binance_quantitative_trading-20261209-hrs-ledger-start-vs-collection-start.md) | HRS 账本起点与 API 采集起点解耦，复用历史以游标覆盖证明 fail-closed；游标单写者（PM 例外） | 2026-12-09 | 已采纳（已实现，未部署） | — |
 | [Binance_quantitative_trading-20261209-local-budget-yield-retryable-false](./decisions/Binance_quantitative_trading-20261209-local-budget-yield-retryable-false.md) | 本地主动让路异常继承 BinanceAPIError 并声明 retryable=False，重试装饰器按属性跳过重试 | 2026-12-09 | 已采纳 | — |
 | [Binance_quantitative_trading-20261128-trial-evidence-provenance](./decisions/Binance_quantitative_trading-20261128-trial-evidence-provenance.md) | 缩量试跑按交易证据与权益来源分层验收 | 2026-11-28 | 已采纳 | [统一接手清单](../reports/binance-open-items-handoff-2026-11-28.md) |
 | [Binance_quantitative_trading-20261128-owner-attestation-provenance](./decisions/Binance_quantitative_trading-20261128-owner-attestation-provenance.md) | 人工策略归属按账户所有者声明留痕并区分独立证明 | 2026-11-28 | 已采纳 | [历史收入复核记录](../reports/historical-income-owner-confirmation-2026-11-20.md) |
@@ -166,6 +170,8 @@
 本项尚未整体归档：PM 原始期末权益与完整历史 NAV 仍缺；12 月 1 日 AI 月度自然运行待验收。生产容量与发布状态按当日续报更新。见[收口复查报告](../reports/classic-cutover-closure-audit-2026-11-28.md)。以上 31 项复查统计未包含此任务总览。
 
 ## 待复查清单
+- [ ] 2026-12-09 新增 1 issue + 1 decision（`hrs-history-budget-alert-governance`、`hrs-ledger-start-vs-collection-start`）「审查」字段**待复核**（沉淀时默认「待审查」，需下次放下时核对来源与表述后再转「已审查」，与状态维度相互独立）；两条目对应 `strategies/hrs/` + `shared/accounting/{economic_ledger,report_reader}.py` + `docker-compose.yml`，**代码已实现、未部署/未 push**，84 passed / 75 skipped 以工程师复测为准（文档侧未独立重跑）。
+- [ ] 2026-12-09 HRS 治理遗留（待部署后复查）：总超时上限未恢复（仅 `admit` 75s deadline）；采集器 retention gap / 停机时 fail-closed 拒绝复用；尾段 fill-only symbol 依赖采集器已落库事实；`scan_boundary_timeout`（DB 顺序扫描）未优化；**未做生产 24h 复测**，见[HRS 历史读取预算告警治理](./issues/Binance_quantitative_trading-20261209-hrs-history-budget-alert-governance.md)。
 - [x] XAU 版本修复实际容器与自然 cron 新事件验收；三个 profile 已写入 `46fa983c` 的自然事件，八周观察另列。见[问题条目](./issues/Binance_quantitative_trading-20261127-xau-empty-commit-run-reuse.md)。
 - [ ] 看板月度绩效、自动归属及 Classic 周／月／年分段已验收；PM 尾段完整覆盖、年度归属／非 USDT 折算及全年权益仍待证，见[看板历史缺口](./issues/Binance_quantitative_trading-20261111-dashboard-closure-gaps.md)。
 - [ ] 2026-11-02 `grid` 周度调优实跑后，核对不再因缺 `reasons` / `summary` 解析失败，且执行记录结果正确；见[提示词契约冲突](./issues/Binance_quantitative_trading-20261102-ai-tuner-legacy-prompt-contract-mismatch.md)。

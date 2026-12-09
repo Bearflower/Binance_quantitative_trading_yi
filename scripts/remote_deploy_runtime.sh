@@ -55,7 +55,6 @@ if grep -Eq '^BINANCE_CLASSIC_CUTOVER_MS=[1-9][0-9]*$' .env; then
         echo "经典交易实例尚未逐个恢复到本切点，请先完成分批验收再运行完整发布"
         exit 1
       }
-      python3 "$ACCOUNT_MODE_DIR/cutover_income_timer.py" pause --sha "$COMMIT_SHA"
     fi
   fi
   if [ "$DEPLOY_MODE" = "full" ]; then
@@ -980,7 +979,8 @@ done
 if [ "$CUTOVER_ENABLED" = 1 ] && [ "$DEPLOY_MODE" = full ]; then
   python3 "$ACCOUNT_MODE_DIR/cutover-host-watchers.pyz" --scope all --apply
   if [ "$CUTOVER_CLASSIC_ACTIVE" = 1 ]; then
-    python3 "$ACCOUNT_MODE_DIR/cutover_income_timer.py" resume --sha "$COMMIT_SHA"
+    # 收益归属定时器的镜像绑定与强制审计由专用 income-attribution 发布承担，
+    # 日常完整发布不再 pause/resume，避免缺少切换证据时使 deploy 恒红。
     printf '%s\n' "$COMMIT_SHA" > "$CLASSIC_ROLLOUT_DONE"
   fi
 fi

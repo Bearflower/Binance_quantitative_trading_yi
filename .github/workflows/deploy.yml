@@ -582,7 +582,7 @@ jobs:
           source /tmp/ci_retry.sh
           DEST="/root/trading_system/.deploy_tmp/account-mode-${{ github.sha }}"
           retry_connect ssh 43.156.242.184 "mkdir -p '$DEST'"
-          retry_connect scp scripts/cutover_income_timer.py scripts/database_permissions.py database/postgres/permissions.json database/postgres/migrations/2026-11-17-hrs-*.sql database/postgres/migrations/2026-11-25-account-mode-equity.sql database/postgres/migrations/2026-11-25-classic-entry-observation.sql database/postgres/migrations/2026-11-25-account-fact-provenance.sql database/postgres/migrations/2026-11-25-scoped-open-condition-ids.sql "43.156.242.184:$DEST/"
+          retry_connect scp scripts/database_permissions.py database/postgres/permissions.json database/postgres/migrations/2026-11-17-hrs-*.sql database/postgres/migrations/2026-11-25-account-mode-equity.sql database/postgres/migrations/2026-11-25-classic-entry-observation.sql database/postgres/migrations/2026-11-25-account-fact-provenance.sql database/postgres/migrations/2026-11-25-scoped-open-condition-ids.sql "43.156.242.184:$DEST/"
 
       - name: 暂存账户切换宿主定时任务制品
         if: needs.detect.outputs.mode == 'full'
