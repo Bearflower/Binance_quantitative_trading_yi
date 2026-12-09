@@ -95,9 +95,7 @@ def quotes(now, path=STORE):
 
 REPORT_PACKET_REVISION = 'fba781ac7bdceae3834801ce0d92e7ad427ce157'
 REPORT_RUNTIME = 'trading_system-hrs-acceptance'
-REPORT_RUNTIME_ID = '8c22e2625e2f018999ead194094d4e715eee9bf955a9b72df1d16b8e467f4a8b'
-REPORT_RUNTIME_STARTED_AT = '2026-12-07T10:07:53.309808876Z'
-REPORT_RUNTIME_IMAGE = 'sha256:abdba5691672d27021c517e73a4eea45f234141377b915a8c4baf86d665a4960'
+LIVE_STRATEGY_RUNTIME = 'trading_system-hrs'
 REPORT_PYTHON = '/usr/local/bin/python3.11'
 REPORT_PYTHON_SHA256 = '92d7e40ec50be176cb1b790c7568b7e08cd862137b5aa69f1413ba1967886b79'
 REPORT_PACKET_HASHES = {
@@ -141,11 +139,17 @@ def report_image_environment(entries):
     return env
 
 
-def verify_report_runtime(row, baseline):
+def verify_report_runtime(row, baseline, image_id):
+    """校验验收容器运行时安全属性。
+
+    容器 ID 和启动时间不再固定——部署会重建容器；改为校验镜像一致性。
+    其余安全约束（只读根、无特权、无额外能力/安全选项、单网络、单 bind 挂载、
+    环境变量白名单、重启计数为零等）全部保留。
+    """
     config, host, state = row['Config'], row['HostConfig'], row['State']
     env = report_environment(config.get('Env', []))
-    safe = (row['Id'] == REPORT_RUNTIME_ID and row['Image'] == REPORT_RUNTIME_IMAGE
-        and state['Running'] is True and state['StartedAt'] == REPORT_RUNTIME_STARTED_AT
+    safe = (row['Image'] == image_id
+        and state['Running'] is True
         and row['RestartCount'] == 0 and config['User'] == '' and config['WorkingDir'] == '/app'
         and config['Entrypoint'] is None
         and config['Cmd'] == ['python', '-m', 'strategies.hrs.acceptance_report', '--interval', '900']
@@ -228,13 +232,29 @@ exec(compile(body['sources']['mode_report.py'],path,'exec'),module.__dict__)
 
 
 def read_mode_report(now, *, start=None, end=None):
-    """Original full raw report semantics, without creating a producer container."""
-    before = inspect_instance(REPORT_RUNTIME)
-    images = json.loads(output(['docker', 'image', 'inspect', REPORT_RUNTIME_IMAGE]))
-    if len(images) != 1 or images[0]['Id'] != REPORT_RUNTIME_IMAGE:
+    """Original full raw report semantics, without creating a producer container.
+
+    运行时校验策略改为「镜像一致性」：先取在役 trading_system-hrs 容器的 Image ID，
+    以此作为本次发布的基准镜像，再校验验收容器是否运行在同一镜像上。
+    不再硬编码容器 ID/启动时间/镜像 sha256。
+    """
+    # 1. inspect 在役 trading_system-hrs 容器，取镜像 ID 作为本次发布基准
+    live_hrs = inspect_instance(LIVE_STRATEGY_RUNTIME)
+    if live_hrs['State']['Running'] is not True:
+        raise ValueError('在役 hrs 容器未运行')
+    image_id = live_hrs['Image']
+
+    # 2. 校验该镜像存在且身份匹配
+    images = json.loads(output(['docker', 'image', 'inspect', image_id]))
+    if len(images) != 1 or images[0]['Id'] != image_id:
         raise ValueError('report image identity drift')
     baseline = report_image_environment(images[0]['Config'].get('Env', []))
-    verify_report_runtime(before, baseline)
+
+    # 3. inspect 验收容器并做运行时安全校验
+    before = inspect_instance(REPORT_RUNTIME)
+    verify_report_runtime(before, baseline, image_id)
+
+    # 4. 读取 sealed packet 并校验哈希
     packet = ROOT/'.releases/hrs-mode-report'/REPORT_PACKET_REVISION/'strategies/hrs'
     sources = {}
     for name, sha in REPORT_PACKET_HASHES.items():
@@ -242,16 +262,19 @@ def read_mode_report(now, *, start=None, end=None):
         if hashlib.sha256(raw).hexdigest() != sha:
             raise ValueError('sealed mode report packet drift')
         sources[name] = raw.decode()
+
+    # 5. 校验验收容器内的 python 解释器哈希
     actual = output(['docker', 'exec', before['Id'], '/usr/bin/sha256sum', REPORT_PYTHON])
     if actual.split() != [REPORT_PYTHON_SHA256, REPORT_PYTHON]:
         raise ValueError('sealed report interpreter drift')
-    live = inspect_instance('trading_system-hrs')
-    if live['State']['Running'] is not True:
-        raise ValueError('HRS report account source not running')
-    entries = live['Config']['Env']
+
+    # 6. 再次确认在役 hrs 容器身份（已取 image_id，这里只取 env 用于 DB/账户）
+    entries = live_hrs['Config']['Env']
     env = dict(entry.split('=', 1) for entry in entries)
     if len(env) != len(entries) or not env.get('DATABASE_URL') or not env.get('TRADE_ACCOUNT_ID', 'default'):
         raise ValueError('invalid HRS report account identity')
+
+    # 7. 执行报告
     # The standalone legacy CLI used docker(timeout=120); daily digest used 55.
     report_timeout = 120 if start is not None else 55
     if start is None:
@@ -261,10 +284,20 @@ def read_mode_report(now, *, start=None, end=None):
     report = json.loads(output(['docker', 'exec', '--user', '65532:65532', '--workdir', '/app', '-i',
                                before['Id'], REPORT_PYTHON, '-I', '-B', '-c', mode_report_wrapper()],
                               timeout=report_timeout, input_text=json.dumps(body)))
+
+    # 8. 报告完成后再次校验验收容器——镜像/容器 ID/启动时间三者前后一致
     after = inspect_instance(REPORT_RUNTIME)
-    verify_report_runtime(after, baseline)
-    if (after['Id'], after['State']['StartedAt']) != (before['Id'], before['State']['StartedAt']):
+    verify_report_runtime(after, baseline, image_id)
+    if (after['Id'], after['State']['StartedAt'], after['Image']) != \
+       (before['Id'], before['State']['StartedAt'], before['Image']):
         raise ValueError('report runtime changed during read')
+
+    # 9. 再复核在役 hrs 容器——Image 仍等于基准 image_id，
+    # 避免读到跨发布混用证据（期间若被重建则抛错）
+    live_after = inspect_instance(LIVE_STRATEGY_RUNTIME)
+    if live_after['Image'] != image_id:
+        raise ValueError('live hrs 容器在报告读取期间镜像被替换')
+
     return report
 
 def modes(now):

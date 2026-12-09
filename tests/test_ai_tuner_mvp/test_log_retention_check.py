@@ -8,6 +8,8 @@ def test_report_flags_unhealthy_and_short_retention():
     report = render({
         "now": now,
         "configured": {"kline-service", "grid-executor"},
+        "required": {"kline-service", "grid-executor"},
+        "optional": set(),
         "rows": [
             {"service": "kline-service", "state": "running", "health": "healthy", "driver": "journald", "first": now - dt.timedelta(days=3), "last": now, "current_error": False, "history_first": now - dt.timedelta(days=3), "history_last": now, "history_error": False, "config_files": ""},
             {"service": "grid-executor", "state": "running", "health": "unhealthy", "driver": "journald", "first": now - dt.timedelta(hours=2), "last": now, "current_error": False, "history_first": now - dt.timedelta(hours=2), "history_last": now, "history_error": False, "config_files": ""},
@@ -25,6 +27,8 @@ def test_new_service_retention_waits_for_start_date():
     report = render({
         "now": now,
         "configured": {"execution-facts-collector"},
+        "required": {"execution-facts-collector"},
+        "optional": set(),
         "rows": [{"service": "execution-facts-collector", "state": "running", "health": "healthy", "driver": "journald", "first": now - dt.timedelta(days=3), "last": now, "current_error": False, "history_first": now - dt.timedelta(days=3), "history_last": now, "history_error": False, "config_files": ""}],
         "journal": "Archived and active journals take up 300.0M in the file system.",
         "free": 16_000_000_000,
@@ -70,6 +74,9 @@ def test_collect_keeps_current_instance_and_retention_separate(monkeypatch, tmp_
             return '[Journal]\nStorage=persistent\nSystemMaxUse=8G\nSystemKeepFree=5G\nMaxRetentionSec=21day\n'
         if args[-1] == "--profiles":
             return ""
+        # --services 返回默认清单（与 config 中 services 一致，因为无 profile）
+        if args[-1] == "--services":
+            return "grid-strategy\nkline-service\n"
         if args[-2:] == ("--format", "json"):
             return json.dumps(config)
         if args[:3] == ("docker", "ps", "-aq"):
@@ -107,7 +114,7 @@ def test_collect_keeps_current_instance_and_retention_separate(monkeypatch, tmp_
     monkeypatch.setattr(check, "docker_log_range", fake_docker_logs, raising=False)
     report = check.render(check.collect(tmp_path, now))
 
-    assert "容器: 4 个；基础 Compose: 2 个" in report
+    assert "容器: 4 个；基础 Compose: 2 个；可选 profile 服务: 0 个" in report
     assert "当前实例 11-20 07:00 → 11-20 08:00" in report
     assert "hrs-acceptance-reporter 当前实例无日志" in report
     assert "grid-strategy 当前实例无日志" in report
@@ -153,6 +160,7 @@ def test_collect_replaced_label_does_not_hide_unlabelled_live_instance(monkeypat
         if args[0] == 'systemd-analyze':
             return '[Journal]\nStorage=persistent\nSystemMaxUse=8G\nSystemKeepFree=5G\nMaxRetentionSec=21day\n'
         if args[-1] == '--profiles': return ''
+        if args[-1] == '--services': return 'hrs\n'
         if args[-2:] == ('--format', 'json'):
             return json.dumps({"name": "trading_system", "services": {"hrs": {"container_name": "hrs"}}})
         if args[:3] == ('docker', 'ps', '-aq'): return old['Id']
@@ -175,8 +183,92 @@ def test_collect_replaced_label_does_not_hide_unlabelled_live_instance(monkeypat
 
 def test_inventory_drift_is_reported():
     from ai_tuner.ops.log_retention_check import evaluate
-    data = {'now': dt.datetime.now(TZ), 'rows': [], 'configured': {'hrs'},
+    data = {'now': dt.datetime.now(TZ), 'rows': [],
+            'configured': {'hrs', 'income-attribution'},
+            'required': {'hrs'}, 'optional': {'income-attribution'},
             'free': 16_000_000_000, 'journal': '300M',
             'inventory_issues': ['退役登记状态漂移或接替实例缺失: hrs-before-release']}
     assert '退役登记状态漂移或接替实例缺失: hrs-before-release' in evaluate(data)
+    # income-attribution 在 optional 里，不在 rows 和 required 里，不应报 missing
     assert '缺少容器: hrs' in evaluate(data)
+    assert 'income-attribution' not in evaluate(data)
+
+
+def test_optional_service_not_in_rows_does_not_trigger_missing(monkeypatch, tmp_path):
+    """income-attribution 仅 optional 且不在 rows → 不报 missing；required 服务缺失才报。"""
+    import json
+    from ai_tuner.ops import log_retention_check as check
+
+    now = dt.datetime(2026, 11, 30, 9, tzinfo=TZ)
+    containers = [
+        {
+            "Id": "kline-service-id", "Name": "/kline-service",
+            "Config": {"Labels": {"com.docker.compose.service": "kline-service"}},
+            "State": {"Status": "running", "Health": {"Status": "healthy"}},
+            "HostConfig": {"LogConfig": {"Type": "journald"}},
+        },
+    ]
+
+    def fake_run(*args):
+        if args[0] == 'systemd-analyze':
+            return '[Journal]\nStorage=persistent\nSystemMaxUse=8G\nSystemKeepFree=5G\nMaxRetentionSec=21day\n'
+        if args[-1] == '--profiles': return 'attribution'
+        # --services 默认清单不含 income-attribution（它在 attribution profile 里）
+        if args[-1] == '--services': return 'kline-service\n'
+        if args[-2:] == ('--format', 'json'):
+            return json.dumps({
+                "name": "trading_system",
+                "services": {
+                    "kline-service": {"container_name": "kline-service"},
+                    "income-attribution": {"container_name": "income-attribution"},
+                }
+            })
+        if args[:3] == ('docker', 'ps', '-aq'): return 'kline-service-id'
+        if args[:3] == ('docker', 'ps', '-a'): return 'kline-service\n'
+        if args[:2] == ('docker', 'inspect'): return json.dumps(containers)
+        if args == ('journalctl', '--disk-usage'): return '300M'
+        if args[0] == 'df': return 'Avail\n16000000000'
+        raise AssertionError(args)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(check, 'run', fake_run)
+    monkeypatch.setattr(check, 'journal_time', lambda *args, **kwargs: now)
+    data = check.collect(tmp_path, now)
+
+    # required 只有 kline-service（在 rows 里），optional 是 income-attribution
+    assert data['required'] == {'kline-service'}
+    assert data['optional'] == {'income-attribution'}
+
+    issues = check.evaluate(data)
+    # income-attribution 未启用，不在 rows 里，但它是 optional → 不报 missing
+    assert not any('income-attribution' in issue for issue in issues)
+    # 也不能报 "缺少容器" 因为 required 服务 kline-service 在 rows 里
+    assert not any('缺少容器' in issue for issue in issues)
+
+    rendered = check.render(data)
+    assert '可选 profile 服务: 1 个' in rendered
+    assert '未启用的可选 profile 服务: income-attribution' in rendered
+
+
+def test_optional_service_present_is_still_checked_for_health(tmp_path, monkeypatch):
+    """optional 服务在 rows 里仍然被检查健康/日志/窗口。"""
+    from ai_tuner.ops.log_retention_check import evaluate
+    now = dt.datetime.now(TZ)
+    data = {
+        "now": now,
+        "configured": {"kline-service", "income-attribution"},
+        "required": {"kline-service"},
+        "optional": {"income-attribution"},
+        "rows": [
+            {"service": "kline-service", "state": "running", "health": "healthy", "driver": "journald",
+             "first": now - dt.timedelta(days=1), "last": now, "current_error": False,
+             "history_first": now - dt.timedelta(days=1), "history_last": now, "history_error": False, "config_files": ""},
+            {"service": "income-attribution", "state": "running", "health": "unhealthy", "driver": "journald",
+             "first": now - dt.timedelta(hours=1), "last": now, "current_error": False,
+             "history_first": now - dt.timedelta(hours=1), "history_last": now, "history_error": False, "config_files": ""},
+        ],
+        "journal": "300M", "free": 16_000_000_000,
+    }
+    issues = evaluate(data)
+    # optional 服务虽然不报 missing，但仍要检查健康
+    assert any('income-attribution 状态 running/unhealthy' in issue for issue in issues)

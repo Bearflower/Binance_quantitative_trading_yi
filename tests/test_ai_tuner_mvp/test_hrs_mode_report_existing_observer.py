@@ -1,4 +1,8 @@
-"""Both report callers reuse the matching acceptance image without a new container."""
+"""Both report callers reuse the matching acceptance image without a new container.
+
+运行时校验策略改为「镜像一致性」：先取在役 trading_system-hrs 容器的 Image ID，
+以此作为本次发布的基准镜像，再校验验收容器是否运行在同一镜像上。
+"""
 import copy
 import datetime as dt
 import hashlib
@@ -11,17 +15,8 @@ import pytest
 from ai_tuner.ops import hrs_observation as hrs
 
 NOW=dt.datetime(2026,12,7,12,tzinfo=dt.timezone.utc)
-
-
-def observer():
-    return dict(Id=hrs.REPORT_RUNTIME_ID,Image=hrs.REPORT_RUNTIME_IMAGE,RestartCount=0,
-        State=dict(Running=True,StartedAt=hrs.REPORT_RUNTIME_STARTED_AT),
-        Config=dict(User='',WorkingDir='/app',Entrypoint=None,
-            Cmd=['python','-m','strategies.hrs.acceptance_report','--interval','900'],
-            Env=[*image_entries(),'DATABASE_URL=postgresql://hrs_acceptance_reader:reader-secret@postgres/db']),
-        HostConfig=dict(ReadonlyRootfs=True,Privileged=False,CapAdd=None,CapDrop=None,SecurityOpt=None,Tmpfs={'/tmp':''}),
-        NetworkSettings=dict(Networks={'reviewed-network':{}}),
-        Mounts=[dict(Type='bind',Source='/root/trading_system/logs/hrs-acceptance',Destination='/app/logs',RW=True)])
+IMAGE_ID='sha256:'+'c'*64  # 本次发布的基准镜像 ID，由 live_hrs.Image 决定
+STARTED_AT='2026-12-07T10:07:53.309808876Z'
 
 
 def image_entries():
@@ -29,7 +24,32 @@ def image_entries():
             'PYTHON_VERSION=3.11.14','PYTHON_SHA256='+'a'*64,'HRS_IMAGE_REVISION='+'b'*40,'PYTHONPATH=/app']
 
 
-def setup_report(tmp_path,monkeypatch):
+def live_hrs_container():
+    """在役 trading_system-hrs 容器 fixture，其 Image 作为本次发布基准。"""
+    return dict(
+        Id='b'*64, Image=IMAGE_ID,
+        State=dict(Running=True, StartedAt=STARTED_AT),
+        Config=dict(Env=[
+            'DATABASE_URL=postgresql://trading_user:business-secret@postgres/db',
+            'TRADE_ACCOUNT_ID=default',
+            'BINANCE_API_KEY=never-forward',
+        ]),
+    )
+
+
+def observer():
+    """验收容器 fixture。Image 必须等于 live_hrs_container 的 Image。"""
+    return dict(Id='a'*64, Image=IMAGE_ID, RestartCount=0,
+        State=dict(Running=True, StartedAt=STARTED_AT),
+        Config=dict(User='', WorkingDir='/app', Entrypoint=None,
+            Cmd=['python','-m','strategies.hrs.acceptance_report','--interval','900'],
+            Env=[*image_entries(),'DATABASE_URL=postgresql://hrs_acceptance_reader:reader-secret@postgres/db']),
+        HostConfig=dict(ReadonlyRootfs=True, Privileged=False, CapAdd=None, CapDrop=None, SecurityOpt=None, Tmpfs={'/tmp':''}),
+        NetworkSettings=dict(Networks={'reviewed-network':{}}),
+        Mounts=[dict(Type='bind', Source='/root/trading_system/logs/hrs-acceptance', Destination='/app/logs', RW=True)])
+
+
+def setup_report(tmp_path, monkeypatch):
     source='print("sealed fixture")\n'
     monkeypatch.setattr(hrs,'ROOT',tmp_path)
     sources={name:'VALUE=1\n'for name in hrs.REPORT_PACKET_HASHES};sources['mode_report.py']=source
@@ -37,26 +57,35 @@ def setup_report(tmp_path,monkeypatch):
     folder=tmp_path/'.releases/hrs-mode-report/fba781ac7bdceae3834801ce0d92e7ad427ce157/strategies/hrs'
     folder.mkdir(parents=True)
     for name,code in sources.items():(folder/name).write_text(code)
-    calls=[]; live=observer(); report=dict(modes={k:dict(live=dict(lifecycles=[]))for k in ('standard','emm','semi_emm','lv_rm','unknown')})
+
+    calls=[]
+    live=observer()            # 验收容器
+    hrs_online=live_hrs_container()  # 在役 hrs 容器
+    report=dict(modes={k:dict(live=dict(lifecycles=[]))for k in ('standard','emm','semi_emm','lv_rm','unknown')})
     canonical=dict(account_id='default',generated_at=NOW.isoformat(),database_snapshot_coherent=True,
         financial=dict(status='READY',reasons=[],research_lifecycles=[]))
+
     def output(args,timeout=20,*,input_text=None):
         calls.append((args,input_text))
-        assert args[:2]in (['docker','inspect'],['docker','exec'],['docker','image'])
+        assert args[:2]in (['docker','inspect'],['docker','exec'],['docker','image']), f"unexpected docker args: {args}"
         if args[:2]==['docker','inspect']:
-            if args[-1]==hrs.REPORT_RUNTIME:return json.dumps([live])
-            return json.dumps([dict(Id='a'*64,State=dict(Running=True),Config=dict(Env=[
-                'DATABASE_URL=postgresql://trading_user:business-secret@postgres/db','TRADE_ACCOUNT_ID=default','BINANCE_API_KEY=never-forward']))])
-        if args[:3]==['docker','image','inspect']:return json.dumps([dict(Id=hrs.REPORT_RUNTIME_IMAGE,Config=dict(Env=image_entries()))])
+            if args[-1]=='trading_system-hrs':
+                return json.dumps([hrs_online])
+            if args[-1]==hrs.REPORT_RUNTIME:
+                return json.dumps([live])
+            raise AssertionError(f"unexpected inspect target: {args[-1]}")
+        if args[:3]==['docker','image','inspect']:
+            return json.dumps([dict(Id=IMAGE_ID,Config=dict(Env=image_entries()))])
         if '/usr/bin/sha256sum'in args:return hrs.REPORT_PYTHON_SHA256+'  '+hrs.REPORT_PYTHON
         if input_text is not None:return json.dumps(report)
         return json.dumps(canonical)
+
     monkeypatch.setattr(hrs,'output',output)
-    return calls,live,folder
+    return calls,live,hrs_online,folder
 
 
 def test_report_reuses_existing_observer_and_keeps_secrets_only_on_stdin(tmp_path,monkeypatch):
-    calls,live,_=setup_report(tmp_path,monkeypatch)
+    calls,live,_,_=setup_report(tmp_path,monkeypatch)
     text,issues=hrs.modes(NOW)
     assert '近七日实盘'in text and not issues
     execution=[(args,data)for args,data in calls if data is not None]
@@ -74,11 +103,17 @@ def test_report_reuses_existing_observer_and_keeps_secrets_only_on_stdin(tmp_pat
     assert not any('run'in args for args,_ in calls)
 
 
-@pytest.mark.parametrize('mutation',['id','started','user','readonly','caps','nnp','cmd','binance','mount','mount_duplicate','path','ld_audit','python_startup'])
+@pytest.mark.parametrize('mutation',[
+    # 镜像一致性相关
+    'image_mismatch',          # 验收容器 Image != live_hrs Image
+    # 运行时安全属性（全部保留）
+    'user','readonly','caps','nnp','cmd','binance',
+    'mount','mount_duplicate','path','ld_audit','python_startup',
+])
 def test_report_rejects_observer_runtime_drift_before_execution(tmp_path,monkeypatch,mutation):
-    calls,live,_=setup_report(tmp_path,monkeypatch)
-    if mutation=='id':live['Id']='c'*64
-    elif mutation=='started':live['State']['StartedAt']='2026-12-07T00:00:00Z'
+    calls,live,hrs_online,_=setup_report(tmp_path,monkeypatch)
+    if mutation=='image_mismatch':
+        live['Image']='sha256:'+'d'*64  # 验收容器镜像与在役 hrs 容器镜像不一致
     elif mutation=='user':live['Config']['User']='0'
     elif mutation=='readonly':live['HostConfig']['ReadonlyRootfs']=False
     elif mutation=='caps':live['HostConfig']['CapAdd']=['SYS_ADMIN']
@@ -95,7 +130,7 @@ def test_report_rejects_observer_runtime_drift_before_execution(tmp_path,monkeyp
 
 
 def test_report_rejects_sealed_packet_drift_before_sending_credentials(tmp_path,monkeypatch):
-    calls,_,folder=setup_report(tmp_path,monkeypatch)
+    calls,_,_,folder=setup_report(tmp_path,monkeypatch)
     (folder/'mode_report.py').write_text('different=1\n')
     with pytest.raises(ValueError):hrs.modes(NOW)
     assert not any(raw is not None for _,raw in calls)
@@ -123,7 +158,7 @@ print(json.dumps(dict(value=Row(7).value,package=__package__,path=__file__,args=
 
 
 def test_report_rejects_import_hash_drift_before_sending_credentials(tmp_path,monkeypatch):
-    calls,_,_=setup_report(tmp_path,monkeypatch)
+    calls,_,_,_=setup_report(tmp_path,monkeypatch)
     original=hrs.output
     def output(args,timeout=20,*,input_text=None):
         if '/usr/bin/sha256sum'in args:return 'a'*64+'  '+hrs.REPORT_PYTHON
@@ -134,7 +169,8 @@ def test_report_rejects_import_hash_drift_before_sending_credentials(tmp_path,mo
 
 
 def test_report_rejects_observer_replacement_after_execution(tmp_path,monkeypatch):
-    calls,live,_=setup_report(tmp_path,monkeypatch)
+    """执行过程中验收容器被重建（StartedAt 变化），应被拒绝。"""
+    calls,live,_,_=setup_report(tmp_path,monkeypatch)
     original=hrs.output
     def output(args,timeout=20,*,input_text=None):
         result=original(args,timeout,input_text=input_text)
@@ -144,9 +180,36 @@ def test_report_rejects_observer_replacement_after_execution(tmp_path,monkeypatc
     with pytest.raises(ValueError):hrs.modes(NOW)
 
 
+def test_report_rejects_observer_image_change_after_execution(tmp_path,monkeypatch):
+    """执行过程中验收容器镜像被替换（Image 变化），应被拒绝。"""
+    calls,live,_,_=setup_report(tmp_path,monkeypatch)
+    original=hrs.output
+    def output(args,timeout=20,*,input_text=None):
+        result=original(args,timeout,input_text=input_text)
+        if input_text is not None:live['Image']='sha256:'+'e'*64
+        return result
+    monkeypatch.setattr(hrs,'output',output)
+    with pytest.raises(ValueError):hrs.modes(NOW)
+
+
+def test_report_rejects_live_hrs_not_running(tmp_path,monkeypatch):
+    """在役 hrs 容器未运行时，应被拒绝。"""
+    calls,live,hrs_online,_=setup_report(tmp_path,monkeypatch)
+    hrs_online['State']['Running']=False
+    with pytest.raises(ValueError,match='在役 hrs 容器未运行'):hrs.modes(NOW)
+    assert not any(raw is not None for _,raw in calls)
+
+
+def test_report_rejects_live_hrs_missing_database_url(tmp_path,monkeypatch):
+    """在役 hrs 容器缺少 DATABASE_URL 时，应被拒绝。"""
+    calls,live,hrs_online,_=setup_report(tmp_path,monkeypatch)
+    hrs_online['Config']['Env']=['TRADE_ACCOUNT_ID=default']
+    with pytest.raises(ValueError,match='invalid HRS report account identity'):hrs.modes(NOW)
+
+
 @pytest.mark.parametrize('end',['2026-12-06T18:00:00+08:00',None])
 def test_explicit_legacy_window_is_not_replaced_by_daily_seven_days(tmp_path,monkeypatch,end):
-    calls,_,_=setup_report(tmp_path,monkeypatch)
+    calls,_,_,_=setup_report(tmp_path,monkeypatch)
     start='2026-10-01T01:02:03+08:00'
     hrs.read_mode_report(NOW,start=start,end=end)
     body=json.loads(next(raw for _,raw in calls if raw is not None))

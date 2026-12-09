@@ -87,6 +87,17 @@ python3 /root/trading_system/ai_tuner/ops/daily_digest.py --dry-run
 
 排障与回退见 [daily-digest.md](./daily-digest.md)。
 
+## 每日巡检 required/optional 口径（2026-12-09 补记）
+
+2026-12-09 前，日志巡检把「全量 profiles 的服务清单」都当作必须存在，导致仅属 `attribution` profile 的 `income-attribution` 未启动时被误报「缺少容器: income-attribution」。现口径如下：
+
+- **required**：不带 profile 的默认 Compose 服务清单，必须存在；缺失才报「缺少容器」。
+- **optional**：全量 profiles 服务减去默认清单，即仅属 profile 的可选服务；未启用不计缺失。
+- **optional 已启用时**：只要容器实际存在，仍按原有规则检查健康、日志驱动、当前实例日志和服务 journal 可查窗口。
+- **渲染**：报告头部显示「基础 Compose: N 个；可选 profile 服务: M 个（未启用不计缺失）」，并单列「未启用的可选 profile 服务: …」。
+
+`income-attribution` 只在 `docker-compose.yml` 的 `profiles: ["attribution"]` 下启用，默认不启动。其固定发布步骤 `run_income_attribution.sh --current-month` 当前仍因「经典实盘交易缺少账户身份、切点或数据库」失败，所以默认保持不启用；本轮只消除巡检误报，不改变该服务的启用状态。相关实现：`ai_tuner/ops/log_retention_check.py::collect/evaluate/render`。
+
 ## 回退
 
 先导出受影响容器的当前日志。将对应服务从 `docker-compose.logging.yml` 移除并按项目部署流程发布；Compose 会重建该服务并恢复基础配置中的 `json-file`。已写入 journal 的日志不会因容器删除而消失。回退前后核对容器健康、驱动、日志和部署记录。

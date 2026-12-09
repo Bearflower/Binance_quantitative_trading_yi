@@ -852,6 +852,15 @@ fi
 # init SQL、运行角色边界及可选账户切换迁移全部完成，统一补权/审计后才激活。
 python3 "$DB_PERMISSION_ROOT/database_permissions.py" apply --manifest "$DB_PERMISSION_ROOT/permissions.json"
 python3 "$DB_PERMISSION_ROOT/database_permissions.py" audit --manifest "$DB_PERMISSION_ROOT/permissions.json"
+
+# CI 部署回执 before：在 compose up 前采集 XAU 影子容器快照
+if [ "$DEPLOY_MODE" = "full" ] && [ -f scripts/capture_deploy_receipt.py ]; then
+  echo "📸 capture_deploy_receipt --mode before (sha=${COMMIT_SHA:0:12})..."
+  if ! python3 scripts/capture_deploy_receipt.py --mode before --sha "$COMMIT_SHA" --deploy-id "$DEPLOY_ID" --root "$(pwd)"; then
+    echo "⚠️  capture_deploy_receipt before 失败（回执降级告警，不阻断部署）"
+  fi
+fi
+
 activate_full_services
 docker compose restart ai-tuner-snapshot >/dev/null
 # Only now may the profiled service start. --no-deps avoids touching postgres.
@@ -901,6 +910,14 @@ if [ "$ALL_CONTAINERS_HEALTHY" -ne 1 ]; then
 fi
 ROLE_MIGRATION_APPLIED=0
 trap - ERR
+
+# CI 部署回执 after：健康检查通过后校验 XAU 影子容器重建并写 activation.json
+if [ "$DEPLOY_MODE" = "full" ] && [ -f scripts/capture_deploy_receipt.py ]; then
+  echo "📸 capture_deploy_receipt --mode after (sha=${COMMIT_SHA:0:12} deploy_id=${DEPLOY_ID})..."
+  if ! python3 scripts/capture_deploy_receipt.py --mode after --sha "$COMMIT_SHA" --deploy-id "$DEPLOY_ID" --root "$(pwd)"; then
+    echo "⚠️  capture_deploy_receipt after 失败（回执降级告警，不阻断部署）"
+  fi
+fi
 
 # 6. 状态检查
 echo ""

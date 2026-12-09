@@ -120,6 +120,15 @@ def quiet_worker_heartbeat(container: dict, project: str) -> bool:
 
 def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = None) -> dict:
     os.chdir(project_dir)
+    # 1. 先取默认（无 profile）服务清单，作为「必须存在」的 required
+    default_services = run(
+        "docker", "compose",
+        "-f", "docker-compose.yml", "-f", "docker-compose.logging.yml",
+        "config", "--services",
+    ).split()
+    default_set = set(default_services)
+
+    # 2. 再取全量 profiles 配置，用于 container_name 映射/展示
     profiles = run("docker", "compose", "-f", "docker-compose.yml", "-f", "docker-compose.logging.yml", "config", "--profiles").split()
     cmd = ["docker", "compose"]
     for profile in profiles:
@@ -128,6 +137,9 @@ def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = No
     config = json.loads(run(*cmd, "config", "--format", "json"))
     project = config["name"]
     configured = config["services"]
+    all_set = set(configured)
+    # 3. optional = 全量 − 默认（仅属 profile 的服务，未启用不计缺失）
+    optional = all_set - default_set
     ids = run("docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={project}").split()
     containers = json.loads(run("docker", "inspect", *ids)) if ids else []
     expected_names = {
@@ -174,6 +186,7 @@ def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = No
         canonical_name = configured.get(service, {}).get("container_name")
         rows.append({
             "service": name if canonical_name and canonical_name != name else service,
+            "compose_service": service,  # 原始 compose 服务名（不受 container_name 替换影响）
             "container_name": name,
             "state": container["State"]["Status"],
             "health": health["Status"] if health else "no-healthcheck",
@@ -195,7 +208,9 @@ def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = No
         journal_config = ''
     return {
         "now": now,
-        "configured": set(configured),
+        "configured": all_set,        # 全量 profile 服务（用于 container_name 映射）
+        "required": default_set,      # 默认 profile 服务（必须存在）
+        "optional": optional,         # 仅属 profile 的可选服务
         "rows": sorted(rows, key=lambda row: row["service"]),
         "retired": sorted(c["Name"].lstrip("/") for c in retired),
         "inventory_issues": inventory_issues,
@@ -239,7 +254,9 @@ def evaluate(data: dict) -> list[str]:
     now = data["now"]
     rows = data["rows"]
     actual = {row["service"] for row in rows}
-    missing = sorted(data["configured"] - actual)
+    # missing 只对 required（默认 profile 服务）判定；optional 未启用不计缺失
+    required = data.get("required", data["configured"])
+    missing = sorted(required - actual)
     issues = list(data.get("inventory_issues", []))
     short_windows = []
     if missing:
@@ -296,12 +313,28 @@ def evaluate(data: dict) -> list[str]:
 def render(data: dict) -> str:
     now = data["now"]
     rows = data["rows"]
-    extra = sorted({row["service"] for row in rows} - data["configured"])
+    configured = data["configured"]
+    required = data.get("required", configured)
+    optional = data.get("optional", set())
+    extra = sorted({row["service"] for row in rows} - configured)
+    # 用 compose 服务名（row 里保留）匹配 optional，避免 row["service"]
+    # 已被替换成 container_name 导致已启用的可选服务被误列为「未启用」
+    optional_services_actual = {row.get("compose_service") or row["service"]
+                                for row in rows} & optional
+    optional_disabled = sorted(optional - optional_services_actual)
     issues = evaluate(data)
     head = f"生产容器日志巡检 {now:%Y-%m-%d %H:%M} 北京时间"
-    lines = [head, f"结论: {'异常 ' + str(len(issues)) + ' 项' if issues else '正常'}", f"容器: {len(rows)} 个；基础 Compose: {len(data['configured'])} 个", f"journal: {data['journal']}；根分区剩余: {data['free']/1e9:.2f} GB"]
+    lines = [
+        head,
+        f"结论: {'异常 ' + str(len(issues)) + ' 项' if issues else '正常'}",
+        f"容器: {len(rows)} 个；基础 Compose: {len(required)} 个；"
+        f"可选 profile 服务: {len(optional)} 个（未启用不计缺失）",
+        f"journal: {data['journal']}；根分区剩余: {data['free']/1e9:.2f} GB",
+    ]
     if extra:
         lines.append("附加部署服务: " + ", ".join(extra))
+    if optional_disabled:
+        lines.append("未启用的可选 profile 服务: " + ", ".join(optional_disabled))
     if data.get("retired"):
         lines.append(f"已核验退役实例: {len(data['retired'])} 个（停止且关闭自动重启，历史证据保留）")
     if issues:

@@ -15,7 +15,15 @@ def inspect_container(identity):
 
 def deployment_proof(name, current, releases=Path('/root/trading_system/.releases/server-inspection'),
                      registry=Path('/root/trading_system/.ops/container_retirements.json')):
-    """只导出精确已完成发布与已停止前任的脱敏身份，不把标签当作审批。"""
+    """只导出精确已完成发布与已停止前任的脱敏身份，不把标签当作审批。
+
+    两种发布来源：
+    - 旧人工释放（target.deployed_by 缺失或 != 'ci'）：
+        同前——旧容器必须 exited+RestartPolicy=no，若已移除则要求 registry 登记。
+    - CI 同名重建（target.deployed_by == 'ci'）：
+        要求 before 快照存在且非 symlink，其 id/image/started_at 与 target 中 old_* 完全一致；
+        旧容器若仍存在必须 exited+RestartPolicy=no，若不存在则接受（compose 重建自然移除）。
+    """
     try:
         source = current['git_sha']
         if not isinstance(source,str) or not re.fullmatch('[a-f0-9]{40}',source):
@@ -34,13 +42,49 @@ def deployment_proof(name, current, releases=Path('/root/trading_system/.release
                 or target['started'] != current['started_at'] or target['phase'] != 'healthy'
                 or not re.fullmatch('[a-f0-9]{64}',target['old_id'])):
             return None
+
+        # ===== CI 分支：同名重建回执 =====
+        if target.get('deployed_by') == 'ci':
+            # 1. before 快照必须存在且非 symlink
+            before_path = path.parent / (target['name'] + '-before.json')
+            if before_path.is_symlink() or not before_path.is_file():
+                return None
+            before = json.loads(before_path.read_text())
+            # 2. before 快照字段与 target 中 old_* 完全一致
+            if (before['id'] != target['old_id']
+                    or before['image'] != target['old_image']
+                    or before['started_at'] != target['old_started_at']):
+                return None
+            # 3. 旧容器身份（若仍在）必须符合 stopped+no-restart；不存在则接受
+            try:
+                old = inspect_container(target['old_id'])
+                if (old['HostConfig']['RestartPolicy']['Name'] != 'no'
+                        or old['State']['Status'] != 'exited'):
+                    return None
+            except subprocess.CalledProcessError as exc:
+                # 仅当是 "no such object"（compose 重建自然移除）时接受；
+                # 其他 docker 错误（网络异常、权限等）必须返回 None 避免误判。
+                if 'no such object' not in (exc.stderr or '').lower():
+                    return None
+            before_new = dict(id=before['id'], image=before['image'],
+                              started_at=before['started_at'])
+            # before 快照必须含有效的 40 位 hex git_sha（capture_deploy_receipt 已写入）；
+            # 静默回退会弱化身份链——没有 git_sha 的快照视为不合格，返回 None。
+            if not re.fullmatch('[a-f0-9]{40}', before.get('git_sha') or ''):
+                return None
+            before_new['git_sha'] = before['git_sha']
+            current_new = dict(id=current['id'], image=current['image'],
+                               started_at=current['started_at'], git_sha=source)
+            return dict(source=source, old=before_new, new=current_new,
+                        deploy_id=target.get('deploy_id'))
+
+        # ===== 旧人工释放分支（保持原有严格契约，不放宽） =====
         try:
             old = inspect_container(target['old_id'])
             if (old['Id'] != target['old_id'] or old['State']['Running']
                     or old['State']['Status'] != 'exited' or old['HostConfig']['RestartPolicy']['Name'] != 'no'):
                 return None
         except subprocess.CalledProcessError as exc:
-            # 已由独立留存流程移除的前任，必须同时具有发布前快照与精确退役登记。
             if 'no such object' not in (exc.stderr or '').lower():
                 return None
             old_path = path.parent/(target['name']+'-before.json')

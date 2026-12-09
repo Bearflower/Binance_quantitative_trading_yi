@@ -556,6 +556,39 @@ jobs:
           retry_connect ssh 43.156.242.184 "mkdir -p /root/trading_system/scripts"
           retry_connect scp scripts/archive_container_logs.sh 43.156.242.184:/root/trading_system/scripts/archive_container_logs.sh
           retry_connect scp scripts/cleanup_compose_created.py 43.156.242.184:/root/trading_system/scripts/cleanup_compose_created.py
+          retry_connect scp scripts/capture_deploy_receipt.py 43.156.242.184:/root/trading_system/scripts/capture_deploy_receipt.py
+          retry_connect scp scripts/capture_xau_runtime.py 43.156.242.184:/root/trading_system/scripts/capture_xau_runtime.py
+
+      - name: 同步宿主巡检脚本（hrs_observation / log_retention_check）
+        if: needs.detect.outputs.mode != 'xau-review' && needs.detect.outputs.mode != 'ledger-risk-remediation' && needs.detect.outputs.mode != 'strategy-risk-successor' && needs.detect.outputs.mode != 'strategy-risk-followup' && needs.detect.outputs.mode != 'strategy-stop-followup' && needs.detect.outputs.mode != 'income-attribution' && needs.detect.outputs.mode != 'ai-tuner-trial' && needs.detect.outputs.mode != 'grid-pm-oneway' && needs.detect.outputs.mode != 'seven-code-gaps' && needs.detect.outputs.mode != 'dashboard-performance' && needs.detect.outputs.mode != 'grid-subaccount-dashboard'
+        run: |
+          source /tmp/ci_retry.sh
+          SHA="${{ github.sha }}"
+          for f in ai_tuner/ops/hrs_observation.py ai_tuner/ops/log_retention_check.py; do
+            BASENAME=$(basename "$f")
+            retry_connect ssh 43.156.242.184 bash -s -- "$f" "$SHA" <<'HOST_SYNC'
+              set -e
+              REMOTE="$1"
+              SHA="$2"
+              NAME=$(basename "$REMOTE")
+              DIR="/root/trading_system/ai_tuner/ops"
+              mkdir -p "$DIR"
+              # 备份旧版本
+              if [ -f "$DIR/$NAME" ]; then
+                cp "$DIR/$NAME" "$DIR/$NAME.bak-$SHA"
+                chmod 600 "$DIR/$NAME.bak-$SHA"
+                echo "  已备份 $NAME → $NAME.bak-$SHA"
+              fi
+            HOST_SYNC
+            retry_connect scp "$f" "43.156.242.184:/root/trading_system/$f"
+            LOCAL_HASH=$(sha256sum "$f" | awk '{print $1}')
+            REMOTE_HASH=$(retry_connect ssh 43.156.242.184 "sha256sum /root/trading_system/$f | awk '{print \$1}'")
+            if [ "$LOCAL_HASH" != "$REMOTE_HASH" ]; then
+              echo "❌ sha256 不一致：$LOCAL_HASH vs $REMOTE_HASH"
+              exit 1
+            fi
+            echo "✅ $BASENAME 已同步 sha256=$LOCAL_HASH"
+          done
 
       - name: 同步账户切换迁移及权限契约
         run: |

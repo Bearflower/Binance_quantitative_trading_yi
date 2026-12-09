@@ -54,3 +54,290 @@ def test_multiple_completed_releases_need_contiguous_exact_chain(tmp_path,monkey
  assert module.approved_run_switches(NOW,runs,switches)
  proof['ancestors'][0]['new']['id']='9'*64;path.write_text(json.dumps(evidence))
  assert not module.approved_run_switches(NOW,runs,switches)
+
+
+# ============================================================
+# CI 同名重建 deployment_proof 分支测试
+# ============================================================
+
+import subprocess
+from pathlib import Path
+
+
+def test_ci_deployment_proof_passes_when_before_snapshot_matches(tmp_path, monkeypatch):
+    """CI 分支正常通过：before 快照字段一致 + 新容器 healthy + 旧容器已移除。"""
+    import scripts.capture_xau_runtime as capxr
+
+    sha = 'a' * 40
+    name = NAME  # trading_system-mtcps-xau-calibrated-shadow
+    old_id = 'b' * 64
+    new_id = 'c' * 64
+    old_image = 'sha256:' + 'd' * 64
+    new_image = 'sha256:' + 'e' * 64
+    old_started = '2026-12-08T00:00:00Z'
+    new_started = '2026-12-09T12:00:00Z'
+    current = {'id': new_id, 'image': new_image, 'started_at': new_started, 'git_sha': sha}
+
+    releases = tmp_path / 'releases' / sha
+    releases.mkdir(parents=True)
+    activation = {
+        'status': 'complete', 'source': sha,
+        'targets': [{
+            'name': name.removeprefix('trading_system-'),
+            'old_id': old_id, 'old_image': old_image, 'old_started_at': old_started,
+            'new_id': new_id, 'image': new_image, 'started': new_started,
+            'phase': 'healthy', 'deployed_by': 'ci', 'deploy_id': 'ABCDEF01',
+        }],
+    }
+    (releases / 'activation.json').write_text(json.dumps(activation))
+    (releases / f'{name.removeprefix("trading_system-")}-before.json').write_text(json.dumps({
+        'id': old_id, 'image': old_image, 'started_at': old_started, 'git_sha': sha,
+    }))
+
+    def fake_run(args, **kwargs):
+        if args[:3] == ['docker', 'inspect', new_id]:
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps([{
+                'Id': new_id, 'Image': new_image,
+                'State': {'Status': 'running', 'Health': {'Status': 'healthy'}, 'StartedAt': new_started},
+            }]))
+        elif args[:3] == ['docker', 'inspect', old_id]:
+            raise subprocess.CalledProcessError(1, 'docker inspect', stderr='no such object')
+        raise AssertionError(f'unexpected: {args}')
+
+    monkeypatch.setattr(capxr.subprocess, 'run', fake_run)
+    result = capxr.deployment_proof(name, current, releases=tmp_path / 'releases')
+    assert result is not None
+    assert result['source'] == sha
+    assert result['new']['id'] == new_id
+    assert result['old']['id'] == old_id
+    assert result.get('deploy_id') == 'ABCDEF01'
+
+
+def test_ci_deployment_proof_passes_when_old_container_is_stopped(tmp_path, monkeypatch):
+    """旧容器仍存在但 exited+RestartPolicy=no → CI 分支接受。"""
+    import scripts.capture_xau_runtime as capxr
+
+    sha = 'a' * 40
+    name = NAME
+    old_id = 'b' * 64
+    new_id = 'c' * 64
+    old_image = 'sha256:' + 'd' * 64
+    new_image = 'sha256:' + 'e' * 64
+    old_started = '2026-12-08T00:00:00Z'
+    new_started = '2026-12-09T12:00:00Z'
+    current = {'id': new_id, 'image': new_image, 'started_at': new_started, 'git_sha': sha}
+
+    releases = tmp_path / 'releases' / sha
+    releases.mkdir(parents=True)
+    activation = {
+        'status': 'complete', 'source': sha,
+        'targets': [{
+            'name': name.removeprefix('trading_system-'),
+            'old_id': old_id, 'old_image': old_image, 'old_started_at': old_started,
+            'new_id': new_id, 'image': new_image, 'started': new_started,
+            'phase': 'healthy', 'deployed_by': 'ci', 'deploy_id': 'ABCDEF01',
+        }],
+    }
+    (releases / 'activation.json').write_text(json.dumps(activation))
+    (releases / f'{name.removeprefix("trading_system-")}-before.json').write_text(json.dumps({
+        'id': old_id, 'image': old_image, 'started_at': old_started, 'git_sha': sha,
+    }))
+
+    def fake_run(args, **kwargs):
+        if args[:3] == ['docker', 'inspect', new_id]:
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps([{
+                'Id': new_id, 'Image': new_image,
+                'State': {'Status': 'running', 'Health': {'Status': 'healthy'}, 'StartedAt': new_started},
+            }]))
+        elif args[:3] == ['docker', 'inspect', old_id]:
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps([{
+                'Id': old_id,
+                'HostConfig': {'RestartPolicy': {'Name': 'no'}},
+                'State': {'Running': False, 'Status': 'exited', 'StartedAt': old_started},
+            }]))
+        raise AssertionError(f'unexpected: {args}')
+
+    monkeypatch.setattr(capxr.subprocess, 'run', fake_run)
+    result = capxr.deployment_proof(name, current, releases=tmp_path / 'releases')
+    assert result is not None
+    assert result['old']['id'] == old_id
+
+
+def test_ci_deployment_proof_rejects_when_old_container_still_running(tmp_path, monkeypatch):
+    """旧容器仍 running → CI 分支拒绝。"""
+    import scripts.capture_xau_runtime as capxr
+
+    sha = 'a' * 40
+    name = NAME
+    old_id = 'b' * 64
+    new_id = 'c' * 64
+    old_image = 'sha256:' + 'd' * 64
+    new_image = 'sha256:' + 'e' * 64
+    old_started = '2026-12-08T00:00:00Z'
+    new_started = '2026-12-09T12:00:00Z'
+    current = {'id': new_id, 'image': new_image, 'started_at': new_started, 'git_sha': sha}
+
+    releases = tmp_path / 'releases' / sha
+    releases.mkdir(parents=True)
+    activation = {
+        'status': 'complete', 'source': sha,
+        'targets': [{
+            'name': name.removeprefix('trading_system-'),
+            'old_id': old_id, 'old_image': old_image, 'old_started_at': old_started,
+            'new_id': new_id, 'image': new_image, 'started': new_started,
+            'phase': 'healthy', 'deployed_by': 'ci', 'deploy_id': 'ABCDEF01',
+        }],
+    }
+    (releases / 'activation.json').write_text(json.dumps(activation))
+    (releases / f'{name.removeprefix("trading_system-")}-before.json').write_text(json.dumps({
+        'id': old_id, 'image': old_image, 'started_at': old_started, 'git_sha': sha,
+    }))
+
+    def fake_run(args, **kwargs):
+        if args[:3] == ['docker', 'inspect', new_id]:
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps([{
+                'Id': new_id, 'Image': new_image,
+                'State': {'Status': 'running', 'Health': {'Status': 'healthy'}, 'StartedAt': new_started},
+            }]))
+        elif args[:3] == ['docker', 'inspect', old_id]:
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps([{
+                'Id': old_id,
+                'HostConfig': {'RestartPolicy': {'Name': 'always'}},
+                'State': {'Running': True, 'Status': 'running', 'StartedAt': old_started},
+            }]))
+        raise AssertionError(f'unexpected: {args}')
+
+    monkeypatch.setattr(capxr.subprocess, 'run', fake_run)
+    result = capxr.deployment_proof(name, current, releases=tmp_path / 'releases')
+    assert result is None
+
+
+def test_ci_deployment_proof_rejects_missing_before_snapshot(tmp_path, monkeypatch):
+    """before 快照缺失 → CI 分支拒绝。"""
+    import scripts.capture_xau_runtime as capxr
+
+    sha = 'a' * 40
+    name = NAME
+    old_id = 'b' * 64
+    new_id = 'c' * 64
+    old_image = 'sha256:' + 'd' * 64
+    new_image = 'sha256:' + 'e' * 64
+    old_started = '2026-12-08T00:00:00Z'
+    new_started = '2026-12-09T12:00:00Z'
+    current = {'id': new_id, 'image': new_image, 'started_at': new_started, 'git_sha': sha}
+
+    releases = tmp_path / 'releases' / sha
+    releases.mkdir(parents=True)
+    activation = {
+        'status': 'complete', 'source': sha,
+        'targets': [{
+            'name': name.removeprefix('trading_system-'),
+            'old_id': old_id, 'old_image': old_image, 'old_started_at': old_started,
+            'new_id': new_id, 'image': new_image, 'started': new_started,
+            'phase': 'healthy', 'deployed_by': 'ci', 'deploy_id': 'ABCDEF01',
+        }],
+    }
+    (releases / 'activation.json').write_text(json.dumps(activation))
+
+    def fake_run(args, **kwargs):
+        if args[:3] == ['docker', 'inspect', new_id]:
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps([{
+                'Id': new_id, 'Image': new_image,
+                'State': {'Status': 'running', 'Health': {'Status': 'healthy'}, 'StartedAt': new_started},
+            }]))
+        elif args[:3] == ['docker', 'inspect', old_id]:
+            raise subprocess.CalledProcessError(1, 'docker inspect', stderr='no such object')
+        raise AssertionError(f'unexpected: {args}')
+
+    monkeypatch.setattr(capxr.subprocess, 'run', fake_run)
+    result = capxr.deployment_proof(name, current, releases=tmp_path / 'releases')
+    assert result is None
+
+
+def test_ci_deployment_proof_rejects_snapshot_symlink(tmp_path, monkeypatch):
+    """before 快照是 symlink → CI 分支拒绝。"""
+    import scripts.capture_xau_runtime as capxr
+
+    sha = 'a' * 40
+    name = NAME
+    old_id = 'b' * 64
+    new_id = 'c' * 64
+    old_image = 'sha256:' + 'd' * 64
+    new_image = 'sha256:' + 'e' * 64
+    old_started = '2026-12-08T00:00:00Z'
+    new_started = '2026-12-09T12:00:00Z'
+    current = {'id': new_id, 'image': new_image, 'started_at': new_started, 'git_sha': sha}
+
+    releases = tmp_path / 'releases' / sha
+    releases.mkdir(parents=True)
+    activation = {
+        'status': 'complete', 'source': sha,
+        'targets': [{
+            'name': name.removeprefix('trading_system-'),
+            'old_id': old_id, 'old_image': old_image, 'old_started_at': old_started,
+            'new_id': new_id, 'image': new_image, 'started': new_started,
+            'phase': 'healthy', 'deployed_by': 'ci', 'deploy_id': 'ABCDEF01',
+        }],
+    }
+    (releases / 'activation.json').write_text(json.dumps(activation))
+    (releases / f'{name.removeprefix("trading_system-")}-before.json').symlink_to('/etc/passwd')
+
+    def fake_run(args, **kwargs):
+        if args[:3] == ['docker', 'inspect', new_id]:
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps([{
+                'Id': new_id, 'Image': new_image,
+                'State': {'Status': 'running', 'Health': {'Status': 'healthy'}, 'StartedAt': new_started},
+            }]))
+        elif args[:3] == ['docker', 'inspect', old_id]:
+            raise subprocess.CalledProcessError(1, 'docker inspect', stderr='no such object')
+        raise AssertionError(f'unexpected: {args}')
+
+    monkeypatch.setattr(capxr.subprocess, 'run', fake_run)
+    result = capxr.deployment_proof(name, current, releases=tmp_path / 'releases')
+    assert result is None
+
+
+def test_ci_deployment_proof_rejects_snapshot_field_mismatch(tmp_path, monkeypatch):
+    """before 快照字段与 activation target 中 old_* 不一致 → CI 分支拒绝。"""
+    import scripts.capture_xau_runtime as capxr
+
+    sha = 'a' * 40
+    name = NAME
+    old_id = 'b' * 64
+    new_id = 'c' * 64
+    old_image = 'sha256:' + 'd' * 64
+    new_image = 'sha256:' + 'e' * 64
+    old_started = '2026-12-08T00:00:00Z'
+    new_started = '2026-12-09T12:00:00Z'
+    current = {'id': new_id, 'image': new_image, 'started_at': new_started, 'git_sha': sha}
+
+    releases = tmp_path / 'releases' / sha
+    releases.mkdir(parents=True)
+    activation = {
+        'status': 'complete', 'source': sha,
+        'targets': [{
+            'name': name.removeprefix('trading_system-'),
+            'old_id': old_id, 'old_image': old_image, 'old_started_at': old_started,
+            'new_id': new_id, 'image': new_image, 'started': new_started,
+            'phase': 'healthy', 'deployed_by': 'ci', 'deploy_id': 'ABCDEF01',
+        }],
+    }
+    (releases / 'activation.json').write_text(json.dumps(activation))
+    # started_at 不匹配
+    (releases / f'{name.removeprefix("trading_system-")}-before.json').write_text(json.dumps({
+        'id': old_id, 'image': old_image, 'started_at': '2025-01-01T00:00:00Z', 'git_sha': sha,
+    }))
+
+    def fake_run(args, **kwargs):
+        if args[:3] == ['docker', 'inspect', new_id]:
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps([{
+                'Id': new_id, 'Image': new_image,
+                'State': {'Status': 'running', 'Health': {'Status': 'healthy'}, 'StartedAt': new_started},
+            }]))
+        elif args[:3] == ['docker', 'inspect', old_id]:
+            raise subprocess.CalledProcessError(1, 'docker inspect', stderr='no such object')
+        raise AssertionError(f'unexpected: {args}')
+
+    monkeypatch.setattr(capxr.subprocess, 'run', fake_run)
+    result = capxr.deployment_proof(name, current, releases=tmp_path / 'releases')
+    assert result is None

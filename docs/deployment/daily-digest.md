@@ -130,3 +130,24 @@ journalctl -u trading-daily-digest.service -n 100 --no-pager
 2. 给宿主生产者追加直发：在 `trading-hrs-acceptance.service`、`trading-btc-xau-inspection.service`、`trading-log-retention.service`、`trading-grid-shadow.service` 的 `ExecStart` 末尾加 `--send`，`daemon-reload` 后重启对应 timer。
 3. XAU 与利润提取在容器内运行，没有 `--send` 开关；恢复直发需回滚 ai-tuner 镜像。
 4. 第 1、2 步放在同一维护窗口，避免出现「汇总已停、各段仍只写 outbox」的空档。
+
+## 8. HRS 验收报告来源载荷上限（2026-12-09 补记）
+
+`hrs-acceptance-reporter`（容器 `trading_system-hrs-acceptance`，复用 `ghcr.io/bearflower/trading-hrs:latest`）生成 HRS 验收报告时，会对单条来源 payload 做字节预算检查。2026-12-09 前该容器未设置 `HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES`，按代码默认 4 MiB 执行；本轮 `scan_start` 的 `financial_context` 约 4.68 MB，单条来源 payload 合计约 5.13 MB，因此报 `ReportEvidenceLimitExceeded`。
+
+compose 现已为该服务设置：
+
+```yaml
+- HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES=${HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES:-8388608}
+```
+
+口径：
+
+| 项 | 值 | 说明 |
+|---|---|---|
+| compose 默认值 | 8 MiB（8388608） | 仅作用于 `hrs-acceptance-reporter` |
+| 代码默认值 | 4 MiB（4194304） | 未设置环境变量时的行为 |
+| 硬上限 | 8 MiB（8388608） | 合法配置不得超过；非法值报 `report_source_budget_configuration_invalid` |
+| 超限报错 | `ReportEvidenceLimitExceeded` | `report_source_payload_budget_exceeded` |
+
+该环境变量通过 compose `environment` 注入，修改后必须 recreate `hrs-acceptance-reporter` 才生效。提高单条预算不代表允许省略来源：来源完整性、结构深度、节点数量、解码后大小、父证据与保留证据预算仍各自独立校验。
