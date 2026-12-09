@@ -41,11 +41,11 @@
 
 ## 部署作业红因说明
 
-deploy job 红与本次修复无关：固定发布步骤 `income-attribution` 的 `resume` 调用要求经典实盘账户身份、切点或数据库齐全，当前环境缺失该前置。连续两个 Run（`48038466867`、`48199684771`）在同一位置以同一消息失败，需单独立项排查；容器本身已重建、健康且携带修复。
+deploy job 红与本次修复无关：固定发布步骤 `income-attribution` 的 `resume` 调用要求经典实盘账户身份、切点或数据库齐全，当前环境缺失该前置。连续多个 Run 在同一位置失败；已于 2026-12-09 由 `d9314842` 修复（full 路径不再重放 pause/resume），Run `48215938455` deploy job 全绿；容器本身已重建、健康且携带修复。
 
 后续跟踪：同一位置同一报错已在 4 个 Run 复现——`48038466867`、`48199684771`、`48203132489`（`355abb24`）、`48206343480`（`f8abe7ad`）；另 `48206503352`（`aab546ec`）的 deploy 系新增「同步宿主巡检脚本」步骤 heredoc 未闭合独立失败（已由 `47c98791` 修复），与 `income-attribution` 根因无关。`48208026843`（`47c98791`）构建与宿主同步通过，deploy 仍红，报错换为 `ValueError: 运行中 HRS 的实际构建版本或镜像摘要未核对`：运行中 HRS 为 `aab546ec`、`DEPLOY_ID=00012F01`，与部署 SHA `47c98791` 不一致。详见 [问题条目](../knowledge/issues/Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker.md)。
 
 ## 后续待办
 
-- 单独排查 `income-attribution` 固定发布步骤的账户身份/切点缺口。
+- ~~单独排查 `income-attribution` 固定发布步骤的账户身份/切点缺口~~（2026-12-09 已由 `d9314842` 规避，Run `48215938455` deploy job 全绿）。
 - 本轮未重跑全库巡检；残留真实事件按既有运维跟踪，不在本轮修复范围。
