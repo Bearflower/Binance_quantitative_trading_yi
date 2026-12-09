@@ -43,6 +43,8 @@
 
 deploy job 红与本次修复无关：固定发布步骤 `income-attribution` 的 `resume` 调用要求经典实盘账户身份、切点或数据库齐全，当前环境缺失该前置。连续两个 Run（`48038466867`、`48199684771`）在同一位置以同一消息失败，需单独立项排查；容器本身已重建、健康且携带修复。
 
+后续跟踪：同一位置同一报错已在 4 个 Run 复现——`48038466867`、`48199684771`、`48203132489`（`355abb24`）、`48206343480`（`f8abe7ad`）；另 `48206503352`（`aab546ec`）的 deploy 系新增「同步宿主巡检脚本」步骤 heredoc 未闭合独立失败（已由 `47c98791` 修复），与 `income-attribution` 根因无关。Run `48208026843`（`47c98791`）归档时仍在运行、结果未定。详见 [问题条目](../knowledge/issues/Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker.md)。
+
 ## 后续待办
 
 - 单独排查 `income-attribution` 固定发布步骤的账户身份/切点缺口。

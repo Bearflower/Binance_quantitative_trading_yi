@@ -4,6 +4,8 @@
 
 2026-12-09 增量补充（AI Tuner 告警噪音）：新增[问题条目](issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md)（遗留 PM 游标致切点前成交反复告警 + 本地预算让路被当可重试错误记 error）与[决策条目](decisions/Binance_quantitative_trading-20261209-local-budget-yield-retryable-false.md)（本地让路子类 `retryable=False` 契约），并追加[当日变更](changelog/2026-12-09.md)段落；相关 5 个测试文件本机复测 132 passed；**已于 `355abb24` 发布（Run 48203132489）**，容器 `GIT_SHA=355abb24` 已落地，`gap_rows=0`、重启后 0 error/0 warning；deploy job 受既有 `income-attribution` 步骤失败影响（非本次引入）；本轮未重跑全库巡检，条目统计仅按本次实际新增量 +1 问题 / +1 决策修正，未重算历史存量。
 
+2026-12-09 增量补充（部署跟踪）：新增[问题条目](issues/Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker.md)（部署固定发布步骤 `income-attribution` 失败致 deploy job 恒红，未解决待单独立项），并追加[当日变更](changelog/2026-12-09.md)「部署跟踪与遗留」段落；本轮登记 4 个 deploy 失败 Run（`48038466867` / `48199684771` / `48203132489` / `48206343480`）与 `aab546ec` 的 heredoc 独立失败（已由 `47c98791` 修复）；Run `48208026843`（`47c98791`）归档时仍在运行，结果未定，未记为通过；条目统计仅按本次实际新增 +1 问题。
+
 2026-12-08 磁盘/内存告警处置：新增[服务器告警处置报告](../reports/2026-12-08-server-alert-remediation.md)，记录磁盘清理、ai-tuner cgroup OOM、HRS 咨询锁竞争与巡检无害日志过滤；未新增知识条目，未重跑全库巡检。
 
 2026-12-06 每日巡检增量：修订[HRS来源恢复](issues/2026-12-05-new-symbol-prefix-and-hrs-source-cadence.md)，新增1条[SIGTERM队列审计](issues/Binance_quantitative_trading-20261206-sigterm-queue-audit.md)，记录[当日变更](changelog/2026-12-06.md)。仅核对本轮来源；原巡检修复生产验收已补，追加[行情热查询/重试](issues/2026-12-06-grid-collector-hot-queries.md)发布验收已补，未重跑全库巡检。
@@ -26,7 +28,7 @@
 2026-11-28 09:24 增量盘点：上述清单两表 14 行去重／拆分后为 [12 项独立待办](../reports/binance-open-items-progress-2026-11-28.md)。现场只读复核已纠正网格、新币、AI、年度看板和磁盘的旧时点表述；未将自然周期或缺失原始历史标为完成。
 2026-11-28 缩量试跑归档补充：新增逐信号与权益证据决策、HRS 旧影子队列覆盖正式信号问题各一条。后续状态见[统一接手清单](../reports/binance-open-items-handoff-2026-11-28.md)。本轮核验新增条目与来源。
 2026-11-28 本对话知识筛选：补入 1 条历史导出口径 issue 与 1 条人工归属证据分层 decision；只核对已存档报告和代码，不重跑生产查询或全库巡检。
-条目统计: 问题 58 / 决策 22 / 变更日志累计 15（2026-12-09 AI Tuner 告警噪音：按实际新增 +1 问题 / +1 决策；变更日志文件未新增，2026-12-09.md 已存在；历史存量与目录实数差异未在本轮重算）
+条目统计: 问题 59 / 决策 22 / 变更日志累计 15（本轮 2026-12-09 部署跟踪按实际新增 +1 问题（income-attribution deploy 恒红），无新增决策；此前并发会话已计入 2026-12-09 AI Tuner 告警噪音 +1 问题 / +1 决策；变更日志文件未新增，2026-12-09.md 已存在；历史存量与目录实数差异未在本轮重算）
 
 ## 历史巡检状态汇总（原增量口径，非当前全库状态）
 | 状态   | 数量 | 判定规则              |
@@ -52,6 +54,7 @@
 ## 问题模式库
 | ID | 标题 | 标签 | 日期 | 状态 |
 |----|------|------|------|------|
+| [Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker](./issues/Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker.md) | 部署固定发布步骤 income-attribution 失败导致 deploy job 恒红 | 部署,CI,income-attribution,账户切换,审计 | 2026-12-09 | 未解决，待单独立项 |
 | [Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit](./issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md) | ai-tuner 两类告警噪音：遗留 PM 游标致切点前成交反复告警 + 本地预算让路被当可重试错误记 error | bug,ai_tuner,告警分级,游标口径,重试语义,对账 | 2026-12-09 | 已修复并发布（deploy job 受既有 income-attribution 步骤影响，代码已落地） |
 | [Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive](./issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md) | execution-facts 采集器健康心跳被巡检误判为 error | 巡检,日志分级,误报,ai_tuner | 2026-12-09 | 已修复并发布（Run 48199684771），deploy job 因既有步骤红 |
 | [Binance_quantitative_trading-20261128-hrs-shadow-overwrote-standard-signal](./issues/Binance_quantitative_trading-20261128-hrs-shadow-overwrote-standard-signal.md) | HRS 同币同向半 EMM 在旧执行队列覆盖正式信号 | HRS,半 EMM,信号终态 | 2026-11-28 | 已修复并发布 |
