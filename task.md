@@ -6,6 +6,22 @@
 
 ## 已完成的任务
 
+### [最后更新:2026-12-09 08:48] 巡检 execution-facts 采集器健康心跳误报修复（本地提交，宿主已同步/未重建容器）
+- **状态**: 已修复并本地提交 `3c395dd9`；宿主已同步，容器未重建，未 push
+- **创建时间**: 2026-12-09
+- **完成时间**: 2026-12-09 08:48
+- **涉及容器**: 无（仅手动同步宿主文件 `ai_tuner/ops/inspection_log_severity.py`，未重建容器）
+- **问题**: 巡检告警 `❌ 容器 trading_system-execution-facts 日志中发现 1565 个错误(共1565)`
+- **根因**: 采集器 `scripts/continuous_execution_facts.py` 每 30 秒用 `print(json.dumps(report))` 输出一行周期报告，顶层/嵌套键名含 `error_count`、`error_type`（无 `level`），被巡检 `grep -i error` 命中后，`ai_tuner/ops/inspection_log_severity.py::severity()` 无显式级别时兜底返回 `"error"`，健康心跳被计成错误
+- **实现**: 仅改分级器——在 `if level:` 判定块之后新增健康心跳判定：JSON dict + 顶层含 `common_covered_until_ms` + 顶层 `complete is True` + 顶层不含 `error_type`，四条同时满足才返回 `"info"`；显式 `level` 仍最高优先，`complete=false` 或存在顶层 `error_type` 仍判 `error`，缺 `common_covered_until_ms` 的普通 JSON 不放宽
+- **测试**: 新增 6 条参数化用例（`test_execution_facts_complete_cycle_is_info_only_when_healthy`），该测试文件 27 passed；`tests/test_shared/test_retry_exception_diagnostics.py` 5 passed；`py_compile` 通过；幻觉测试 10 项全部核对通过
+- **审查**: 代码审查与文档对照通过（只改分级器，边界收窄已核对）
+- **部署**: 未 push、未走 GitHub Actions；仅手动同步宿主文件，服务器 `/root/trading_system/ai_tuner/ops/inspection_log_severity.py` 已原子替换（sha256 `d1ed60cd3fd85d0edf98f588caaec581542c76f856eb0dfd2a59a69400dca7b6`、md5 `726116147dd6e603d9d9efab2a6b65b1b1`、`644 root:root`、2624 字节），备份 `inspection_log_severity.py.bak-20261209`
+- **上线验证**: 近 24h 日志重跑分级，error 由 1669 条降为 33 条、warning 0；残留约 14 条真实周期事件（可归类：10 条 deferred 写锁让位、1 条 FOXCONNUSDT TimeoutError、1 条覆盖滞后、1 条 InterfaceError，其余同类零散）+ 约 18 行 asyncpg「database system is in recovery mode」traceback；巡检包装器 `/root/inspection/inspection_event_history.py` 链路正常（15 条非完整行）
+- **遗留**: push main 后需 GitHub Actions 重建镜像方为正式交付；或经确认后继续按需同步宿主文件；本轮未重跑全库巡检
+- **文档更新**: `docs/knowledge/changelog/2026-12-09.md`、`docs/knowledge/issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md`、`docs/knowledge/INDEX.md`、`docs/reports/2026-12-09-execution-facts-log-false-positive.md`
+- **交接快照**: `docs/handoffs/2026-12-09-execution-facts-heartbeat-false-positive.md`
+
 ### [最后更新:2026-10-16 15:40] CI/CD 并发策略缺陷修复（GitHub Actions deploy.yml concurrency，已上线验证闭环）
 - **状态**: 已完成（已 push main、Actions 全绿、防幻觉第三/四层一致、无混版）
 - **创建时间**: 2026-10-16

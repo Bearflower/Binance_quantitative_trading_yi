@@ -1,5 +1,7 @@
 # Binance_quantitative_trading 知识库索引
 
+2026-12-09 增量补充：execution-facts 采集器健康心跳被巡检误判为 error 修复，记录[当日变更](changelog/2026-12-09.md)与[问题条目](issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md)；仅改分级器，宿主已同步/容器未重建、未 push，24h 回归 error 1669→33；本轮未重跑全库巡检。
+
 2026-12-08 磁盘/内存告警处置：新增[服务器告警处置报告](../reports/2026-12-08-server-alert-remediation.md)，记录磁盘清理、ai-tuner cgroup OOM、HRS 咨询锁竞争与巡检无害日志过滤；未新增知识条目，未重跑全库巡检。
 
 2026-12-06 每日巡检增量：修订[HRS来源恢复](issues/2026-12-05-new-symbol-prefix-and-hrs-source-cadence.md)，新增1条[SIGTERM队列审计](issues/Binance_quantitative_trading-20261206-sigterm-queue-audit.md)，记录[当日变更](changelog/2026-12-06.md)。仅核对本轮来源；原巡检修复生产验收已补，追加[行情热查询/重试](issues/2026-12-06-grid-collector-hot-queries.md)发布验收已补，未重跑全库巡检。
@@ -22,7 +24,7 @@
 2026-11-28 09:24 增量盘点：上述清单两表 14 行去重／拆分后为 [12 项独立待办](../reports/binance-open-items-progress-2026-11-28.md)。现场只读复核已纠正网格、新币、AI、年度看板和磁盘的旧时点表述；未将自然周期或缺失原始历史标为完成。
 2026-11-28 缩量试跑归档补充：新增逐信号与权益证据决策、HRS 旧影子队列覆盖正式信号问题各一条。后续状态见[统一接手清单](../reports/binance-open-items-handoff-2026-11-28.md)。本轮核验新增条目与来源。
 2026-11-28 本对话知识筛选：补入 1 条历史导出口径 issue 与 1 条人工归属证据分层 decision；只核对已存档报告和代码，不重跑生产查询或全库巡检。
-条目统计: 问题 56 / 决策 21 / 变更日志累计 14
+条目统计: 问题 57 / 决策 21 / 变更日志累计 15
 
 ## 历史巡检状态汇总（原增量口径，非当前全库状态）
 | 状态   | 数量 | 判定规则              |
@@ -48,6 +50,7 @@
 ## 问题模式库
 | ID | 标题 | 标签 | 日期 | 状态 |
 |----|------|------|------|------|
+| [Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive](./issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md) | execution-facts 采集器健康心跳被巡检误判为 error | 巡检,日志分级,误报,ai_tuner | 2026-12-09 | 已修复并本地提交，宿主已同步/未重建容器 |
 | [Binance_quantitative_trading-20261128-hrs-shadow-overwrote-standard-signal](./issues/Binance_quantitative_trading-20261128-hrs-shadow-overwrote-standard-signal.md) | HRS 同币同向半 EMM 在旧执行队列覆盖正式信号 | HRS,半 EMM,信号终态 | 2026-11-28 | 已修复并发布 |
 | [Binance_quantitative_trading-20261128-derived-attribution-export-omission](./issues/Binance_quantitative_trading-20261128-derived-attribution-export-omission.md) | 待认领清单漏读派生归属层，误列已归属收入 | 账本,归属,报表口径,导出 | 2026-11-28 | 已解决 |
 | [Binance_quantitative_trading-20261128-profit-reminder-cutover-anchors-missing](./issues/Binance_quantitative_trading-20261128-profit-reminder-cutover-anchors-missing.md) | 利润提取提醒缺少 PM 期末和 Classic 期初真实双锚点 | 历史证据,AI,利润提醒 | 2026-11-28 | 报错已修，建议功能待凭据 |
