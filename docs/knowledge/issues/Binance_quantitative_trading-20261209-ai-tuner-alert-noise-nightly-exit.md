@@ -6,7 +6,7 @@ id: Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit
 日期: 2026-12-09
 标签: [bug, ai_tuner, 告警分级, 游标口径, 重试语义, 对账]
 任务标识: fix-2026-12-09-ai-tuner-alert-noise
-状态: 待复查（已修复并本地提交；未 push、未部署）
+状态: 已修复并发布（355abb24 / Run 48203132489；deploy job 因既有 income-attribution 步骤失败，非本次引入）
 审查: 待审查
 ---
 
@@ -60,12 +60,21 @@ id: Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit
 
 覆盖率（实现方报告）：`nightly_exit` 98%（未覆盖为既有行 63/121）；`income_reconciler` 新增校验分支全覆盖。
 
-未验证项：未 push、未部署、未对生产 69 warning / 5 error 做上线后复测；两笔切点前成交仍保留在 `execution_fact_income` / `execution_fact_fill`（事实不可变），本次仅调整扫描窗口与告警分级。环境说明：系统 `python3` 为 3.9.6 无法运行本项目（PEP 604 语法）；本机 venv 全量 `ai_tuner/tests` 因缺 `jinja2` 无法收集，与本次改动无关。
+上线验证：已于 `355abb24` 发布并完成上线复测（见下节「发布与上线验证」）。两笔切点前成交仍保留在 `execution_fact_income` / `execution_fact_fill`（事实不可变），本次仅调整扫描窗口与告警分级。环境说明：系统 `python3` 为 3.9.6 无法运行本项目（PEP 604 语法）；本机 venv 全量 `ai_tuner/tests` 因缺 `jinja2` 无法收集，与本次改动无关。
+
+## 发布与上线验证（2026-12-09）
+
+- 提交与发布：`355abb24 fix(ai-tuner): 修正夜间补录游标口径并区分本地预算让路`，已 push main。Actions Run `48203132489`（run 301）：detect + 13 个 build job 全部 success。
+- 部署 job：`🚀 SSH 服务器部署` job 失败，失败点是既有 `income-attribution` 固定发布步骤（`reconciliation failed: 经典实盘交易缺少账户身份、切点或数据库`）；上一 Run `48199684771` 同位置同样失败，**非本次引入**。
+- 容器落地：ai-tuner / btc_eth / hrs / grid 等主容器均 `GIT_SHA=355abb24` 且 healthy；容器内 `BudgetYieldError.retryable is False`；`/app/ai_tuner/reconciler/nightly_exit.py` 含 `no_owner_grace_minutes` 与 `progress_id`。
+- 数据侧复测（服务器只读）：新 `GAPS` 查询返回 `gap_rows = 0`；`pnl_reconcile_state_by_account` 中活动游标 `classic:1795582464000:default` 已推进到 `2026-12-09 00:58:18 UTC`，旧 `default` 行仍为 `2026-11-25 03:32`（不再被引用）。
+- 运行日志：ai-tuner 重启后 10 分钟日志 `[error` 0 条、`[warning` 0 条。
+- 遗留：deploy job 的 `income-attribution` 失败需单独立项处理，与本修复无关。
 
 ## 适用范围与修订
 
 - 适用模块：`ai-tuner` 容器（经典模式与 PM 模式），依赖 `shared/utils.py` 的全部调用方。
-- 当前适用版本：本次本地改动（未 push、未部署）。
+- 当前适用版本：`355abb24`（Run 48203132489），镜像已落容器；deploy job 因既有 `income-attribution` 固定发布步骤失败，不影响本修复的容器落地。
 - 修订/替代：无替代条目。若后续账户切点或 `progress_id` 命名规则变化，需同步复核 `GAPS` 三个位置参数的口径。
 
 ## 教训
@@ -81,5 +90,5 @@ id: Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit
 
 - 本地补充来源: 本轮无 handoff 文件
 - 持久证据: [需求文档](../../plans/fix-2026-12-09-ai-tuner-alert-noise-requirements.md)；代码 [nightly_exit.py](file:///Users/yl/vscode/Binance_quantitative_trading/ai_tuner/reconciler/nightly_exit.py#L11-L210)、[income_reconciler.py](file:///Users/yl/vscode/Binance_quantitative_trading/ai_tuner/reconciler/income_reconciler.py#L90-L107)、[request_budget.py](file:///Users/yl/vscode/Binance_quantitative_trading/ai_tuner/engine/request_budget.py#L27-L35)、[utils.py](file:///Users/yl/vscode/Binance_quantitative_trading/shared/utils.py#L90-L102)、[evidence_jobs.py](file:///Users/yl/vscode/Binance_quantitative_trading/ai_tuner/monitor/evidence_jobs.py#L105-L121)。
-- 必要证据摘要: 69 warning / 5 error 计数取自线上 `ai-tuner` 日志；两笔成交时间与切点取自需求文档 §一/§二；测试计数为文档核验时本机复测结果（108 passed），生产侧效果待上线复测。
+- 必要证据摘要: 69 warning / 5 error 计数取自线上 `ai-tuner` 日志；两笔成交时间与切点取自需求文档 §一/§二；测试计数为文档核验时本机复测结果（132 passed），生产侧已于 `355abb24` 上线复测（见「发布与上线验证」）。
 - 相关: [本地预算让路 retryable 契约决策](../decisions/Binance_quantitative_trading-20261209-local-budget-yield-retryable-false.md)、[AI 请求 IP 预算告警](2026-12-03-ai-tuner-ip-budget.md)、[采集游标先于事实落库](Binance_quantitative_trading-20261016-execution-facts-cursor-before-fact-silent-drop.md)。

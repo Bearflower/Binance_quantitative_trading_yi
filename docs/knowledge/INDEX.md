@@ -2,7 +2,7 @@
 
 2026-12-09 增量补充：execution-facts 采集器健康心跳被巡检误判为 error 修复，记录[当日变更](changelog/2026-12-09.md)与[问题条目](issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md)；已推送 main 并完成镜像重建（Run 48199684771，deploy job 因既有 income-attribution 固定发布步骤失败而标红，非本次引入），24h 回归 error 1669→33；本轮未重跑全库巡检。
 
-2026-12-09 增量补充（AI Tuner 告警噪音）：新增[问题条目](issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md)（遗留 PM 游标致切点前成交反复告警 + 本地预算让路被当可重试错误记 error）与[决策条目](decisions/Binance_quantitative_trading-20261209-local-budget-yield-retryable-false.md)（本地让路子类 `retryable=False` 契约），并追加[当日变更](changelog/2026-12-09.md)段落；相关 5 个测试文件本机复测 132 passed，**未 push、未部署**，生产效果待上线复测；本轮未重跑全库巡检，条目统计仅按本次实际新增量 +1 问题 / +1 决策修正，未重算历史存量。
+2026-12-09 增量补充（AI Tuner 告警噪音）：新增[问题条目](issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md)（遗留 PM 游标致切点前成交反复告警 + 本地预算让路被当可重试错误记 error）与[决策条目](decisions/Binance_quantitative_trading-20261209-local-budget-yield-retryable-false.md)（本地让路子类 `retryable=False` 契约），并追加[当日变更](changelog/2026-12-09.md)段落；相关 5 个测试文件本机复测 132 passed；**已于 `355abb24` 发布（Run 48203132489）**，容器 `GIT_SHA=355abb24` 已落地，`gap_rows=0`、重启后 0 error/0 warning；deploy job 受既有 `income-attribution` 步骤失败影响（非本次引入）；本轮未重跑全库巡检，条目统计仅按本次实际新增量 +1 问题 / +1 决策修正，未重算历史存量。
 
 2026-12-08 磁盘/内存告警处置：新增[服务器告警处置报告](../reports/2026-12-08-server-alert-remediation.md)，记录磁盘清理、ai-tuner cgroup OOM、HRS 咨询锁竞争与巡检无害日志过滤；未新增知识条目，未重跑全库巡检。
 
@@ -52,7 +52,7 @@
 ## 问题模式库
 | ID | 标题 | 标签 | 日期 | 状态 |
 |----|------|------|------|------|
-| [Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit](./issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md) | ai-tuner 两类告警噪音：遗留 PM 游标致切点前成交反复告警 + 本地预算让路被当可重试错误记 error | bug,ai_tuner,告警分级,游标口径,重试语义,对账 | 2026-12-09 | 待复查（已修复未 push/未部署） |
+| [Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit](./issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md) | ai-tuner 两类告警噪音：遗留 PM 游标致切点前成交反复告警 + 本地预算让路被当可重试错误记 error | bug,ai_tuner,告警分级,游标口径,重试语义,对账 | 2026-12-09 | 已修复并发布（deploy job 受既有 income-attribution 步骤影响，代码已落地） |
 | [Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive](./issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md) | execution-facts 采集器健康心跳被巡检误判为 error | 巡检,日志分级,误报,ai_tuner | 2026-12-09 | 已修复并发布（Run 48199684771），deploy job 因既有步骤红 |
 | [Binance_quantitative_trading-20261128-hrs-shadow-overwrote-standard-signal](./issues/Binance_quantitative_trading-20261128-hrs-shadow-overwrote-standard-signal.md) | HRS 同币同向半 EMM 在旧执行队列覆盖正式信号 | HRS,半 EMM,信号终态 | 2026-11-28 | 已修复并发布 |
 | [Binance_quantitative_trading-20261128-derived-attribution-export-omission](./issues/Binance_quantitative_trading-20261128-derived-attribution-export-omission.md) | 待认领清单漏读派生归属层，误列已归属收入 | 账本,归属,报表口径,导出 | 2026-11-28 | 已解决 |
