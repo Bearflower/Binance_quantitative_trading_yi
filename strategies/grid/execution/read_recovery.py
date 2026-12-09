@@ -5,7 +5,9 @@ from functools import wraps
 import hashlib
 import json
 import logging
+import math
 import time
+from typing import Mapping, Optional
 
 READ_PAUSE = "temporary exchange read unavailable"
 READ_EXPIRED = "exchange reads unavailable beyond protected window"
@@ -15,7 +17,19 @@ HOLD_KEY = "grid_read_hold"
 EVENTS_KEY = "grid_read_events"
 MAX_HOLD_MS = 180_000
 MAX_EVIDENCE_AGE_MS = 90_000
+# 数据流断开宽限默认毫秒；环境变量 GRID_READ_STREAM_GRACE_SECONDS 可覆写
+DEFAULT_READ_STREAM_GRACE_MS = 15_000
 LOG = logging.getLogger(__name__)
+
+
+def read_stream_grace_ms(env: Mapping[str, str]) -> int:
+    """解析数据流断开宽限毫秒。仿 paused_pairs.pause_pair_interval：
+    从环境变量 GRID_READ_STREAM_GRACE_SECONDS 读取；必须为有限正数，否则抛 ValueError。"""
+    value = float(env.get("GRID_READ_STREAM_GRACE_SECONDS",
+                          str(DEFAULT_READ_STREAM_GRACE_MS // 1000)))
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("GRID_READ_STREAM_GRACE_SECONDS 必须为有限正数")
+    return int(value * 1000)
 
 
 class ExchangeReadUnavailable(RuntimeError):
@@ -43,9 +57,10 @@ def _now_ms():
 
 
 class ProtectedReadRecovery:
-    def __init__(self, engine):
+    def __init__(self, engine, stream_grace_ms: int = DEFAULT_READ_STREAM_GRACE_MS):
         self.engine, self.store = engine, engine.store
         self._first = None
+        self.stream_grace_ms = stream_grace_ms
 
     def get(self, key):
         row = self.store.conn.execute(
@@ -191,22 +206,143 @@ class ProtectedReadRecovery:
         events.pop(self._event_key(event), None)
         self.put(EVENTS_KEY, events)
 
-    def safe_without_stream(self):
-        # Ordinary grid limits are not reduce-only. Even a sign-preserving
-        # book can reopen exposure after the native stop closes and expires.
-        return not self.store.active_orders() and self._covered(self.get(EVIDENCE_KEY))
+    # ------------------------------------------------------------------
+    # 私有 helper：避免 LOCK/PAUSE 判定与日志在 defer 与 visibility_lost 中重复
+    # ------------------------------------------------------------------
+    def _risk_recent(self, current: int):
+        """判断风险基线是否已新鲜验证（90 秒内有 baseline_verified 记录）。"""
+        from .risk import beijing_day
 
-    def visibility_lost(self):
-        if self.active() and not self.safe_without_stream():
-            self.engine._lock(READ_UNPROTECTED)
+        checkpoint = self.store.latest_equity_checkpoint(beijing_day(current))
+        return (
+            checkpoint
+            and checkpoint["baseline_verified"]
+            and 0 <= current - checkpoint["created_at_ms"] <= MAX_EVIDENCE_AGE_MS
+        )
+
+    def _risk_checkpoint(self, current: int):
+        """返回当前日最新 equity_checkpoint 字典（含 created_at_ms）或 None，
+        用于日志里计算 risk_age_ms。"""
+        from .risk import beijing_day
+
+        return self.store.latest_equity_checkpoint(beijing_day(current))
+
+    def _log_ages(self, current, stream_down_since_ms):
+        """一次性计算日志需要的三项老化数据，避免 _log_lock / _log_pause 重复：
+        (evidence_age_ms, risk_age_ms, elapsed_ms)。"""
+        evidence = self.get(EVIDENCE_KEY)
+        checkpoint = self._risk_checkpoint(current)
+        evidence_age_ms = (current - evidence["observed_ms"]) if evidence else None
+        risk_age_ms = (current - checkpoint["created_at_ms"]) if checkpoint else None
+        elapsed = 0 if stream_down_since_ms is None else current - stream_down_since_ms
+        return evidence_age_ms, risk_age_ms, elapsed
+
+    def _lock_predicate(self, *, current, stream_ready, stream_down_since_ms,
+                        hold, covered, evidence_fresh, risk_recent) -> Optional[str]:
+        """纯判定：返回命中的 LOCK 原因谓词（英文）或 None（表示不该锁）。
+        目的：把锁/不锁的业务判断集中，避免 _defer 与 visibility_lost 各写一份。"""
+        if not covered:
+            return "protection_not_verified"
+        if not stream_ready:
+            # 以下 evidence_fresh / risk_recent / grace 三项收紧为 LOCK 是有意的
+            # fail-safe：用户已确认，数据流断开时若保护证据/风险基线超 90s 或宽限
+            # 过期则直接平仓锁仓，不放宽。
+            if not evidence_fresh:
+                return "evidence_stale"
+            if not risk_recent:
+                return "risk_baseline_stale"
+            elapsed = 0 if stream_down_since_ms is None else current - stream_down_since_ms
+            if elapsed > self.stream_grace_ms:
+                return "stream_down_beyond_grace"
+            return None
+        # stream_ready=True：仅在首次 hold 前校验证据/风险新鲜度；已有 hold 保持不锁
+        if not hold and (not evidence_fresh or not risk_recent):
+            return "evidence_stale" if not evidence_fresh else "risk_baseline_stale"
+        return None
+
+    def _log_lock(self, predicate, *, error, stream_ready, stream_down_since_ms, current):
+        """记录 LOCK 级单行中文日志并返回 self.engine._lock(READ_UNPROTECTED)。"""
+        evidence_age_ms, risk_age_ms, elapsed = self._log_ages(current, stream_down_since_ms)
+        LOG.error(
+            "网格读保护降级为 LOCK（READ_UNPROTECTED）predicate=%s kind=%s api_code=%s endpoint=%s "
+            "http_status=%s stream_ready=%s collecting=%s python断流时长_ms=%s "
+            "active_orders=%s position=%s evidence_age_ms=%s risk_age_ms=%s",
+            predicate,
+            getattr(error, "kind", None),
+            getattr(error, "api_code", None),
+            getattr(error, "endpoint", None),
+            getattr(error, "http_status", None),
+            stream_ready,
+            getattr(getattr(self, "stream", None), "collecting", None),
+            elapsed,
+            len(self.store.active_orders()),
+            self.position(),
+            evidence_age_ms,
+            risk_age_ms,
+        )
+        return self.engine._lock(READ_UNPROTECTED)
+
+    def _log_pause(self, *, error, stream_ready, stream_down_since_ms, current):
+        """记录 PAUSE 降级 INFO 日志（与 _log_lock 对照）。"""
+        evidence_age_ms, risk_age_ms, elapsed = self._log_ages(current, stream_down_since_ms)
+        LOG.info(
+            "网格读保护降级为暂停（PAUSE）reason=断流宽限内·保护已验证·未超宽限 "
+            "stream_ready=%s kind=%s api_code=%s endpoint=%s python断流时长_ms=%s "
+            "active_orders=%s position=%s evidence_age_ms=%s risk_age_ms=%s grace_ms=%s",
+            stream_ready,
+            getattr(error, "kind", None),
+            getattr(error, "api_code", None),
+            getattr(error, "endpoint", None),
+            elapsed,
+            len(self.store.active_orders()),
+            self.position(),
+            evidence_age_ms,
+            risk_age_ms,
+            self.stream_grace_ms,
+        )
+
+    def visibility_lost(self, *, stream_down_since_ms=None, now_ms=None) -> bool:
+        """数据流断开（或从未 ready 时）调用：评估是否应进入 READ_UNPROTECTED 锁。
+        规则（新）：
+          - 若处于 PAUSE hold：按证据新鲜度 + 风险新鲜度 + 宽限判定 LOCK/PAUSE。
+          - 否则返回 False（引擎尚未在 PAUSE 态，由 defer 处理首次不可用）。"""
+        if not self.active():
+            return False
+        current = now_ms if now_ms is not None else _now_ms()
+        evidence = self.get(EVIDENCE_KEY)
+        covered = self._covered(evidence)
+        evidence_fresh = (
+            evidence is not None
+            and 0 <= current - evidence["observed_ms"] <= MAX_EVIDENCE_AGE_MS
+        )
+        risk_recent = self._risk_recent(current)
+        predicate = self._lock_predicate(
+            current=current, stream_ready=False,
+            stream_down_since_ms=stream_down_since_ms,
+            hold=True, covered=covered,
+            evidence_fresh=evidence_fresh, risk_recent=risk_recent,
+        )
+        if predicate:
+            self._log_lock(predicate, error=None, stream_ready=False,
+                           stream_down_since_ms=stream_down_since_ms, current=current)
             return True
+        # 断流宽限内走 PAUSE：按 HOLD_KEY 上的 last_pause_log_ms 做 30s 节流，
+        # 避免 _tick 每轮刷屏（仅首次或距上次≥30s 才写 INFO）。
+        hold = self.get(HOLD_KEY) or {}
+        log_now = current - hold.get("last_pause_log_ms", 0) >= 30000
+        if log_now:
+            hold["last_pause_log_ms"] = current
+            self.put(HOLD_KEY, hold)
+            self._log_pause(error=None, stream_ready=False,
+                            stream_down_since_ms=stream_down_since_ms, current=current)
         return False
 
-    def defer(self, error, *, event=None, now_ms=None, stream_ready=True):
+    def defer(self, error, *, event=None, now_ms=None, stream_ready=True, stream_down_since_ms=None):
         self.store.conn.execute("SAVEPOINT defer_protected_read")
         try:
             result = self._defer(
-                error, event=event, now_ms=now_ms, stream_ready=stream_ready
+                error, event=event, now_ms=now_ms, stream_ready=stream_ready,
+                stream_down_since_ms=stream_down_since_ms,
             )
             self.store.conn.execute("RELEASE defer_protected_read")
             return result
@@ -215,7 +351,7 @@ class ProtectedReadRecovery:
             self.store.conn.execute("RELEASE defer_protected_read")
             raise
 
-    def _defer(self, error, *, event=None, now_ms=None, stream_ready=True):
+    def _defer(self, error, *, event=None, now_ms=None, stream_ready=True, stream_down_since_ms=None):
         current = now_ms if now_ms is not None else _now_ms()
         self._first = None  # Only consecutive successful checks may resume.
         if event is not None:
@@ -242,30 +378,26 @@ class ProtectedReadRecovery:
                 False  # No epoch/write can start without a subsequent successful read.
             )
         hold = self.active()
-        evidence = self.get(EVIDENCE_KEY)
+        # hold 过期：无论 stream 状态都触发 READ_EXPIRED（原有行为保持）
         if hold and (current < hold["started_ms"] or current >= hold["deadline_ms"]):
             self.engine._lock(READ_EXPIRED)
             return False
-        from .risk import beijing_day
-
-        checkpoint = self.store.latest_equity_checkpoint(beijing_day(current))
-        risk_recent = (
-            checkpoint
-            and checkpoint["baseline_verified"]
-            and 0 <= current - checkpoint["created_at_ms"] <= MAX_EVIDENCE_AGE_MS
+        evidence = self.get(EVIDENCE_KEY)
+        covered = self._covered(evidence)
+        evidence_fresh = (
+            evidence is not None
+            and 0 <= current - evidence["observed_ms"] <= MAX_EVIDENCE_AGE_MS
         )
-        if (
-            (not stream_ready and not self.safe_without_stream())
-            or not self._covered(evidence)
-            or (
-                not hold
-                and (
-                    not risk_recent
-                    or not 0 <= current - evidence["observed_ms"] <= MAX_EVIDENCE_AGE_MS
-                )
-            )
-        ):
-            self.engine._lock(READ_UNPROTECTED)
+        risk_recent = self._risk_recent(current)
+        predicate = self._lock_predicate(
+            current=current, stream_ready=stream_ready,
+            stream_down_since_ms=stream_down_since_ms,
+            hold=bool(hold), covered=covered,
+            evidence_fresh=evidence_fresh, risk_recent=risk_recent,
+        )
+        if predicate:
+            self._log_lock(predicate, error=error, stream_ready=stream_ready,
+                           stream_down_since_ms=stream_down_since_ms, current=current)
             return False
         first = not hold
         if first:
@@ -286,13 +418,13 @@ class ProtectedReadRecovery:
             self.put("grid_read_pause:" + str(hold["started_ms"]), hold)
         self.store.set_engine_state("PAUSED", READ_PAUSE)
         if log_now:
-            LOG.warning(
-                "grid protected read pause: epoch=%s kind=%s api_code=%s endpoint=%s deadline_ms=%s",
-                epoch,
-                error.kind,
-                error.api_code,
-                error.endpoint,
-                hold["deadline_ms"],
+            # 首次 PAUSE（或 30s 节流触发）时再写一条 INFO 级降级日志，便于与 LOCK 对照
+            if not stream_ready:
+                self._log_pause(error=error, stream_ready=stream_ready,
+                                stream_down_since_ms=stream_down_since_ms, current=current)
+            LOG.info(
+                "网格读保护暂停：epoch=%s kind=%s api_code=%s endpoint=%s deadline_ms=%s",
+                epoch, error.kind, error.api_code, error.endpoint, hold["deadline_ms"],
             )
         return True
 
@@ -369,7 +501,8 @@ def protected_read_boundary(kind):
                         self.engine._lock('write result unknown during quota scheduling')
                     elif getattr(exc,'hard_backoff',False):
                         self.engine.read_recovery.defer(exc,event=args[0] if kind=='event' else None,
-                            stream_ready=self.stream.ready or getattr(self.stream,'collecting',False) is True)
+                            stream_ready=self.stream.ready or getattr(self.stream,'collecting',False) is True,
+                            stream_down_since_ms=getattr(self.stream,'down_since_ms',None))
                     else:
                         q.defer(exc,visible=self.stream.ready or getattr(self.stream,'collecting',False) is True)
                     self._account_checked_at=None
@@ -383,7 +516,8 @@ def protected_read_boundary(kind):
                     if recovery is None:
                         recovery = self.read_recovery = ProtectedReadRecovery(self.engine)
                     recovery.defer(exc,event=args[0] if kind == "event" else None,
-                        stream_ready=(self.stream.ready or getattr(self.stream, "collecting", False) is True))
+                        stream_ready=(self.stream.ready or getattr(self.stream, "collecting", False) is True),
+                        stream_down_since_ms=getattr(self.stream,'down_since_ms',None))
                     self._account_checked_at = None
                     self._risk_result = None
                     self._write_heartbeat(_now_ms())

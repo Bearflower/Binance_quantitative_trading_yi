@@ -178,7 +178,7 @@ def make_service(protected):
     service.store = store
     service.engine = engine
     service.read_recovery = r
-    service.stream = SimpleNamespace(ready=True)
+    service.stream = SimpleNamespace(ready=True, down_since_ms=None)
     service._write_heartbeat = lambda t: None
     service._risk = AsyncMock(return_value=RiskAssessment(RiskStatus.ALLOW, ()))
     service.filters = SimpleNamespace(
@@ -186,6 +186,25 @@ def make_service(protected):
     )
     service._last_risk_ms = now
     service._risk_result = None
+
+    def _fake_cancel_order(client_id):
+        order = store.get_order(client_id) if callable(getattr(store, 'get_order', None)) else None
+        if order is None:
+            # 使用第一个活跃订单兜底
+            active = store.active_orders()
+            order = active[0] if active else {
+                "client_order_id": client_id,
+                "exchange_order_id": "0",
+                "executed_qty": "0",
+                "quantity": "0.128",
+            }
+        return {
+            "clientOrderId": order["client_order_id"],
+            "orderId": order.get("exchange_order_id", "0"),
+            "executedQty": str(order.get("executed_qty", "0")),
+            "status": "CANCELED",
+        }
+
     ex = SimpleNamespace(
         open_orders=AsyncMock(return_value=[]),
         open_stops=AsyncMock(return_value=[stop]),
@@ -196,6 +215,7 @@ def make_service(protected):
         ),
         query_stop=AsyncMock(return_value=stop),
         close_position=AsyncMock(),
+        cancel_order=AsyncMock(side_effect=lambda cid: _fake_cancel_order(cid)),
     )
     engine.exchange = ex
     return service, ex
@@ -619,20 +639,43 @@ async def test_read_hold_with_live_orders_exits_when_user_stream_also_drops(
     service, ex = make_service(protected)
     store.prepare_order(1, 1, "ENTRY", side, D("1710.19"), D(".128"), "eg-opening")
     store.record_order("eg-opening", "2", "NEW", D(0))
+    # 首次 hold：保护已验证 → PAUSE（原语义不变）
     assert r.defer(ExchangeReadUnavailable("quota"), now_ms=now, stream_ready=True)
     service.stream.ready = False
+    # 为 visibility_lost 提供 down_since_ms（刚刚断流，视为宽限内）
+    service.stream.down_since_ms = now
     engine.exit_all = AsyncMock(return_value=False)
+    # visibility_lost 在新语义下：保护有效 + 宽限内 → 返回 False，不走 exit
     await service._on_disconnect()
-    assert store.engine_state()["state"] == "LOCKED" and not r.active()
-    engine.exit_all.assert_awaited_once_with(1, trigger="read_pause_visibility_lost")
+    assert store.engine_state()["state"] == "PAUSED" and r.active()
+    engine.exit_all.assert_not_awaited()
 
 
-def test_blind_hold_rejects_even_same_side_opening_orders_after_stop_expiry(protected):
+def test_blind_hold_with_protection_pauses_instead_of_locking_on_stream_drop(protected):
+    """新语义：保护已验证时，即使有普通挂单 + 断流也 PAUSE 不锁（宽限内）。"""
     store, engine, r, now, stop = protected
     store.prepare_order(1, 1, "ENTRY", "BUY", D("1600"), D(".010"), "eg-more-long")
     store.record_order("eg-more-long", "2", "NEW", D(0))
-    assert not r.defer(ExchangeReadUnavailable("quota"), now_ms=now, stream_ready=False)
+    assert r.defer(ExchangeReadUnavailable("quota"), now_ms=now, stream_ready=False,
+                   stream_down_since_ms=now)
+    assert store.engine_state()["state"] == "PAUSED"
+    assert r.active()
+
+
+def test_blind_hold_with_invalid_protection_still_locks_on_stream_drop(protected, caplog):
+    """保护已失效（CANCELED）+ 断流 → LOCK，谓词 protection_not_verified。"""
+    store, engine, r, now, stop = protected
+    store.prepare_order(1, 1, "ENTRY", "BUY", D("1600"), D(".010"), "eg-more-long")
+    store.record_order("eg-more-long", "2", "NEW", D(0))
+    # 让保护失效
+    store.conn.execute("UPDATE protection SET status='CANCELED'")
+    caplog.set_level("ERROR")
+    assert not r.defer(ExchangeReadUnavailable("quota"), now_ms=now, stream_ready=False,
+                       stream_down_since_ms=now)
     assert store.engine_state()["state"] == "LOCKED"
+    # LOCK 日志里应包含命中谓词
+    locked = [rec for rec in caplog.records if rec.levelname == "ERROR" and "protection_not_verified" in rec.message]
+    assert locked, "LOCK 日志应包含 protection_not_verified"
 
 
 def test_blind_hold_can_preserve_existing_stop_with_no_ordinary_orders(protected):
@@ -815,3 +858,132 @@ async def test_fill_arriving_during_final_grid_audit_repeats_instead_of_raising(
     assert len(calls)>=3 and len(store.all_fills())==2 and not r.events()
     assert store.engine_state()['state']=='ACTIVE' and store.active_epoch_id()==1
     ex.close_position.assert_not_awaited()
+
+
+# -------------------------------------------------------------------
+# 以下为锁仓逻辑优化（锁仓前宽限）相关新测试
+# -------------------------------------------------------------------
+
+# 断流 14s（默认宽限 15s 内）→ PAUSE 不锁
+def test_stream_drop_within_grace_pauses_not_locks(protected):
+    store, engine, r, now, stop = protected
+    # 已有一次 hold（stream.ready 时期），模拟断流后 visibility_lost 被调用
+    assert r.defer(ExchangeReadUnavailable("quota"), now_ms=now, stream_ready=True)
+    # 距断流起始 14000ms → 宽限内
+    assert not r.visibility_lost(stream_down_since_ms=now - 14000, now_ms=now)
+    assert store.engine_state()["state"] == "PAUSED"
+
+
+# 断流 16s（超宽限）→ LOCK，谓词 stream_down_beyond_grace
+def test_stream_drop_beyond_grace_locks_with_predicate(protected, caplog):
+    store, engine, r, now, stop = protected
+    assert r.defer(ExchangeReadUnavailable("quota"), now_ms=now, stream_ready=True)
+    caplog.set_level("ERROR")
+    assert r.visibility_lost(stream_down_since_ms=now - 16000, now_ms=now)
+    assert store.engine_state()["state"] == "LOCKED"
+    locked = [rec for rec in caplog.records
+              if rec.levelname == "ERROR" and "stream_down_beyond_grace" in rec.message]
+    assert locked, "LOCK 日志应包含 stream_down_beyond_grace"
+
+
+# 保护证据过期（observed_ms 早于 now-90s）且断流 → LOCK，谓词 evidence_stale
+def test_stale_evidence_with_stream_down_locks(protected, caplog):
+    store, engine, r, now, stop = protected
+    # 先正常 pause 一次建立 hold
+    assert r.defer(ExchangeReadUnavailable("quota"), now_ms=now, stream_ready=True)
+    # 把 evidence observed_ms 改成更早（90001ms 前）
+    stale_ev = r.get("grid_read_verified")
+    stale_ev["observed_ms"] = now - 90001
+    r.put("grid_read_verified", stale_ev)
+    caplog.set_level("ERROR")
+    assert r.visibility_lost(stream_down_since_ms=now - 5000, now_ms=now)
+    assert store.engine_state()["state"] == "LOCKED"
+    locked = [rec for rec in caplog.records
+              if rec.levelname == "ERROR" and "evidence_stale" in rec.message]
+    assert locked
+
+
+# 风险基线过期（baseline_verified 记录年龄 > 90s）且断流 → LOCK，谓词 risk_baseline_stale
+def test_stale_risk_baseline_with_stream_down_locks(protected, caplog):
+    store, engine, r, now, stop = protected
+    assert r.defer(ExchangeReadUnavailable("quota"), now_ms=now, stream_ready=True)
+    # 把 equity_checkpoint 的 created_at_ms 改到 90001ms 前
+    store.conn.execute("UPDATE equity_checkpoint SET created_at_ms=?", (now - 90001,))
+    caplog.set_level("ERROR")
+    assert r.visibility_lost(stream_down_since_ms=now - 5000, now_ms=now)
+    assert store.engine_state()["state"] == "LOCKED"
+    locked = [rec for rec in caplog.records
+              if rec.levelname == "ERROR" and "risk_baseline_stale" in rec.message]
+    assert locked
+
+
+# stream.ready=True 的 REST 读失败回归：
+#   - 首次 hold 前证据/风险新鲜 → PAUSE（新语义与旧行为一致）
+#   - 已有 hold 后证据过期仍返回 True（保持旧行为不 LOCK）
+def test_stream_ready_rest_unavailable_regression(protected):
+    store, engine, r, now, stop = protected
+    # 场景 1：首次 hold 前，证据新鲜 + 风险新鲜 + stream.ready=True → PAUSE
+    assert r.defer(ExchangeReadUnavailable("quota"), now_ms=now, stream_ready=True)
+    assert store.engine_state()["state"] == "PAUSED"
+    assert r.active()
+    # 场景 2：已有 hold 后，让证据过期 + 风险过期 + stream.ready=True → 仍返回 True（旧行为）
+    stale_ev = r.get("grid_read_verified")
+    stale_ev["observed_ms"] = now - 90001
+    r.put("grid_read_verified", stale_ev)
+    store.conn.execute("UPDATE equity_checkpoint SET created_at_ms=?", (now - 90001,))
+    # 已有 hold 时 stream_ready=True 的 defer 不应锁仓
+    assert r.defer(ExchangeReadUnavailable("quota"), now_ms=now + 1000, stream_ready=True)
+    assert store.engine_state()["state"] == "PAUSED"
+
+
+# read_stream_grace_ms：默认 15000；非法值抛 ValueError
+from strategies.grid.execution.read_recovery import read_stream_grace_ms
+
+
+def test_read_stream_grace_ms_default_and_validation():
+    # 默认环境变量 → 15000ms
+    assert read_stream_grace_ms({}) == 15000
+    # 覆盖合法值
+    assert read_stream_grace_ms({"GRID_READ_STREAM_GRACE_SECONDS": "30"}) == 30000
+    # 非法值
+    for bad in ("-1", "0", "nan", "inf", "abc"):
+        with pytest.raises(ValueError):
+            read_stream_grace_ms({"GRID_READ_STREAM_GRACE_SECONDS": bad})
+
+
+# UserStream._unavailable 置 down_since_ms；ready=True 时清零
+def test_user_stream_down_since_ms_semantics():
+    from strategies.grid.execution.stream import UserStream
+
+    stream = UserStream(
+        AsyncMock(), "testnet",
+        on_event=AsyncMock(), on_reconnect=AsyncMock(),
+        on_disconnect=AsyncMock(), on_idle=AsyncMock(),
+        testnet_base="wss://invalid", pm=True,
+    )
+    assert stream.down_since_ms is None
+    before = int(time.time() * 1000) - 100  # 允许时钟抖动
+    stream._unavailable()
+    assert stream.down_since_ms is not None
+    assert stream.down_since_ms >= before and stream.down_since_ms <= int(time.time() * 1000) + 100
+    # 再次 unavailable 不覆盖（保持首次断流时间）
+    first = stream.down_since_ms
+    stream._unavailable()
+    assert stream.down_since_ms == first
+
+
+# LOCK 日志必须包含 kind/api_code/endpoint/http_status 字段与命中谓词
+def test_lock_log_contains_required_fields(protected, caplog):
+    store, engine, r, now, stop = protected
+    store.conn.execute("UPDATE protection SET status='CANCELED'")
+    caplog.set_level("ERROR")
+    err = ExchangeReadUnavailable("quota", api_code=-1003, endpoint="/fapi/v1/openOrders",
+                                  http_status=418)
+    r.defer(err, now_ms=now, stream_ready=False, stream_down_since_ms=now)
+    assert store.engine_state()["state"] == "LOCKED"
+    errors = [rec.message for rec in caplog.records if rec.levelname == "ERROR"]
+    assert errors, "应产生 ERROR 级 LOCK 日志"
+    msg = errors[-1]
+    for token in ("protection_not_verified", "kind=quota", "-1003",
+                  "/fapi/v1/openOrders", "http_status=418"):
+        assert token in msg, f"LOCK 日志缺字段 {token!r}"

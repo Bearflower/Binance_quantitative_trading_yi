@@ -10,7 +10,10 @@ import hashlib
 import json
 import time
 import logging
-from .read_recovery import ExchangeReadUnavailable, ProtectedReadRecovery, QuotaDeferred
+from .read_recovery import (
+    ExchangeReadUnavailable, ProtectedReadRecovery, QuotaDeferred,
+    DEFAULT_READ_STREAM_GRACE_MS,
+)
 from .quota_wait import QuotaWait
 from .request_budget import admit_work
 from .request_budget import request_priority
@@ -53,12 +56,13 @@ class _PositionSnapshotMismatch(Exception):
 
 
 class GridEngine:
-    def __init__(self, store, exchange, limits=None):
+    def __init__(self, store, exchange, limits=None,
+                 stream_grace_ms: int = DEFAULT_READ_STREAM_GRACE_MS):
         self.store = store
         self.exchange = exchange
         self.limits = limits
         self.trailing = None
-        self.read_recovery = ProtectedReadRecovery(self)
+        self.read_recovery = ProtectedReadRecovery(self, stream_grace_ms=stream_grace_ms)
         self.quota_wait = QuotaWait(self)
 
     def _lock(self, reason: str) -> bool:

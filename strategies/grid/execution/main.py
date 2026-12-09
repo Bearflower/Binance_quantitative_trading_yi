@@ -7,7 +7,10 @@ configured process still requires a migrated journal and complete risk facts.
 import asyncio
 import json
 import logging
-from .read_recovery import QuotaDeferred, ExchangeReadUnavailable, ProtectedReadRecovery, protected_read_boundary, READ_PAUSE
+from .read_recovery import (
+    QuotaDeferred, ExchangeReadUnavailable, ProtectedReadRecovery,
+    protected_read_boundary, READ_PAUSE, read_stream_grace_ms,
+)
 import os
 import time
 from decimal import Decimal
@@ -51,7 +54,8 @@ class ExecutorService:
         pause_pair_interval(env)
         self.engine = GridEngine(store, exchange, HardLimits(
             settings.max_margin_usdt, settings.max_notional_usdt,
-            settings.max_open_orders, settings.expected_leverage))
+            settings.max_open_orders, settings.expected_leverage),
+            stream_grace_ms=read_stream_grace_ms(env))
         enabled = env.get('GRID_TRAILING_ENABLED', 'false').strip().lower()
         if enabled not in ('true', 'false'):
             raise ValueError('GRID_TRAILING_ENABLED must be true or false')
@@ -73,6 +77,8 @@ class ExecutorService:
             self._on_disconnect, self._on_idle,
             testnet_base=env.get("GRID_TESTNET_WS_BASE"), pm=settings.use_unified_account,
             on_collect=self.read_recovery.collect_event)
+        # 把真实数据流引用挂到读恢复对象上，供日志取证读取 collecting 等字段
+        self.read_recovery.stream = self.stream
         self.engine.startup_snapshot_allowed = lambda: (
             self.stream.ready and getattr(self.stream,'collecting',False) is True)
         self.engine.submission_allowed = lambda: self._submission_allowed()
@@ -144,7 +150,8 @@ class ExecutorService:
         async with self.guard:
             self._account_checked_at = None
             recovery = getattr(self, 'read_recovery', None)
-            if recovery and recovery.visibility_lost():
+            if recovery and recovery.visibility_lost(
+                    stream_down_since_ms=getattr(self.stream, 'down_since_ms', None)):
                 epoch = self.store.active_epoch_id()
                 if epoch is not None:
                     await self.engine.exit_all(epoch, trigger='read_pause_visibility_lost')
@@ -628,7 +635,8 @@ class ExecutorService:
                 if epoch is not None:await self.engine.exit_all(epoch,trigger='quota_wait_deadline')
                 self._write_heartbeat(now_ms);return
             if recovery and recovery.active():
-                if not (self.stream.ready or getattr(self.stream, "collecting", False) is True) and recovery.visibility_lost():
+                if not (self.stream.ready or getattr(self.stream, "collecting", False) is True) and recovery.visibility_lost(
+                        stream_down_since_ms=getattr(self.stream, 'down_since_ms', None)):
                     await self.engine.exit_all(epoch, trigger='read_pause_visibility_lost')
                     self._write_heartbeat(int(time.time()*1000))
                     return

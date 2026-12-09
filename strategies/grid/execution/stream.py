@@ -123,9 +123,18 @@ class UserStream:
         self.startup_done = asyncio.Event()
         self.on_collect = on_collect
         self.disconnect_stage = None
+        # 数据流不可用起始墙钟毫秒，仅 ready 恢复时清空
+        self.down_since_ms: Optional[int] = None
 
     def _unavailable(self):
         self.ready = self.collecting = False
+        # 首次进入不可用状态时记录墙钟；后续 _unavailable 不覆盖
+        # monkeypatch 替换 time 模块时（如测试里仅注入 monotonic）安全降级为 None
+        if self.down_since_ms is None:
+            try:
+                self.down_since_ms = int(time.time() * 1000)
+            except AttributeError:
+                pass
 
     async def _deliver(self, message):
         if message.type == aiohttp.WSMsgType.TEXT:
@@ -178,6 +187,7 @@ class UserStream:
                             raise RuntimeError('listen key renewal deadline expired')
                         self.ready = next_frame.connected()
                         if self.ready:
+                            self.down_since_ms = None
                             logger.info("grid user stream ready after reconciliation")
                         connected_at = time.monotonic()
                         keepalive_at = lease_confirmed_at + 30 * 60
