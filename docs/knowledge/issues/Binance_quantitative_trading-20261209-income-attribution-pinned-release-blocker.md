@@ -6,7 +6,7 @@ id: Binance_quantitative_trading-20261209-income-attribution-pinned-release-bloc
 日期: 2026-12-09
 标签: [部署, CI, income-attribution, 账户切换, 审计]
 任务标识: deploy-income-attribution-pinned-release-blocker_2026-12-09
-状态: 已修复待上线验证（2026-12-09 从 full 路径移除 pause/resume，交由专用 income-attribution 发布承担）
+状态: 已修复并上线验证（2026-12-09，Run 48215938455 全绿；full 路径移除 pause/resume）
 审查: 已审查
 ---
 
@@ -55,7 +55,7 @@ GitHub Actions 部署流程的 `🚀 SSH 服务器部署`（deploy job）在固�
 - 确认该固定发布步骤是否每次 full 模式都应执行，抑或可按账户状态条件化跳过。
 - **新证据（`47c98791`）**：`resume` 第 88–90 行要求运行中 HRS 容器的 `HRS_IMAGE_REVISION` 必须等于本次部署完整 SHA，且镜像只有唯一 GHCR RepoDigest；当前 HRS 仍为 `aab546ec`，增量/并发构建未把 HRS 重建到本次 SHA → 校验失败。需确认该校验应绑定「本次部署 SHA」还是「HRS 实际镜像 SHA」。
 
-## 修复（2026-12-09，待上线验证）
+## 修复（2026-12-09，已上线验证）
 
 采用「从完整发布移除、交由专用发布承担」的门控方案：
 
@@ -64,11 +64,11 @@ GitHub Actions 部署流程的 `🚀 SSH 服务器部署`（deploy job）在固�
 - 收益归属定时器的镜像绑定与审计由专用 `income-attribution` 发布（`scoped_income_attribution_release.py`：镜像 digest 渲染 + 健康检查）承担，不削弱专用发布的强校验。
 - 新增静态守护测试：`tests/test_scripts/test_funding_deploy_runtime.py` 断言远程脚本与 workflow 不再引用该定时器脚本。
 
-尚未 push 上线；部署验证以 `deploy` job 变绿且日志出现 `DEPLOY_SUCCESS` 为准。
+上线验证：push `d9314842` 触发 Run `48215938455`，`detect`、12 个构建 job 与 `🚀 SSH 服务器部署` 全绿；远程脚本输出 `模式: full` 并以 `🎉 CI/CD 部署完成！` 收尾，不再出现 `cutover_income_timer.py resume` 失败。
 
 ## 状态说明
 
-原为未解决遗留项，已观察到同一固定发布步骤的两种入口失败——账户身份/切点/数据库前置缺失，以及运行中 HRS 构建版本/镜像摘要与部署 SHA 不一致。2026-12-09 完成上述门控修复，待 push 后观察 Actions 结果。
+原为未解决遗留项，已观察到同一固定发布步骤的两种入口失败——账户身份/切点/数据库前置缺失，以及运行中 HRS 构建版本/镜像摘要与部署 SHA 不一致。2026-12-09 完成上述门控修复并经 Run `48215938455` 验证 deploy job 恢复全绿。
 
 ## 来源
 

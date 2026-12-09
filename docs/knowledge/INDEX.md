@@ -30,7 +30,7 @@
 2026-11-28 09:24 增量盘点：上述清单两表 14 行去重／拆分后为 [12 项独立待办](../reports/binance-open-items-progress-2026-11-28.md)。现场只读复核已纠正网格、新币、AI、年度看板和磁盘的旧时点表述；未将自然周期或缺失原始历史标为完成。
 2026-11-28 缩量试跑归档补充：新增逐信号与权益证据决策、HRS 旧影子队列覆盖正式信号问题各一条。后续状态见[统一接手清单](../reports/binance-open-items-handoff-2026-11-28.md)。本轮核验新增条目与来源。
 2026-11-28 本对话知识筛选：补入 1 条历史导出口径 issue 与 1 条人工归属证据分层 decision；只核对已存档报告和代码，不重跑生产查询或全库巡检。
-条目统计: 问题 60 / 决策 23 / 变更日志累计 15（本轮 2026-12-09 HRS 历史读取预算告警治理按实际新增 +1 问题 / +1 决策；此前并发会话已计入 2026-12-09 部署跟踪 +1 问题、AI Tuner 告警噪音 +1 问题 / +1 决策；变更日志文件未新增，2026-12-09.md 已存在；历史存量与目录实数差异未在本轮重算）
+条目统计: 问题 60 / 决策 23 / 变更日志累计 15（本轮 2026-12-09 HRS 历史读取预算告警治理按实际新增 +1 问题 / +1 决策；此前并发会话已计入 2026-12-09 部署跟踪 +1 问题、AI Tuner 告警噪音 +1 问题 / +1 决策；另有收入归属定时器门控决策 +1 决策；变更日志文件未新增，2026-12-09.md 已存在；历史存量与目录实数差异未在本轮重算）
 
 ## 历史巡检状态汇总（原增量口径，非当前全库状态）
 | 状态   | 数量 | 判定规则              |
@@ -120,6 +120,7 @@
 ## 决策记录
 | ID | 标题 | 日期 | 状态 | 替代入口 |
 |----|------|------|------|----------|
+| [Binance_quantitative_trading-20261209-income-attribution-timer-binding-release-gate](./decisions/Binance_quantitative_trading-20261209-income-attribution-timer-binding-release-gate.md) | 收益归属定时器的镜像绑定与切换期审计交由专用 income-attribution 发布，日常 full 不再重放 | 2026-12-09 | 已采纳并上线验证 | — |
 | [Binance_quantitative_trading-20261209-hrs-ledger-start-vs-collection-start](./decisions/Binance_quantitative_trading-20261209-hrs-ledger-start-vs-collection-start.md) | HRS 账本起点与 API 采集起点解耦，复用历史以游标覆盖证明 fail-closed；游标单写者（PM 例外） | 2026-12-09 | 已采纳（已实现，未部署） | — |
 | [Binance_quantitative_trading-20261209-local-budget-yield-retryable-false](./decisions/Binance_quantitative_trading-20261209-local-budget-yield-retryable-false.md) | 本地主动让路异常继承 BinanceAPIError 并声明 retryable=False，重试装饰器按属性跳过重试 | 2026-12-09 | 已采纳 | — |
 | [Binance_quantitative_trading-20261128-trial-evidence-provenance](./decisions/Binance_quantitative_trading-20261128-trial-evidence-provenance.md) | 缩量试跑按交易证据与权益来源分层验收 | 2026-11-28 | 已采纳 | [统一接手清单](../reports/binance-open-items-handoff-2026-11-28.md) |
