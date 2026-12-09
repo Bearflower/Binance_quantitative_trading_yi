@@ -39,13 +39,54 @@ def write_atomic(path: Path, data, mode: int = 0o600) -> None:
     os.replace(tmp, path)
 
 
+def _read_image_git_sha(image_id: str, labels: dict | None = None) -> str | None:
+    """从镜像的 buildx revision label 或镜像内 /app/VERSION 读取 GIT_SHA。
+
+    回退链（只有上一环不合法才执行下一环）：
+      1. org.opencontainers.image.revision label（必须是 40 位 hex）
+      2. docker run --rm --entrypoint cat <image_id> /app/VERSION 解析 GIT_SHA（必须是 40 位 hex）
+      3. 都不合法 → 返回 None（保持原有拒绝语义，不把损坏数据写进快照）
+
+    Args:
+        image_id: 镜像 ID（如 "sha256:f9342c1e..."），不用 latest tag。
+        labels: 可选，镜像/容器的 Config.Labels 字典；传进来避免重复 inspect。
+    """
+    # ----- 第 1 环：buildx revision label -----
+    if labels:
+        label_value = labels.get('org.opencontainers.image.revision')
+        if isinstance(label_value, str) and re.fullmatch(r'[a-f0-9]{40}', label_value):
+            return label_value
+
+    # ----- 第 2 环：镜像内 /app/VERSION -----
+    try:
+        result = subprocess.run(
+            ['docker', 'run', '--rm', '--entrypoint', 'cat', image_id, '/app/VERSION'],
+            check=True, capture_output=True, text=True, timeout=30,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return None
+
+    for line in result.stdout.splitlines():
+        if line.startswith('GIT_SHA='):
+            sha = line.split('=', 1)[1].strip()
+            if re.fullmatch(r'[a-f0-9]{40}', sha):
+                return sha
+            # VERSION 里有 GIT_SHA 但格式不对 → 明确返回 None，不要继续猜
+            return None
+    return None
+
+
 def capture_before(root: Path, sha: str, names: list[str]) -> int:
-    """对每个目标容器采集快照（Id/Image/StartedAt/image.revision label）。
+    """对每个目标容器采集快照（Id/Image/StartedAt/image 构建 revision）。
+
+    image_revision 读取优先级：
+      1. org.opencontainers.image.revision label（buildx 原生）
+      2. 镜像内 /app/VERSION 的 GIT_SHA（回退，解决旧构建缺 label 的问题）
+      两者都缺失时写 None 到快照——上游 deployment_proof 的 CI 分支会因 40 位 hex 校验拒绝。
 
     不存在的容器写 null；单个失败不中断整体流程。
     """
     base = root / '.releases/server-inspection' / sha
-    failures = 0
     for name in names:
         container = inspect_container(name)
         if container is None:
@@ -53,15 +94,18 @@ def capture_before(root: Path, sha: str, names: list[str]) -> int:
             print(f'  {name}: 不存在，写入 null 快照')
             continue
         labels = container.get('Config', {}).get('Labels') or {}
-        image_revision = labels.get('org.opencontainers.image.revision')
+        image_id = container.get('Image', '')
+        image_revision = _read_image_git_sha(image_id, labels)
+        if image_revision is None:
+            print(f'  ⚠️  {name}: 镜像 {image_id[:32]}... 无合法 revision（label 缺失且 /app/VERSION 回退失败），git_sha 写 null')
         snapshot = {
             'id': container['Id'],
-            'image': container['Image'],
+            'image': image_id,
             'started_at': container['State']['StartedAt'],
             'git_sha': image_revision,
         }
         write_atomic(base / f'{name}-before.json', snapshot)
-        print(f'  {name}: 快照已写入 id={container["Id"][:16]}... image={container["Image"][:32]}...')
+        print(f'  {name}: 快照已写入 id={container["Id"][:16]}... git_sha={(image_revision or "null")[:12]}...')
     return 0
 
 

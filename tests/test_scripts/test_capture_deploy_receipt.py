@@ -20,14 +20,24 @@ NEW_ID_V2 = 'f' * 64
 
 
 def container(container_id=None, image='sha256:new-image', started='2026-12-09T00:00:00Z',
-              status='running', health='healthy'):
+              status='running', health='healthy', revision_label=SHA):
+    """构造模拟 docker inspect 返回的容器 dict。
+
+    revision_label: 控制 org.opencontainers.image.revision label 的值。
+        默认 SHA（40 位 hex，合法）；
+        None 表示无此 label（模拟旧构建）；
+        非 40 位 hex 字符串表示 label 存在但非法（如 'not-a-hex'）。
+    """
     if container_id is None:
         container_id = NEW_ID
+    labels = {}
+    if revision_label is not None:
+        labels['org.opencontainers.image.revision'] = revision_label
     return {
         'Id': container_id, 'Image': image,
         'State': {'Status': status, 'StartedAt': started,
                   'Health': {'Status': health} if status == 'running' else None},
-        'Config': {'Labels': {'org.opencontainers.image.revision': SHA}},
+        'Config': {'Labels': labels},
     }
 
 
@@ -78,6 +88,85 @@ def test_capture_before_single_failure_does_not_block(tmp_path, monkeypatch):
     base = tmp_path / '.releases/server-inspection' / SHA
     assert json.loads((base / f'{NAMES[0]}-before.json').read_text()) is None
     assert json.loads((base / f'{NAMES[1]}-before.json').read_text())['id'] == NEW_ID
+
+
+def test_capture_before_falls_back_to_version_when_label_missing(tmp_path, monkeypatch):
+    """label 缺失时，通过 docker run 从 /app/VERSION 读 GIT_SHA。"""
+    VERSION_SHA = 'c' * 40  # VERSION 里的 sha 与默认 SHA 不同
+
+    def fake_inspect(name):
+        # 无 label 的旧构建镜像
+        return container(revision_label=None, image='sha256:legacy-mirror')
+
+    def fake_run(args, **kwargs):
+        # capture_before 的回退调用：docker run --rm --entrypoint cat <image_id> /app/VERSION
+        if (len(args) >= 6 and args[0] == 'docker' and args[1] == 'run'
+                and args[2] == '--rm' and args[3] == '--entrypoint'
+                and args[4] == 'cat' and args[-1] == '/app/VERSION'):
+            assert args[5] == 'sha256:legacy-mirror', f'期望镜像 ID，得到 {args[5]}'
+            return subprocess.CompletedProcess(args, 0, stdout=f'GIT_SHA={VERSION_SHA}\n', stderr='')
+        raise AssertionError(f'unexpected: {args}')
+
+    monkeypatch.setattr(cdr, 'inspect_container', fake_inspect)
+    monkeypatch.setattr(cdr.subprocess, 'run', fake_run)
+
+    rc = cdr.capture_before(tmp_path, SHA, [NAMES[0]])
+    assert rc == 0
+
+    base = tmp_path / '.releases/server-inspection' / SHA
+    snapshot = json.loads((base / f'{NAMES[0]}-before.json').read_text())
+    assert snapshot['git_sha'] == VERSION_SHA  # 回退到 VERSION 的值
+
+
+def test_capture_before_returns_none_when_both_missing(tmp_path, monkeypatch):
+    """label 缺失且 VERSION 回退也失败（docker run 异常）→ git_sha=None。"""
+
+    def fake_inspect(name):
+        return container(revision_label=None, image='sha256:broken-mirror')
+
+    def fake_run(args, **kwargs):
+        # VERSION 不存在 → docker run 会以非零退出码结束
+        raise subprocess.CalledProcessError(
+            returncode=1, cmd=args, stderr='exec: /app/VERSION: not found'
+        )
+
+    monkeypatch.setattr(cdr, 'inspect_container', fake_inspect)
+    monkeypatch.setattr(cdr.subprocess, 'run', fake_run)
+
+    rc = cdr.capture_before(tmp_path, SHA, [NAMES[0]])
+    assert rc == 0
+
+    base = tmp_path / '.releases/server-inspection' / SHA
+    snapshot = json.loads((base / f'{NAMES[0]}-before.json').read_text())
+    assert snapshot['git_sha'] is None  # 两者都拿不到 → None
+
+
+def test_capture_before_ignores_invalid_label_and_uses_version(tmp_path, monkeypatch):
+    """label 存在但不是 40 位 hex → 跳过 label，回退到 VERSION 读取。"""
+    VERSION_SHA = 'd' * 40
+
+    def fake_inspect(name):
+        # label 非法（短于 40 位且非 hex）
+        return container(revision_label='abcdef1234567890abcdef1234567890',  # 32 位，不合法
+                         image='sha256:weird-label-mirror')
+
+    def fake_run(args, **kwargs):
+        if (len(args) >= 6 and args[0] == 'docker' and args[1] == 'run'
+                and args[2] == '--rm' and args[3] == '--entrypoint'
+                and args[4] == 'cat' and args[-1] == '/app/VERSION'):
+            return subprocess.CompletedProcess(args, 0, stdout=f'GIT_SHA={VERSION_SHA}\n', stderr='')
+        raise AssertionError(f'unexpected: {args}')
+
+    monkeypatch.setattr(cdr, 'inspect_container', fake_inspect)
+    monkeypatch.setattr(cdr.subprocess, 'run', fake_run)
+
+    rc = cdr.capture_before(tmp_path, SHA, [NAMES[0]])
+    assert rc == 0
+
+    base = tmp_path / '.releases/server-inspection' / SHA
+    snapshot = json.loads((base / f'{NAMES[0]}-before.json').read_text())
+    # label 32 位不合法 → 必须回退，取 VERSION 的值
+    assert snapshot['git_sha'] == VERSION_SHA
 
 
 # ========== after 模式 ==========
