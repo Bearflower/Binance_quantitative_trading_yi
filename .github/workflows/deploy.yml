@@ -565,21 +565,8 @@ jobs:
           source /tmp/ci_retry.sh
           SHA="${{ github.sha }}"
           for f in ai_tuner/ops/hrs_observation.py ai_tuner/ops/log_retention_check.py; do
-            BASENAME=$(basename "$f")
-            retry_connect ssh 43.156.242.184 bash -s -- "$f" "$SHA" <<'HOST_SYNC'
-              set -e
-              REMOTE="$1"
-              SHA="$2"
-              NAME=$(basename "$REMOTE")
-              DIR="/root/trading_system/ai_tuner/ops"
-              mkdir -p "$DIR"
-              # 备份旧版本
-              if [ -f "$DIR/$NAME" ]; then
-                cp "$DIR/$NAME" "$DIR/$NAME.bak-$SHA"
-                chmod 600 "$DIR/$NAME.bak-$SHA"
-                echo "  已备份 $NAME → $NAME.bak-$SHA"
-              fi
-            HOST_SYNC
+            NAME=$(basename "$f")
+            retry_connect ssh 43.156.242.184 "cp /root/trading_system/ai_tuner/ops/$NAME /root/trading_system/ai_tuner/ops/$NAME.bak-$SHA 2>/dev/null || true; chmod 600 /root/trading_system/ai_tuner/ops/$NAME.bak-$SHA 2>/dev/null || true"
             retry_connect scp "$f" "43.156.242.184:/root/trading_system/$f"
             LOCAL_HASH=$(sha256sum "$f" | awk '{print $1}')
             REMOTE_HASH=$(retry_connect ssh 43.156.242.184 "sha256sum /root/trading_system/$f | awk '{print \$1}'")
@@ -587,7 +574,7 @@ jobs:
               echo "❌ sha256 不一致：$LOCAL_HASH vs $REMOTE_HASH"
               exit 1
             fi
-            echo "✅ $BASENAME 已同步 sha256=$LOCAL_HASH"
+            echo "✅ $NAME 已同步 sha256=$LOCAL_HASH"
           done
 
       - name: 同步账户切换迁移及权限契约
