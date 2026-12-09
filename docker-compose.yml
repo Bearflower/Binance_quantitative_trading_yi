@@ -158,6 +158,12 @@ services:
       # 权益证据每轮落库约 149KB；实测 30s 一审会让证据表每天增长约 0.8GB。
       # 门禁自身允许 120s 内的权益凭证，改为 60s 可在不改变审计口径的前提下把增速减半。
       - HRS_EQUITY_REFRESH_SECONDS=${HRS_EQUITY_REFRESH_SECONDS:-60}
+      # HRS 近期新鲜重读窗口（分钟）：窗口内 API 全量重读，窗口前依赖连续采集器
+      # （execution-facts-collector）的 execution_fact_cursor 水位证明后才能复用，证明不足则 fail-closed。
+      # 默认 1440（24h，范围 1..10080，非法值代码回退 1440 并 warning）。
+      # 调小 → 更激进降 API 与 IP 权重，但更依赖采集器水位；调大 → 恢复更高 API 负载（更保守）。
+      # 修改后需 recreate hrs：docker compose up -d --force-recreate hrs-strategy
+      - HRS_EQUITY_FRESH_WINDOW_MINUTES=${HRS_EQUITY_FRESH_WINDOW_MINUTES:-1440}
       - HRS_ACCEPTANCE_REPORT_ENABLED=${HRS_ACCEPTANCE_REPORT_ENABLED:-0}
       - HRS_RELEASE_SHA=${HRS_RELEASE_SHA:-}
       - MARKET_CAP_SERVICE_URL=${MARKET_CAP_SERVICE_URL:-http://market-cap-service:8080}

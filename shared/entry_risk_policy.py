@@ -4,6 +4,7 @@ Missing/expired policy fails closed. Reservations have no TTL: ambiguous exchang
 outcomes retain their entire original margin until terminal order AND zero position
 are proven. This deliberately overcounts partial/complete fills alongside holdings.
 """
+from __future__ import annotations
 from contextlib import asynccontextmanager
 import asyncio
 import copy

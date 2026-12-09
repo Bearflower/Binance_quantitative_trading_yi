@@ -93,6 +93,7 @@ async def read_monthly_economic_report(
     db: Any, account_id: str, start_ms: int, end_ms: int,
     *, include_reviewed_overrides: bool = False,
     include_derived_attribution: bool = False,
+    proven_tail_start_ms: int | None = None,
 ) -> dict:
     """只执行 SELECT；缺游标或未归属时报告不具备策略净额验收资格。"""
     if start_ms >= end_ms:
@@ -152,7 +153,8 @@ async def read_monthly_economic_report(
                 })
     missing_income_fills.sort(key=lambda row: (row["symbol"], row["trade_id"], row["income_type"]))
     gaps = sorted({gap for left, right, active in observed_symbol_windows(account_id, start_ms, end_ms, incomes, fills)
-                   for gap in coverage_gaps(cursors, account_id, left, right, active)})
+                   for gap in coverage_gaps(cursors, account_id, left, right, active,
+                                            proven_tail_start_ms=proven_tail_start_ms)})
     income_gaps = [gap for gap in gaps if gap.startswith("income:")]
     account_complete = not income_gaps and not missing_income_fills
     report.update({

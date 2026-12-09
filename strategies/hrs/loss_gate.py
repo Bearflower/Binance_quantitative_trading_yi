@@ -11,6 +11,7 @@ Store every returned state under the same DB lock as ledger checkpoints. Invalid
 data never clears a latch. The explicit reset API preserves daily protection and
 records evidence; it does not erase historical high-watermarks.
 """
+from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from collections import deque
 from datetime import date, datetime, time, timedelta

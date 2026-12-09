@@ -1,4 +1,5 @@
 """计算当前份额化权益的日内及滚动回撤余额；存量风险只计未来损失，不重置亏损锁。"""
+from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext

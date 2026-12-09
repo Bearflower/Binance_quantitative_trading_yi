@@ -4,6 +4,7 @@ The exchange position is account-wide. A same-symbol trade after this entry can
 belong to another strategy, so only an exact, unreduced entry can be verified
 without an immutable strategy trade-to-lot ledger.
 """
+from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation

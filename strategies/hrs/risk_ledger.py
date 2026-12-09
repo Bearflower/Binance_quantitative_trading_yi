@@ -12,6 +12,9 @@ Flows at the observation time are unitized at the contemporaneous pre-flow NAV.
 Earlier flows need their own verified NAV checkpoint reference. Persist state
 and checkpoint atomically with LossGateRepository; preserve event IDs on restart.
 """
+# 让 Python 3.9 能解析 PEP 604 联合类型注解（既有的 Python 3.10 语法兼容）
+from __future__ import annotations
+
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal

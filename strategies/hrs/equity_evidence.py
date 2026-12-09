@@ -5,6 +5,7 @@ The existing report reader owns income identity/amount reconciliation; this modu
 accepts only fully attributed reports and proves positions independently from
 signed exchange fills and durable order owners. Unsupported evidence stays blocked.
 """
+from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, date, time
 from decimal import Context, Decimal, DecimalException, ROUND_HALF_UP, localcontext, getcontext

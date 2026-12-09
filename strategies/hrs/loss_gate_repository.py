@@ -11,6 +11,7 @@ One account has one active segment; deposits/reallocations must be CashFlow even
 not new segments. Segment switching is rejected so it cannot bypass old latches.
 Apply the SQL migration through deployment tooling; this repository runs no DDL.
 """
+from __future__ import annotations
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime

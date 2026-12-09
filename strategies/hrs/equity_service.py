@@ -47,7 +47,11 @@ import structlog
 
 from scripts.collect_execution_facts import collect_window
 from scripts.export_execution_facts import ExecutionFactExporter
-from shared.accounting.account_cutover import account_cutover_ms, order_epoch
+from shared.accounting.account_cutover import (
+    account_cutover_ms, order_epoch,
+    coverage_watermark, INCOME_SOURCES, FILL_SOURCES,
+)
+from shared.accounting.economic_ledger import INCOME_TYPES, income_windows
 from shared.accounting.income_integrity import income_account_lock, require_income_integrity
 from shared.accounting.history_tolerance import HistoryAcceptanceError, read_history_acceptance
 from shared.accounting.equity_bridge import signed_spot_uid_sha256
@@ -65,6 +69,13 @@ from .equity_reconciliation import RebuiltHistory, ReconciliationSource,rebuild_
 from .funding_reference import read_forecasts_prefix,load_forecasts_ref,evidence_forecasts_ref,verify_stored_prefixes
 from .loss_gate import GateHistory, SHANGHAI, evaluate_loss_gate
 from .loss_gate_repository import LossGateSession, RepositoryConflict, ledger_from_dict, ledger_to_dict
+
+# execution_fact_cursor 游标查询 SQL：用于覆盖证明（_prove_history_coverage）、
+# 建仓路径前缀（_opening_fill_prefixes）、new_coin 生命周期（_new_coin_lifecycle）三处，
+# 保持 SQL 完全一致，避免不同调用各自手写漂移。
+_CURSOR_COVERAGE_SQL = '''SELECT source, account_id, income_type, symbol, window_start_ms,
+    covered_until_ms, page_complete, request_status FROM trading.execution_fact_cursor
+    WHERE account_id=$1 AND covered_until_ms >= $2'''
 from .risk_ledger import CashFlow, LedgerNotReady, LedgerObservation, PositionMark, initialize_ledger, reconcile_ledger
 from .history_tolerance import accepted_history, verify_resume_sampling_amendment, observed_historical_incomes, retained_income_events, observed_gate, AcceptedAllocationSelector
 
@@ -72,12 +83,25 @@ log = structlog.get_logger()
 
 
 class _FreshSink:
-    """Force a genuine overlap reread; existing sink still owns writes/cursors."""
-    def __init__(self, db):
+    """强制新鲜重读；事实写入保留，游标推进由 write_cursors 决定。
+
+    经典账户（cutover 非 None，独立采集器已有游标写者）→ write_cursors=False → save_cursor no-op。
+    PM 账户（use_unified_account=True 或 cutover is None，无独立游标写者）→ write_cursors=True → 委托写游标。
+    load_cursor 恒返回 None 以保持每轮重读语义。
+    事实 upsert_fills/upsert_income 仍正常落库（供 _read_source 与 coverage_watermark 读取）。
+    """
+    def __init__(self, db, *, write_cursors: bool = False):
         self.sink = PostgresExecutionFactsSink(db)
+        self.write_cursors = write_cursors
 
     async def load_cursor(self, *args):
         return None
+
+    async def save_cursor(self, cursor):
+        if not getattr(self, 'write_cursors', False):
+            # no-op：游标交给独立采集器推进
+            return None
+        return await self.sink.save_cursor(cursor)
 
     def __getattr__(self, name):
         return getattr(self.sink, name)
@@ -141,6 +165,19 @@ class HrsEquityService:
         self.refresh_seconds = float(os.getenv('HRS_EQUITY_REFRESH_SECONDS', '30'))
         if not 0 < self.refresh_seconds <= 120:
             raise ValueError('equity_refresh_interval_invalid')
+        # 近期新鲜重读窗口（分钟）：窗口内 API 全量重读，窗口前依赖连续采集器游标水位证明。
+        # 禁止硬编码；默认 1440（24h）由 docker-compose.yml 提供。
+        # 取值范围 [1, 10080]（最多 7 天）；非法值回退默认 1440 并打 warning。
+        try:
+            fresh_minutes = int(os.getenv('HRS_EQUITY_FRESH_WINDOW_MINUTES', '1440'))
+        except (ValueError, TypeError):
+            log.warning('equity_fresh_window_non_numeric_degraded',
+                        raw=os.getenv('HRS_EQUITY_FRESH_WINDOW_MINUTES'))
+            fresh_minutes = 1440
+        if not 1 <= fresh_minutes <= 10080:
+            log.warning('equity_fresh_window_out_of_range_degraded', value=fresh_minutes, fallback=1440)
+            fresh_minutes = 1440
+        self.fresh_window_ms = fresh_minutes * 60 * 1000
         self._closed = asyncio.Event()
         self._refresh_lock = asyncio.Lock()
         self._last_refresh_completed = None
@@ -218,39 +255,170 @@ class HrsEquityService:
         return copy.deepcopy(dict(started_at=started, captured_at=captured, inventory=inventory,
                     independent=independent, open_orders=open_orders, local=local, marks=marks,settled_reservations=settled))
 
-    async def _collect(self, start, end, snapshot):
-        exporter = ExecutionFactExporter(self.account, self.api, _FreshSink(self.db))
+    async def _prove_history_coverage(self, proof_start, collection_start, snapshot):
+        """纯只读覆盖证明：验证 [proof_start, collection_start) 区间已被连续采集器覆盖。
+
+        对 4 类 income（kind, symbol=None）与需要覆盖的 symbol 的 fills，
+        用 coverage_watermark 读取 execution_fact_cursor 游标水位。
+        水位 < collection_start → 返回 gaps 列表（空列表表示全部覆盖）。
+
+        证明的 symbol 集合包含：
+          - 当前持仓 symbol（positionAmt!=0）
+          - trading.execution_fact_fill 在 [proof_start, collection_start) 内出现过的 symbol
+          - trading.execution_fact_income 在同区间出现过的 symbol（如 funding/commission 等）
+        这样既避免关仓币种静默缺失，也避免 backfill 每轮重读历史。
+
+        DB 错误必须 fail-closed：任何 cursor / fact_fill / fact_income 查询异常
+        都直接抛出，不做 try/except 静默降级。
+
+        该方法不发任何 API，纯 DB 读。
+        """
+        if proof_start >= collection_start:
+            return []
+
+        # 与 continuous_execution_facts.py 口径一致：读取从证明下界开始的游标。
+        # 下界用 proof_start（实际证明起点），不用 cutover 避免 PM 过渡态把
+        # covered_until < cutover 的 PM 游标筛掉。
+        cutover = account_cutover_ms(self.account)
+        cursors = await self.db.fetch_all(
+            _CURSOR_COVERAGE_SQL, self.account, proof_start,
+        )
+
+        gaps: list[str] = []
+        # income 覆盖：用 income_windows 与报告/采集器同口径（SPECIAL_FUNDING_FEE 的 left
+        # 会被夹到 2026-09-10），不再对 4 类一律用 proof_start。
+        for kind, left in income_windows(proof_start, collection_start):
+            watermark = coverage_watermark(
+                cursors, self.account, left, collection_start,
+                INCOME_SOURCES, kind, None,
+            )
+            if watermark < collection_start:
+                gaps.append(f'income:{kind}:{proof_start}-{collection_start}')
+
+        # 收集需要 fills 覆盖的 symbol：
+        symbols: set[str] = set()
+        # a) 当前持仓 symbol（positionAmt!=0）—— number 解析失败必须 fail-closed
+        for row in snapshot.get('inventory', []):
+            if isinstance(row, dict) and row.get('symbol'):
+                amt = number(row.get('positionAmt'), 'position_quantity_missing')
+                if amt != 0:
+                    symbols.add(row['symbol'])
+
+        # b) execution_fact_fill 在 [proof_start, collection_start) 内出现过的 symbol
+        #    （income symbol 由 kind 流覆盖，不需单独的 fills 覆盖）—— DB 错误直接抛
+        left_dt = datetime.fromtimestamp(proof_start / 1000, timezone.utc)
+        right_dt = datetime.fromtimestamp(collection_start / 1000, timezone.utc)
+        fill_rows = await self.db.fetch_all(
+            'SELECT DISTINCT symbol FROM trading.execution_fact_fill '
+            'WHERE account_id=$1 AND trade_time_utc >= $2 AND trade_time_utc < $3 '
+            'AND symbol IS NOT NULL AND symbol<>$4',
+            self.account, left_dt, right_dt, '',
+        )
+        symbols.update(row['symbol'] for row in fill_rows
+                       if row.get('symbol') and row['symbol'] not in ('', 'UNKNOWN'))
+
+        for symbol in sorted(symbols):
+            watermark = coverage_watermark(
+                cursors, self.account, proof_start, collection_start,
+                FILL_SOURCES, None, symbol,
+            )
+            if watermark < collection_start:
+                gaps.append(f'fills:{symbol}:{proof_start}-{collection_start}')
+
+        return gaps
+
+    async def _collect(self, start_ms, collection_start, end_ms, snapshot):
+        """账本起点 start_ms 与 API 采集起点 collection_start 解耦。
+
+        - 经典账户显式计算 proof_start = max(start_ms, cutover)；PM 账户 proof_start=start_ms。
+          覆盖证明用 proof_start 下界，避免对切点之前区间做无意义水位证明。
+        - collection_start 也夹取到 >= proof_start，保证 API 采集不会早于覆盖证明下界。
+        - 先用 _prove_history_coverage 纯只读证明 [proof_start, collection_start) 已被
+          连续采集器覆盖；不足 → 抛 EvidenceBlocked('source_collection_incomplete')。
+        - 再对 [collection_start, query_end) 调用 collect_window 做新鲜采集（受历史
+          读取预算控制）。
+        - 末尾持仓 symbol 的 export_fills 循环也从 collection_start 开始（只对新鲜区间
+          发 API；更早区间若未被覆盖已由上述证明拦截）。
+        """
+        cutover = account_cutover_ms(self.account)
+        use_unified = getattr(self.api, 'use_unified_account', True)
+        if not use_unified and cutover is not None:
+            # 经典账户：覆盖证明下界夹取到切点之后
+            proof_start = max(start_ms, cutover)
+        else:
+            proof_start = start_ms
+        # collection_start 不能早于 proof_start，否则覆盖空区间矛盾
+        collection_start = max(collection_start, proof_start)
+
+        # 1) 覆盖证明：证明不了直接 fail-closed，不等 collect_window 发 API
+        gaps = await self._prove_history_coverage(proof_start, collection_start, snapshot)
+        if gaps:
+            raise EvidenceBlocked('source_collection_incomplete')
+
+        # 经典账户（独立连续采集器写游标）→ no-op；PM（无独立游标写者）→ 委托写游标
+        _sink_write_cursors = use_unified or cutover is None
+        exporter = ExecutionFactExporter(self.account, self.api, _FreshSink(self.db, write_cursors=_sink_write_cursors))
         # Wire income times are inclusive milliseconds; report_reader uses a
         # half-open range. Collect/query [start, as_of_ms+1) to include all
         # authoritative events exactly at the valuation millisecond.
-        cutover = account_cutover_ms(self.account)
-        query_end = end + 1
-        if getattr(self.api, 'use_unified_account', True) is False:
-            if cutover is None or cutover > end:
+        query_end = end_ms + 1
+        if not use_unified:
+            if cutover is None or cutover > end_ms:
                 raise EvidenceBlocked('classic_collection_outside_epoch')
-            start = max(start, cutover)
         elif cutover is not None:
-            if end >= cutover:
+            if end_ms >= cutover:
                 raise EvidenceBlocked('pm_collection_outside_epoch')
-            query_end = min(query_end,cutover-1)
-        result = await collect_window(exporter, self.db, start, query_end, pause_seconds=0)
-        # An existing position may have neither an income nor an order inside the
-        # short current window. Still collect its exact signed fill stream.
-        symbols = {row['symbol'] for row in snapshot['inventory'] if isinstance(row, dict)
-                   and row.get('symbol') and number(row.get('positionAmt'), 'position_quantity_missing') != 0}
+            query_end = min(query_end, cutover - 1)
+
+        # 2) 新鲜采集：只对 [collection_start, query_end) 发 API。
+        # 经典账户时 collect_start 被显式夹到 cutover 之后，使 collect_window 内部
+        # 的 classic backfill 段（cutover < start_ms 时的 fills 补齐）条件直接为假，
+        # 不依赖其内部 pending 集合逻辑自然跳过。income 缺口已由覆盖证明拦截，
+        # 不依赖 backfill 补 income。
+        collect_start = collection_start
+        if not use_unified and cutover is not None:
+            collect_start = max(collect_start, cutover)
+        if collect_start < query_end:
+            result = await collect_window(
+                exporter, self.db, collect_start, query_end, pause_seconds=0,
+            )
+        else:
+            # 切点之后没有新鲜窗口：跳过 API 采集，构造空结果
+            result = {
+                "account_id": self.account,
+                "start_ms": collect_start, "end_ms": query_end - 1,
+                "income_events_observed": 0, "fill_events_observed": 0,
+                "backfill_windows": 0, "symbol_count": 0,
+                "live_window_complete": True, "complete": True, "gaps": [],
+            }
+
+        # 3) 末尾持仓 symbol 显式重读：也只对 [collection_start, query_end) 发 API
+        # （更早区间若未被覆盖已由覆盖证明拦截）。
+        symbols = {row['symbol'] for row in snapshot.get('inventory', [])
+                   if isinstance(row, dict) and row.get('symbol')
+                   and number(row.get('positionAmt'), 'position_quantity_missing') != 0}
         for symbol in sorted(symbols):
             # collect_window applies the seven-day API limit. Reuse it for long
             # ranges; explicit symbol-only rereads are bounded the same way here.
-            left = start
+            left = collection_start
+            if not use_unified and cutover is not None:
+                left = max(left, cutover)
             while left < query_end:
                 right = min(left + 7*24*3600*1000, query_end)
                 page = await exporter.export_fills(symbol, left, right)
                 if page.errors or not page.page_complete:
                     result['gaps'].append(f'fills:{symbol}:{left}-{right}')
                 left = right
+
         if result['gaps']:
             raise EvidenceBlocked('source_collection_incomplete')
-        result['position_symbols_covered']=sorted(symbols)
+        result['position_symbols_covered'] = sorted(symbols)
+        # 声明 [collection_start, end_ms] 由 API 完整覆盖（供 _read_source 报告覆盖门使用）。
+        # 仅经典账户生效：PM 账户 write_cursors=True 会自己推进游标，保持严格游标校验。
+        # 已知假设（后续在知识库沉淀）：尾段 API 覆盖声明对「仅出现在 execution_fact_fill、
+        # 且不在 trade_records/income 的已平仓 symbol」依赖连续采集器已落库事实，
+        # 若采集器因异常漏落会导致 coverage_gaps 误判。
+        snapshot['collection_start_ms'] = collection_start if (not use_unified and cutover is not None) else None
         return result
 
     async def _funding_publication_evidence(self,snapshot,start_ms,end_ms):
@@ -347,16 +515,41 @@ class HrsEquityService:
             additional=await fetch('SELECT * FROM trading.execution_fact_fill WHERE account_id=$1 AND symbol=$2 AND trade_time_utc>=$3 AND trade_time_utc<=$4',self.account,interval['symbol'],datetime.fromtimestamp(interval['start_ms']/1000,timezone.utc),datetime.fromtimestamp(end_ms/1000,timezone.utc))
             for row in additional:
                 if (row['symbol'],row['trade_id']) not in seen:
-                    rows.append(dict(row));seen.add((row['symbol'],row['trade_id']))
+                    rows.append(dict(row)); seen.add((row['symbol'],row['trade_id']))
         return rows
 
-    async def _opening_fill_prefixes(self,snapshot,start_ms,end_ms):
+    def _require_fill_coverage(self, cursors, bound, collection_start, symbol, error_code):
+        """私有守卫：若 [bound, collection_start) 早于 API 采集起点，用连续采集器游标证明覆盖。
+
+        两处重复守卫块（_opening_fill_prefixes / _new_coin_lifecycle）收敛于此。
+        cursors 可为 None → 内部转空列表保持 coverage_watermark 签名安全。
+        collection_start 为 None 时直接跳过（PM 账户无独立连续采集器，
+        由 HRS 自身游标保持全量历史覆盖，不收敛 API 起点）。
+        水位不足则抛 EvidenceBlocked(error_code)。
+        """
+        if collection_start is None:
+            return
+        if bound >= collection_start:
+            return
+        watermark = coverage_watermark(
+            cursors or [], self.account, bound, collection_start,
+            FILL_SOURCES, None, symbol,
+        )
+        if watermark < collection_start:
+            raise EvidenceBlocked(error_code)
+
+    async def _opening_fill_prefixes(self, snapshot, start_ms, end_ms, collection_start):
         """Prove actual zero-to-current paths, not protection-manager ownership.
 
         If the current-period stream begins with an already-open position, use
         retained exact entry identities and signed order creation times to fetch
         the necessary earlier COMPLETE fill prefix. Income credit boundaries do
         not move. A missing entry/prefix leaves the later path check blocked.
+
+        API 采集起点收敛：对每个 preperiod symbol 的 export_fills 循环只从
+        max(left, collection_start) 开始发 API；更早 [bound, collection_start) 区间
+        用 coverage_watermark 读游标水位证明覆盖，不足则抛既有
+        EvidenceBlocked('opening_fill_prefix_coverage_missing')。
         """
         if not isinstance(snapshot['inventory'],list) or not isinstance(snapshot['independent'],list):
             raise EvidenceBlocked('opening_path_inventory_missing')
@@ -372,10 +565,18 @@ class HrsEquityService:
         proofs=[]
         classic = getattr(self.api, 'use_unified_account', True) is False
         cutover = account_cutover_ms(self.account)
+        # 覆盖证明用到的游标：先 restore PM 前缀缩小 needed，再预取游标。
+        # 经典（cutover 非 None）用 cutover 作下界——bound 已 clamp >= cutover，
+        # 而 start_ms 可能比 cutover 晚很多天，会把 covered_until < start_ms 但 >= cutover 的
+        # 早期游标行过滤掉，导致水位接不上；PM 保持 start_ms（保守下界）。
         if classic and cutover is not None and needed:
             # PM may have proved an entry before this segment's source window.
             restored = await self._restore_pm_fill_prefixes(snapshot, start_ms, cutover, needed)
             needed = set(needed) - restored
+        _cursor_lower = cutover if (classic and cutover is not None) else start_ms
+        cursors = await self.db.fetch_all(
+            _CURSOR_COVERAGE_SQL, self.account, _cursor_lower,
+        ) if needed else []
         for symbol in sorted(needed):
             candidates=await self.db.fetch_all("SELECT id,account_id,strategy,symbol,order_id,side,order_type,executed_at FROM trading.trade_records WHERE symbol=$1 AND (account_id=$2 OR account_id IS NULL) AND order_type IN ('LIMIT','MARKET') AND order_id IS NOT NULL AND realized_pnl IS NULL AND executed_at<=$3 ORDER BY executed_at DESC,id DESC",symbol,self.account,datetime.fromtimestamp(start_ms/1000,timezone.utc).astimezone(SHANGHAI).replace(tzinfo=None))
             if classic:
@@ -406,16 +607,24 @@ class HrsEquityService:
                     response={key:response.get(key) for key in ('orderId','symbol','side','status','time','updateTime','executedQty','origQty','reduceOnly')},available_at=self._now())
                 proofs.append(proof)
                 bound=left;windows=[]
-                exporter=ExecutionFactExporter(self.account,self.api,_FreshSink(self.db))
+                # 若建仓起点早于 API 采集起点：先用连续采集器游标证明覆盖
+                self._require_fill_coverage(
+                    cursors, bound, collection_start, symbol,
+                    'opening_fill_prefix_coverage_missing',
+                )
+                exporter=ExecutionFactExporter(self.account,self.api,_FreshSink(self.db,write_cursors=not classic))
                 last = min(end_ms+1,cutover-1) if not classic and cutover is not None else end_ms+1
-                while left<=end_ms:
-                    right=min(left+7*24*3600*1000,last)
-                    page=await exporter.export_fills(symbol,left,right)
+                # export_fills 循环只对 [max(left, collection_start), last) 发 API；
+                # collection_start 为 None（PM 路径）时不收敛，直接从 left 开始
+                api_left = max(left, collection_start) if collection_start is not None else left
+                while api_left<=end_ms:
+                    right=min(api_left+7*24*3600*1000,last)
+                    page=await exporter.export_fills(symbol,api_left,right)
                     if page.errors or not page.page_complete:raise EvidenceBlocked('opening_fill_prefix_coverage_missing')
-                    windows.append(dict(symbol=symbol,start_ms=left,end_ms=right,page_complete=True))
+                    windows.append(dict(symbol=symbol,start_ms=api_left,end_ms=right,page_complete=True))
                     if right >= end_ms:
                         break
-                    left=right
+                    api_left=right
                 prefix=await self.db.fetch_all('SELECT * FROM trading.execution_fact_fill WHERE account_id=$1 AND symbol=$2 AND trade_time_utc>=$3 AND trade_time_utc<=$4',self.account,symbol,datetime.fromtimestamp(bound/1000,timezone.utc),datetime.fromtimestamp(end_ms/1000,timezone.utc))
                 entry_filled=sum((number(item['qty'],'opening_prefix_entry_quantity',positive=True) for item in prefix if str(item['order_id'])==identity),Decimal(0))
                 if entry_filled!=number(response['executedQty'],'opening_prefix_entry_executed'):
@@ -515,7 +724,7 @@ class HrsEquityService:
                 sources.extend(dict(table=table,row=dict(r)) for r in rows)
         return sources
 
-    async def _authenticate_order_owners(self,snapshot,start_ms,end_ms):
+    async def _authenticate_order_owners(self, snapshot, start_ms, end_ms, collection_start=None):
         fills=await self._fill_rows(self.db.fetch_all,start_ms,end_ms,snapshot)
         native=await self.db.fetch_all('SELECT account_id,symbol,order_id,strategy,executed_at FROM trading.trade_records WHERE account_id=$1 AND order_id IS NOT NULL',self.account)
         native = list(native)
@@ -634,15 +843,20 @@ class HrsEquityService:
                     proofs.append(proof)
         snapshot['authenticated_order_owners']=proofs
         if not classic:
-            await self._new_coin_lifecycle(snapshot,start_ms,end_ms,native,proofs)
+            await self._new_coin_lifecycle(snapshot, start_ms, end_ms, native, proofs, collection_start)
 
-    async def _new_coin_lifecycle(self,snapshot,start_ms,end_ms,native,proofs):
+    async def _new_coin_lifecycle(self, snapshot, start_ms, end_ms, native, proofs, collection_start=None):
         """Extend fill proof only; current-allocation income starts unchanged.
 
         Exact retained new_coin entry identity + signed order establishes its
         owner. Complete fills from its actual creation time and current account
         inventory establish a zero lower bound. Only authenticated reduce-only
         closes of the unique owned position may inherit that owner.
+
+        API 采集起点收敛：对每个 new_coin symbol 的 export_fills 循环只从
+        max(left, collection_start) 开始发 API；更早 [bound, collection_start) 用
+        coverage_watermark 读游标水位证明覆盖，不足则抛既有
+        EvidenceBlocked('legacy_lifecycle_fill_collection_incomplete')。
         """
         if not all(key in snapshot for key in ('inventory','independent')):
             return
@@ -655,6 +869,17 @@ class HrsEquityService:
         if not table or not table['name']:
             return
         sources=await self.db.fetch_all("SELECT id,order_id,symbol,strategy,side,type,quantity,status,created_at FROM new_coin.orders WHERE symbol=ANY($1::text[]) AND strategy='new_coin'",sorted(missing))
+        # 若有 symbol 需要覆盖早于 collection_start 的区间，提前读一次游标（共享）
+        classic = getattr(self.api, 'use_unified_account', True) is False
+        cutover = account_cutover_ms(self.account)
+        cursors = None
+        if collection_start is not None:
+            # 经典（cutover 非 None）用 cutover 下界，PM 保持 start_ms——
+            # bound 已 clamp >= cutover，start_ms 可能比 cutover 晚很多天导致游标行被过滤
+            _cursor_lower = cutover if (classic and cutover is not None) else start_ms
+            cursors = await self.db.fetch_all(
+                _CURSOR_COVERAGE_SQL, self.account, _cursor_lower,
+            )
         for symbol in sorted({row['symbol'] for row in sources}):
             entries=[]
             for row in sources:
@@ -677,19 +902,26 @@ class HrsEquityService:
             if left>end_ms:
                 raise EvidenceBlocked('legacy_entry_after_observation')
             bound=left
-            exporter=ExecutionFactExporter(self.account,self.api,_FreshSink(self.db))
+            # 若建仓起点早于 API 采集起点：先用连续采集器游标证明覆盖
+            if collection_start is not None:
+                self._require_fill_coverage(
+                    cursors, bound, collection_start, symbol,
+                    'legacy_lifecycle_fill_collection_incomplete',
+                )
+            exporter=ExecutionFactExporter(self.account,self.api,_FreshSink(self.db,write_cursors=not classic))
             coverage=[]
-            cutover = account_cutover_ms(self.account)
             last = min(end_ms+1,cutover-1) if cutover is not None else end_ms+1
-            while left<=end_ms:
-                right=min(left+7*24*3600*1000,last)
-                result=await exporter.export_fills(symbol,left,right)
+            # export_fills 循环只对 [max(left, collection_start), last) 发 API
+            api_left = max(left, collection_start) if collection_start is not None else left
+            while api_left<=end_ms:
+                right=min(api_left+7*24*3600*1000,last)
+                result=await exporter.export_fills(symbol,api_left,right)
                 if result.errors or not result.page_complete:
                     raise EvidenceBlocked('legacy_lifecycle_fill_collection_incomplete')
-                coverage.append(dict(symbol=symbol,start_ms=left,end_ms=right,page_complete=True))
+                coverage.append(dict(symbol=symbol,start_ms=api_left,end_ms=right,page_complete=True))
                 if right >= end_ms:
                     break
-                left=right
+                api_left=right
             interval_fills=[dict(row) for row in await self.db.fetch_all('SELECT * FROM trading.execution_fact_fill WHERE account_id=$1 AND symbol=$2 AND trade_time_utc>=$3 AND trade_time_utc<=$4',self.account,symbol,datetime.fromtimestamp(bound/1000,timezone.utc),datetime.fromtimestamp(end_ms/1000,timezone.utc))]
             for entry in entries:
                 actual=sum((number(row['qty'],'legacy_entry_fill_quantity',positive=True) for row in interval_fills if str(row['order_id'])==entry['order_id']),Decimal(0))
@@ -964,7 +1196,8 @@ class HrsEquityService:
             if sorted(expected,key=lambda row:row['id'])!=sorted(actual,key=lambda row:row['id']) or not expected:
                 raise EvidenceBlocked('authenticated_condition_source_changed')
         report = await read_monthly_economic_report(_SnapshotDB(connection,snapshot.get('authenticated_order_owners',())), self.account, snapshot.get('income_start_ms',start_ms), end_ms + 1,
-                                                   include_reviewed_overrides=False)
+                                                   include_reviewed_overrides=False,
+                                                   proven_tail_start_ms=snapshot.get('collection_start_ms'))
         fills=await self._fill_rows(connection.fetch,start_ms,end_ms,snapshot)
         pm_rows = {}
         for fill in fills:
@@ -1356,7 +1589,8 @@ class HrsEquityService:
         fills = [row for row in fills if flat < row['trade_time_utc'] <= as_of]
         reader = _SnapshotDB(connection,snapshot.get('authenticated_order_owners',()))
         current_report = await read_monthly_economic_report(reader,self.account,int(flat.timestamp()*1000),end_ms+1,
-            include_reviewed_overrides=False,include_derived_attribution=True)
+            include_reviewed_overrides=False,include_derived_attribution=True,
+            proven_tail_start_ms=snapshot.get('collection_start_ms'))
         complete = (current_report.get('account_coverage_complete') is True
                     and not current_report.get('coverage_gaps') and not current_report.get('missing_income_fills'))
         physical={row['symbol']:number(row['positionAmt'],'owner_path_inventory') for row in snapshot['inventory'] if number(row['positionAmt'],'owner_path_inventory')!=0}
@@ -1829,9 +2063,22 @@ class HrsEquityService:
                 if acceptance is not None:
                     start_ms=int(acceptance.classic_flat_at.timestamp()*1000)
                     snapshot['current_path_from']=acceptance.classic_flat_at
-                collection=await self._collect(start_ms,end_ms,snapshot)
-                await self._opening_fill_prefixes(snapshot,start_ms,end_ms)
-                await self._authenticate_order_owners(snapshot,start_ms,end_ms)
+                # 账本起点 start_ms 不变；API 采集起点 collection_start：
+                # - 经典账户（cutover 非 None）：收敛到近期新鲜窗口，窗口前依赖游标覆盖证明
+                # - PM 账户（无 cutover）：保持全量从 start_ms 开始，且下游守卫用 collection_start=None 跳过
+                cutover = account_cutover_ms(self.account)
+                if cutover is not None:
+                    # 经典账户：收敛到新鲜窗口 + 传非 None 给下游（启用覆盖守卫）
+                    collection_start = max(start_ms, end_ms - self.fresh_window_ms)
+                    _downstream_collection_start = collection_start
+                else:
+                    # PM 账户：HRS 自己就是唯一游标写者，无连续采集器，
+                    # 下游覆盖守卫和 api_left 收敛必须被跳过，恢复全量旧行为
+                    collection_start = start_ms
+                    _downstream_collection_start = None
+                collection=await self._collect(start_ms, collection_start, end_ms, snapshot)
+                await self._opening_fill_prefixes(snapshot, start_ms, end_ms, _downstream_collection_start)
+                await self._authenticate_order_owners(snapshot, start_ms, end_ms, _downstream_collection_start)
                 await self._funding_publication_evidence(snapshot,start_ms if acceptance is not None else snapshot['income_start_ms'],end_ms)
                 await self._historical_marks(bootstrap,snapshot)
                 async with self._locked() as connection:

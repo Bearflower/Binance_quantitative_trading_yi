@@ -53,3 +53,13 @@
 - 证据表增速降至约 0.4G/天，14G 余量约可支撑 30+ 天；到期前需决定“归档+保留”或扩盘。
 - 观察 ai-tuner 是否仍有 OOM 重启；如仍发生，再评估 swap/zram 或进一步限流。
 - `-1021`、`-1003` 属瞬时/共享 IP 限流，本次不修改交易逻辑，继续由重试与预算等待兜底。
+
+---
+
+## 2026-12-09 后续
+
+> 本节为后续注记，不修改上文原文。
+
+- **HRS `-1003` 告警噪声进入独立治理**：上文 §根因 3 记录的「共享 IP 权重 ≥1800 时主动等待、超 75s 保留缺口，属设计内限流保护」已由 [HRS 历史读取预算告警治理](../plans/2026-12-09-hrs-history-budget-alert-governance.md) 处理：账本起点与 API 采集起点解耦（经典账户收敛到 `HRS_EQUITY_FRESH_WINDOW_MINUTES` 新鲜窗口，更早历史用 `execution_fact_cursor` 覆盖证明 fail-closed）、删除两层 75s `wait_for` 套娃、本地 -1003 转 `HrsLocalBudgetExhausted(retryable=False)`（info、不重试）、签名 GET 连接建立后重签。**当前 A/B/C 已实现，84 passed / 75 skipped，未部署/未 push**，后续复查见 [问题条目](../knowledge/issues/Binance_quantitative_trading-20261209-hrs-history-budget-alert-governance.md)。
+- **`scan_boundary_timeout`**：上文记录的 120s 超时（内存/swap 抖动期间权益刷新超时）本轮**未优化 DB 顺序扫描**，仍按 `expected_source_failure` 处理，登记为遗留。
+- **`-1021`**：本轮重签只覆盖「连接建立后重签 timestamp/signature」，不扩大 recvWindow、不缓存身份；瞬时建连抖动仍由重试兜底。

@@ -253,18 +253,30 @@ def build_economic_report(
 
 def coverage_gaps(
     cursors: Iterable[dict], account_id: str, start_ms: int, end_ms: int,
-    symbols: set[str],
+    symbols: set[str], *, proven_tail_start_ms: int | None = None,
 ) -> list[str]:
-    """证明所需收入类型及相关币种成交窗口被完整游标连续覆盖。"""
+    """证明所需收入类型及相关币种成交窗口被完整游标连续覆盖。
+
+    proven_tail_start_ms 声明 [proven_tail_start_ms, end_ms) 已由 API 完整覆盖：
+    - proof_end = min(end_ms, max(start_ms, proven_tail_start_ms or start_ms))
+    - 对 income 用 income_windows(start_ms, proof_end)，对 fills 用 start_ms → proof_end
+    - 若 proof_end <= start_ms 则无 required，返回 []（整窗由 API 覆盖）
+
+    默认 proven_tail_start_ms=None 时行为完全不变。
+    """
     if start_ms >= end_ms:
         raise ValueError("时间窗口无效")
+    proof_end = end_ms if proven_tail_start_ms is None \
+        else max(start_ms, min(end_ms, proven_tail_start_ms))
+    if proof_end <= start_ms:
+        return []
     rows = list(cursors)
     required = [
-        (INCOME_SOURCES, kind, None, f"income:{kind}", left) for kind, left in income_windows(start_ms,end_ms)
+        (INCOME_SOURCES, kind, None, f"income:{kind}", left) for kind, left in income_windows(start_ms, proof_end)
     ] + [(FILL_SOURCES, None, sym, f"fills:{sym}", start_ms) for sym in sorted(symbols)]
     return [
         label for sources, kind, symbol, label, left in required
-        if coverage_watermark(rows, account_id, left, end_ms, sources, kind, symbol) < end_ms
+        if coverage_watermark(rows, account_id, left, proof_end, sources, kind, symbol) < proof_end
     ]
 
 

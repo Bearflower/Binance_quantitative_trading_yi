@@ -79,17 +79,40 @@ async def test_history_queue_never_blocks_getorder_account_cancel_or_reducing_po
 
 
 @pytest.mark.asyncio
-async def test_history_public_operation_timeout_does_not_reset_for_retries(monkeypatch):
-    from strategies.hrs import historical_read_budget as mod
-    client=HrsBinanceClient('a','s',use_unified_account=False)
-    monkeypatch.setattr(mod,'MAX_WAIT_SECONDS',.01)
-    calls=[]
-    async def retrying(self,*args,**kwargs):
-        calls.append(1);await asyncio.sleep(.1)
-    monkeypatch.setattr(BinanceClient,'_request',retrying)
-    with pytest.raises(BinanceAPIError,match='budget'):
-        await client._request('GET','/fapi/v1/income')
-    assert calls==[1]
+async def test_request_once_routes_local_budget_exhaustion_to_non_retryable_error(monkeypatch):
+    """架构 B 项：_request 不再包 wait_for，本地预算耗尽直接转 HrsLocalBudgetExhausted(retryable=False)。
+
+    验证点：
+    1. client._request 直接透传到 super()._request，无 wait_for 包裹（monkeypatch 断言调用记录）。
+    2. _request_once → _admitted_history 中 budget 立即耗尽时抛 HrsLocalBudgetExhausted。
+    """
+    from strategies.hrs.api_client import HrsLocalBudgetExhausted
+
+    client = HrsBinanceClient('a', 's', use_unified_account=False)
+    b, _ = budget()
+    monkeypatch.setattr(client, 'historical_budget', lambda _: b)
+
+    # --- 断言 1：_request 对历史请求直接透传到基类，无 wait_for 包裹 ---
+    calls = []
+
+    async def fake_super_request(self, method, endpoint, params=None, signed=True, **kwargs):
+        calls.append((method, endpoint, params, signed, kwargs))
+        raise HrsLocalBudgetExhausted('budget exhausted (local)')
+
+    monkeypatch.setattr(BinanceClient, '_request', fake_super_request)
+    b.blocked_until = 1e18  # 让 budget 立即耗尽
+    # _request 对 signed GET /fapi/v1/income 应直接调用 super()._request
+    with pytest.raises(HrsLocalBudgetExhausted):
+        await client._request('GET', '/fapi/v1/income', signed=True)
+    assert len(calls) == 1 and calls[0][:2] == ('GET', '/fapi/v1/income'), \
+        '_request 应直接透传到 super()._request'
+
+    # --- 断言 2：_request_once 走 budget 路径时本地耗尽转 HrsLocalBudgetExhausted ---
+    b.blocked_until = 1e18
+    with pytest.raises(BinanceAPIError, match='budget') as exc_info:
+        await client._request_once('GET', '/fapi/v1/income')
+    assert isinstance(exc_info.value, HrsLocalBudgetExhausted)
+    assert exc_info.value.retryable is False
 
 
 @pytest.mark.asyncio

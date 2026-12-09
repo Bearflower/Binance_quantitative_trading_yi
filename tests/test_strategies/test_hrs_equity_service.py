@@ -213,7 +213,7 @@ async def test_income_exactly_at_valuation_millisecond_is_not_omitted(setup):
     async with pool.acquire() as c:
         await c.execute("INSERT INTO trading.trade_records(account_id,symbol,order_id,strategy,side,status,order_type,executed_at) VALUES ($1,'BTCUSDT','10','hrs','BUY','NEW','LIMIT',$2)",account,clock[0].replace(tzinfo=None))
     snapshot=await service._capture()
-    await service._collect(int(T.timestamp()*1000),ms,snapshot)
+    await service._collect(int(T.timestamp()*1000), int(T.timestamp()*1000), ms, snapshot)
     async with service._locked() as c:
         report,*_=await service._read_source(c,int(T.timestamp()*1000),ms,snapshot)
     assert any(row['income_type']=='COMMISSION' and row['amount']=='-1.00000000' for row in report['events'])
@@ -777,7 +777,7 @@ async def test_formal_gate_does_not_promote_manual_initialization_without_source
         await c.execute("INSERT INTO trading.reviewed_income_attribution(account_id,income_type,tran_id,strategy,symbol,income,asset,event_time_utc,evidence,reviewed_by) VALUES($1,'FUNDING_FEE',300,'hrs','BTCUSDT',-1,'USDT',$2,$3::jsonb,'user_manual_initialization')",account,T,json.dumps(dict(source='manual_workbook_initialization',evidence_status='not_provided',evidence_ref='')))
     try:
         snapshot=await service._capture()
-        await service._collect(ms-1,ms,snapshot)
+        await service._collect(ms-1, ms-1, ms, snapshot)
         async with service._locked() as c:
             report,*_=await service._read_source(c,ms-1,ms,snapshot)
         assert report['events'][0]['strategy'] is None
@@ -1060,7 +1060,7 @@ async def _approve_history_for_existing_segment(setup, monkeypatch, *, latched=F
             row=await c.fetchrow("SELECT id,entries FROM public.capital_allocation WHERE status='active' ORDER BY id DESC LIMIT 1")
             payload.update(allocation_anchor_id=row['id'],allocation_anchor_entries_sha256=entries_digest(row['entries']))
         await c.execute('INSERT INTO trading.historical_risk_acceptance(account_id,revision,payload,receipt_sha256) VALUES($1,1,$2::jsonb,$3)',account,json.dumps(payload),acceptance_digest(payload))
-    await service._collect(cut,int(flat.timestamp()*1000),{'inventory':[]})
+    await service._collect(cut, cut, int(flat.timestamp()*1000), {'inventory':[]})
     return old,payload
 
 
