@@ -24,6 +24,7 @@ GitHub Actions 部署流程的 `🚀 SSH 服务器部署`（deploy job）在固�
 - 调用链：由 `cutover_income_timer.py` 的 `resume(folder, args.sha)`（第 135 行）经 `subprocess.run([...], check=True)`（第 94 行）发起调用。
 - 报错：`reconciliation failed: 经典实盘交易缺少账户身份、切点或数据库`。
 - 失败前日志：`{"scope": "all", "changes": [], "applied": false}`；随后为数据库管理器初始化；币安客户端 `base_url=https://fapi.binance.com testnet=False use_unified_account=False`；结束于 `数据库连接池已关闭`。
+- 同一步骤的第二种入口失败（Run `48208026843` / `47c98791`）：`ValueError: 运行中 HRS 的实际构建版本或镜像摘要未核对`，抛出于 `cutover_income_timer.py:90`。服务器实测运行中 `trading_system-hrs` 的 `HRS_IMAGE_REVISION=aab546ecf4a052f5c9aa47889ac24ead45ed2781`，镜像 `GIT_SHA=aab546ec`、`DEPLOY_ID=00012F01`，与本次部署 SHA `47c98791` 不一致。
 
 ## 复现范围
 
@@ -35,6 +36,7 @@ GitHub Actions 部署流程的 `🚀 SSH 服务器部署`（deploy job）在固�
 | `48199684771` | `423dc4ba` | 2026-12-09 01:10:20Z |
 | `48203132489` | `355abb24` | — |
 | `48206343480` | `f8abe7ad` | — |
+| `48208026843` | `47c98791` | 2026-12-09 02:00:20Z（报错不同：HRS 构建版本/镜像摘要未核对） |
 
 （`48206503352`/`aab546ec` 的 deploy 另有独立失败点：新增步骤「同步宿主巡检脚本」的 heredoc 未闭合致 exit 2，已在远程部署脚本之前中断，该提交改动未部署；其后由 `47c98791` 修复该 CI 语法错误，两者性质不同，不并入本条目根因。）
 
@@ -51,10 +53,11 @@ GitHub Actions 部署流程的 `🚀 SSH 服务器部署`（deploy job）在固�
 - 核对账户切换 cutover 标记、账户身份、数据库在宿主 `.deploy_tmp/account-mode-*` 与运行环境中是否就绪。
 - 评估 `resume` 在缺失前置（账户身份/切点/数据库）时是否应跳过并显式告警，而非 `check=True` fail-closed。
 - 确认该固定发布步骤是否每次 full 模式都应执行，抑或可按账户状态条件化跳过。
+- **新证据（`47c98791`）**：`resume` 第 88–90 行要求运行中 HRS 容器的 `HRS_IMAGE_REVISION` 必须等于本次部署完整 SHA，且镜像只有唯一 GHCR RepoDigest；当前 HRS 仍为 `aab546ec`，增量/并发构建未把 HRS 重建到本次 SHA → 校验失败。需确认该校验应绑定「本次部署 SHA」还是「HRS 实际镜像 SHA」。
 
 ## 状态说明
 
-未解决，待单独立项；不属于 2026-12-09 巡检误报修复范围。本条仅做证据归档与复现范围登记，不声称已定位根因或已修复。
+未解决，待单独立项；不属于 2026-12-09 巡检误报修复范围。已观察到同一固定发布步骤的两种入口失败——账户身份/切点/数据库前置缺失，以及运行中 HRS 构建版本/镜像摘要与部署 SHA 不一致；本条仅做证据归档与复现范围登记，不声称已定位根因或已修复。
 
 ## 来源
 

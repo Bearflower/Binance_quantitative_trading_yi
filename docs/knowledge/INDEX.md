@@ -4,7 +4,7 @@
 
 2026-12-09 增量补充（AI Tuner 告警噪音）：新增[问题条目](issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md)（遗留 PM 游标致切点前成交反复告警 + 本地预算让路被当可重试错误记 error）与[决策条目](decisions/Binance_quantitative_trading-20261209-local-budget-yield-retryable-false.md)（本地让路子类 `retryable=False` 契约），并追加[当日变更](changelog/2026-12-09.md)段落；相关 5 个测试文件本机复测 132 passed；**已于 `355abb24` 发布（Run 48203132489）**，容器 `GIT_SHA=355abb24` 已落地，`gap_rows=0`、重启后 0 error/0 warning；deploy job 受既有 `income-attribution` 步骤失败影响（非本次引入）；本轮未重跑全库巡检，条目统计仅按本次实际新增量 +1 问题 / +1 决策修正，未重算历史存量。
 
-2026-12-09 增量补充（部署跟踪）：新增[问题条目](issues/Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker.md)（部署固定发布步骤 `income-attribution` 失败致 deploy job 恒红，未解决待单独立项），并追加[当日变更](changelog/2026-12-09.md)「部署跟踪与遗留」段落；本轮登记 4 个 deploy 失败 Run（`48038466867` / `48199684771` / `48203132489` / `48206343480`）与 `aab546ec` 的 heredoc 独立失败（已由 `47c98791` 修复）；Run `48208026843`（`47c98791`）归档时仍在运行，结果未定，未记为通过；条目统计仅按本次实际新增 +1 问题。
+2026-12-09 增量补充（部署跟踪）：新增[问题条目](issues/Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker.md)（部署固定发布步骤 `income-attribution` 失败致 deploy job 恒红，未解决待单独立项），并追加[当日变更](changelog/2026-12-09.md)「部署跟踪与遗留」段落；本轮登记 4 个 deploy 失败 Run（`48038466867` / `48199684771` / `48203132489` / `48206343480`）与 `aab546ec` 的 heredoc 独立失败（已由 `47c98791` 修复）；Run `48208026843`（`47c98791`）deploy job 仍红，报「运行中 HRS 的实际构建版本或镜像摘要未核对」（运行中 HRS 为 `aab546ec`，与部署 SHA `47c98791` 不一致），与账户身份前置同属该固定发布步骤；条目统计仅按本次实际新增 +1 问题。
 
 2026-12-08 磁盘/内存告警处置：新增[服务器告警处置报告](../reports/2026-12-08-server-alert-remediation.md)，记录磁盘清理、ai-tuner cgroup OOM、HRS 咨询锁竞争与巡检无害日志过滤；未新增知识条目，未重跑全库巡检。
 
