@@ -777,3 +777,4 @@ reconciler:
   state_table: "pnl_reconcile_state"   # 校准进度表名（记录 last_reconciled_ts）
   excluded_strategies:                 # 不参与校准的策略名称（grid 数据在独立表）
     - "网格交易策略"
+  no_owner_grace_minutes: 1440         # 无保护单归属的成交在此时长内仍按待核实告警，超过则按人工平仓降级为 info（分钟）

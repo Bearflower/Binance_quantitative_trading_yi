@@ -23,6 +23,18 @@ from shared import binance_api
 from shared.binance_api import BinanceAPIError, BinanceClient
 from shared.readonly_client import ReadOnlyBinanceClient
 
+
+class BudgetYieldError(BinanceAPIError):
+    """本地预算让路异常：请求等待超时，选择保留数据缺口、等待下次采样重试。
+
+    这是 AI 采样侧主动放弃，不属于交易所真实故障；
+    重试装饰器应识别其 ``retryable = False`` 属性，不重试、不记 error。
+    真实交易所返回的 -1003 仍按既有语义重试（本异常不会沿那条路径抛出）。
+    """
+
+    retryable = False
+
+
 logger = structlog.get_logger(__name__)
 # Operational headroom, not an investment/risk acceptance threshold. The incident
 # reported a 2400/min IP limit. Pause AI at 1800, leaving room for trading clients.
@@ -119,7 +131,7 @@ class RequestBudget:
 
     def _check_deadline(self, deadline, wait=0):
         if self.clock() + wait >= deadline:
-            raise BinanceAPIError(-1003, 'AI 请求预算等待超时；保留数据缺口，下次采样重试')
+            raise BudgetYieldError(-1003, 'AI 请求预算等待超时；保留数据缺口，下次采样重试')
 
     @asynccontextmanager
     async def slot(self, url):

@@ -90,6 +90,17 @@ def retry_on_failure(
                 try:
                     return await func(*args, **kwargs)
                 except exceptions as e:
+                    # 本地主动让路（如 AI 请求预算等待超时），异常自带 retryable=False 标记
+                    # 保持 info 级别便于观察数据缺口但不算告警，立即抛出不重试
+                    if getattr(e, 'retryable', True) is False:
+                        logger.info(
+                            "本地主动放弃，不重试直接抛出",
+                            function=func.__name__,
+                            error=str(e) or f"{type(e).__name__}()",
+                            error_type=type(e).__name__
+                        )
+                        raise
+
                     # 不可重试的 Binance 错误码，立即抛出不重试
                     if non_retryable_codes and hasattr(e, 'code') and getattr(e, 'code') in non_retryable_codes:
                         code = getattr(e, 'code')

@@ -28,6 +28,7 @@ from shared.accounting.published_report import read_published_report
 from shared.new_coin_recovery_evidence import owned_recovery_reduction_algos, verify_tp1_tail
 from shared.condition_orders import classic_owned_algos
 from shared.trade_logger import TradeLogger
+from shared.binance_api import BinanceAPIError
 
 
 def atomic_report(path: Path, value: dict):
@@ -108,11 +109,13 @@ class EvidenceJobs:
                                                 timeout=CLASSIC_SAMPLE_TIMEOUT_SECONDS)
             except Exception as exc:
                 result = classic_budget_block(budget['account_id'])
+                family = ('BinanceAPIError' if isinstance(exc, BinanceAPIError)
+                          else type(exc).__name__)
                 result.update(status='SAFETY_REVIEW' if previous.get('known_breach') else 'BLOCKED_DATA',
                     account_id=budget['account_id'], account_mode='classic', as_of_ms=None,
                     known_breach=previous.get('known_breach'), limit_ratio='0.05',
                     max_drawdown_ratio=previous.get('max_drawdown_ratio'),
-                    reasons=['classic_risk_collection_failed:'+type(exc).__name__])
+                    reasons=['classic_risk_collection_failed:' + family])
                 # Preserve a safe classifier, never signed URLs or raw messages.
                 if type(getattr(exc, 'code', None)) is int:
                     result['collection_error_code'] = exc.code

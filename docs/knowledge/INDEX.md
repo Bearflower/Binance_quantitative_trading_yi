@@ -1,6 +1,8 @@
 # Binance_quantitative_trading 知识库索引
 
-2026-12-09 增量补充：execution-facts 采集器健康心跳被巡检误判为 error 修复，记录[当日变更](changelog/2026-12-09.md)与[问题条目](issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md)；仅改分级器，宿主已同步/容器未重建、未 push，24h 回归 error 1669→33；本轮未重跑全库巡检。
+2026-12-09 增量补充：execution-facts 采集器健康心跳被巡检误判为 error 修复，记录[当日变更](changelog/2026-12-09.md)与[问题条目](issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md)；已推送 main 并完成镜像重建（Run 48199684771，deploy job 因既有 income-attribution 固定发布步骤失败而标红，非本次引入），24h 回归 error 1669→33；本轮未重跑全库巡检。
+
+2026-12-09 增量补充（AI Tuner 告警噪音）：新增[问题条目](issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md)（遗留 PM 游标致切点前成交反复告警 + 本地预算让路被当可重试错误记 error）与[决策条目](decisions/Binance_quantitative_trading-20261209-local-budget-yield-retryable-false.md)（本地让路子类 `retryable=False` 契约），并追加[当日变更](changelog/2026-12-09.md)段落；相关 5 个测试文件本机复测 132 passed，**未 push、未部署**，生产效果待上线复测；本轮未重跑全库巡检，条目统计仅按本次实际新增量 +1 问题 / +1 决策修正，未重算历史存量。
 
 2026-12-08 磁盘/内存告警处置：新增[服务器告警处置报告](../reports/2026-12-08-server-alert-remediation.md)，记录磁盘清理、ai-tuner cgroup OOM、HRS 咨询锁竞争与巡检无害日志过滤；未新增知识条目，未重跑全库巡检。
 
@@ -24,7 +26,7 @@
 2026-11-28 09:24 增量盘点：上述清单两表 14 行去重／拆分后为 [12 项独立待办](../reports/binance-open-items-progress-2026-11-28.md)。现场只读复核已纠正网格、新币、AI、年度看板和磁盘的旧时点表述；未将自然周期或缺失原始历史标为完成。
 2026-11-28 缩量试跑归档补充：新增逐信号与权益证据决策、HRS 旧影子队列覆盖正式信号问题各一条。后续状态见[统一接手清单](../reports/binance-open-items-handoff-2026-11-28.md)。本轮核验新增条目与来源。
 2026-11-28 本对话知识筛选：补入 1 条历史导出口径 issue 与 1 条人工归属证据分层 decision；只核对已存档报告和代码，不重跑生产查询或全库巡检。
-条目统计: 问题 57 / 决策 21 / 变更日志累计 15
+条目统计: 问题 58 / 决策 22 / 变更日志累计 15（2026-12-09 AI Tuner 告警噪音：按实际新增 +1 问题 / +1 决策；变更日志文件未新增，2026-12-09.md 已存在；历史存量与目录实数差异未在本轮重算）
 
 ## 历史巡检状态汇总（原增量口径，非当前全库状态）
 | 状态   | 数量 | 判定规则              |
@@ -50,7 +52,8 @@
 ## 问题模式库
 | ID | 标题 | 标签 | 日期 | 状态 |
 |----|------|------|------|------|
-| [Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive](./issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md) | execution-facts 采集器健康心跳被巡检误判为 error | 巡检,日志分级,误报,ai_tuner | 2026-12-09 | 已修复并本地提交，宿主已同步/未重建容器 |
+| [Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit](./issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md) | ai-tuner 两类告警噪音：遗留 PM 游标致切点前成交反复告警 + 本地预算让路被当可重试错误记 error | bug,ai_tuner,告警分级,游标口径,重试语义,对账 | 2026-12-09 | 待复查（已修复未 push/未部署） |
+| [Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive](./issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md) | execution-facts 采集器健康心跳被巡检误判为 error | 巡检,日志分级,误报,ai_tuner | 2026-12-09 | 已修复并发布（Run 48199684771），deploy job 因既有步骤红 |
 | [Binance_quantitative_trading-20261128-hrs-shadow-overwrote-standard-signal](./issues/Binance_quantitative_trading-20261128-hrs-shadow-overwrote-standard-signal.md) | HRS 同币同向半 EMM 在旧执行队列覆盖正式信号 | HRS,半 EMM,信号终态 | 2026-11-28 | 已修复并发布 |
 | [Binance_quantitative_trading-20261128-derived-attribution-export-omission](./issues/Binance_quantitative_trading-20261128-derived-attribution-export-omission.md) | 待认领清单漏读派生归属层，误列已归属收入 | 账本,归属,报表口径,导出 | 2026-11-28 | 已解决 |
 | [Binance_quantitative_trading-20261128-profit-reminder-cutover-anchors-missing](./issues/Binance_quantitative_trading-20261128-profit-reminder-cutover-anchors-missing.md) | 利润提取提醒缺少 PM 期末和 Classic 期初真实双锚点 | 历史证据,AI,利润提醒 | 2026-11-28 | 报错已修，建议功能待凭据 |
@@ -111,6 +114,7 @@
 ## 决策记录
 | ID | 标题 | 日期 | 状态 | 替代入口 |
 |----|------|------|------|----------|
+| [Binance_quantitative_trading-20261209-local-budget-yield-retryable-false](./decisions/Binance_quantitative_trading-20261209-local-budget-yield-retryable-false.md) | 本地主动让路异常继承 BinanceAPIError 并声明 retryable=False，重试装饰器按属性跳过重试 | 2026-12-09 | 已采纳 | — |
 | [Binance_quantitative_trading-20261128-trial-evidence-provenance](./decisions/Binance_quantitative_trading-20261128-trial-evidence-provenance.md) | 缩量试跑按交易证据与权益来源分层验收 | 2026-11-28 | 已采纳 | [统一接手清单](../reports/binance-open-items-handoff-2026-11-28.md) |
 | [Binance_quantitative_trading-20261128-owner-attestation-provenance](./decisions/Binance_quantitative_trading-20261128-owner-attestation-provenance.md) | 人工策略归属按账户所有者声明留痕并区分独立证明 | 2026-11-28 | 已采纳 | [历史收入复核记录](../reports/historical-income-owner-confirmation-2026-11-20.md) |
 | [Binance_quantitative_trading-20261128-release-acceptance-archive-boundary](./decisions/Binance_quantitative_trading-20261128-release-acceptance-archive-boundary.md) | 生产工程验收、自然周期与历史证据分别归档 | 2026-11-28 | 已采纳；接手清单持续跟踪 | [统一接手清单](../reports/binance-open-items-handoff-2026-11-28.md) |

@@ -596,3 +596,30 @@ async def test_attribution_policy_change_restarts_pinned_capture_once(tmp_path,m
     result=await obj._capture_classic_risk(obj.budget)
     assert result['status']=='VERIFIED_WITH_ACCEPTED_HISTORY' and reconcile.await_count==2
     collect.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_classic_budget_yield_error_is_classified_as_binance_api_error(tmp_path, monkeypatch):
+    """BudgetYieldError 是 BinanceAPIError 子类，应归类为 BinanceAPIError 以便 transient_failure 白名单命中。"""
+    from ai_tuner.engine.request_budget import BudgetYieldError
+    from ai_tuner.monitor import risk_incidents
+
+    obj = job(tmp_path)
+    obj.classic = True
+    obj._classic_policy = SimpleNamespace(receipt_sha256='a' * 64)
+    monkeypatch.setattr(obj, 'latest_risk', lambda: dict(known_breach=None, max_drawdown_ratio='0.05'))
+
+    # 让 _capture_classic_risk 抛 BudgetYieldError(-1003, ...)
+    async def boom(*_a, **_kw):
+        raise BudgetYieldError(-1003, 'AI 请求预算等待超时')
+    monkeypatch.setattr(obj, '_capture_classic_risk', boom)
+
+    result = await obj.sample_risk()
+
+    # 关键断言：reason 应归类为 BinanceAPIError（异常族）而非 BudgetYieldError（具体类）
+    assert result['status'] == 'BLOCKED_DATA'
+    assert result['reasons'] == ['classic_risk_collection_failed:BinanceAPIError']
+    # collection_error_code 仍保留 -1003（BudgetYieldError.code）
+    assert result['collection_error_code'] == -1003
+    # transient_failure 白名单应命中
+    assert risk_incidents.transient_failure(result) is True

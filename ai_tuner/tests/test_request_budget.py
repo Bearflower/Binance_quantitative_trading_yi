@@ -434,3 +434,34 @@ async def test_get_redirect_without_query_cannot_forward_api_key_to_other_origin
         with pytest.raises(ValueError):await client._request_once('GET','/source',signed=signed)
         assert received==[]
     finally:await client.close();await r1.cleanup();await r2.cleanup()
+
+
+def test_check_deadline_raises_budget_yield_error_with_retryable_false():
+    """_check_deadline 抛出的是 BudgetYieldError（BinanceAPIError 子类），retryable=False。"""
+    m = load()
+    b, clock = budget(m)
+    # 把 deadline 设为当前时间，立即触发超时
+    deadline = clock.monotonic()
+    with pytest.raises(m.BudgetYieldError) as caught:
+        b._check_deadline(deadline)
+    exc = caught.value
+    # 必须同时是 BinanceAPIError 和 BudgetYieldError
+    assert isinstance(exc, m.BinanceAPIError)
+    assert isinstance(exc, m.BudgetYieldError)
+    # 错误码和消息保持不变
+    assert exc.code == -1003
+    assert '预算等待超时' in str(exc)
+    # 关键：retryable=False，重试装饰器应识别为不可重试
+    assert getattr(exc, 'retryable', True) is False
+
+
+@pytest.mark.asyncio
+async def test_admit_deadline_raises_budget_yield_error():
+    """完整 admit 流程触发的超时也应抛出 BudgetYieldError。"""
+    m = load()
+    b, clock = budget(m)
+    b.observe(418, {'Retry-After': '600'})
+    with pytest.raises(m.BudgetYieldError) as caught:
+        await b.admit()
+    assert caught.value.code == -1003
+    assert getattr(caught.value, 'retryable', True) is False

@@ -90,6 +90,12 @@ class IncomeReconciler:
         self.fact_wait_minutes = int(self.cfg.get("fact_wait_minutes", 90))
         if self.fact_wait_minutes <= 0:
             raise ValueError("fact_wait_minutes must be positive")
+        # 无保护单归属的成交宽限期（分钟）：owners 为空时，成交年龄小于此值按
+        # "保护单记录延迟写入"处理（ProtectiveOrderPending），超过则按人工平仓
+        # 静默（NoEligibleProtectiveOrder）。默认 1440 分钟 = 24 小时。
+        self.no_owner_grace_minutes = int(self.cfg.get("no_owner_grace_minutes", 1440))
+        if self.no_owner_grace_minutes <= 0:
+            raise ValueError("no_owner_grace_minutes must be positive")
         self.account_id = self.cfg.get("account_id") or os.environ.get("TRADE_ACCOUNT_ID", "default")
         self.pm = getattr(binance_client, "use_unified_account", True) is not False
         self.cutover = account_cutover_ms(self.account_id)

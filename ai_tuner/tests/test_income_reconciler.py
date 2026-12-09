@@ -578,3 +578,41 @@ async def test_missing_later_fill_holds_order_total_until_replay(mock_db, mock_b
     update, progress = mock_db.execute_transaction.await_args.args[0]
     assert update[1][0] == Decimal("-1.72949999")
     assert progress[1] == (2000, "pm")
+
+
+# ============================================================
+# no_owner_grace_minutes 校验与默认值
+# ============================================================
+
+
+class TestNoOwnerGraceMinutesValidation:
+    """验证 no_owner_grace_minutes 的正数校验与默认值兜底。"""
+
+    def test_zero_raises_valueerror_with_keyword(self, mock_db, mock_binance):
+        """no_owner_grace_minutes=0 → ValueError，message 含 "no_owner_grace_minutes"。"""
+        with pytest.raises(ValueError, match="no_owner_grace_minutes"):
+            IncomeReconciler(
+                mock_db, mock_binance,
+                {"reconciler": {"no_owner_grace_minutes": 0}},
+            )
+
+    def test_negative_raises_valueerror_with_keyword(self, mock_db, mock_binance):
+        """no_owner_grace_minutes=-5 → ValueError，message 含 "no_owner_grace_minutes"。"""
+        with pytest.raises(ValueError, match="no_owner_grace_minutes"):
+            IncomeReconciler(
+                mock_db, mock_binance,
+                {"reconciler": {"no_owner_grace_minutes": -5}},
+            )
+
+    def test_omitted_defaults_to_1440(self, mock_db, mock_binance, base_config):
+        """不传 no_owner_grace_minutes → 默认 1440（24 小时宽限期）。"""
+        rec = IncomeReconciler(mock_db, mock_binance, base_config)
+        assert rec.no_owner_grace_minutes == 1440
+
+    def test_positive_value_accepted(self, mock_db, mock_binance):
+        """合法正值 60 分钟被正常接受。"""
+        rec = IncomeReconciler(
+            mock_db, mock_binance,
+            {"reconciler": {"no_owner_grace_minutes": 60}},
+        )
+        assert rec.no_owner_grace_minutes == 60
