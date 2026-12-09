@@ -124,9 +124,18 @@ def capture_after(root: Path, sha: str, deploy_id: str, names: list[str]) -> int
                 k, v = line.split('=', 1)
                 version[k.strip()] = v.strip()
 
-        if version.get('GIT_SHA') != sha:
-            print(f'WARNING: {name} VERSION GIT_SHA={version.get("GIT_SHA")} 期望 {sha}')
+        image_git_sha = version.get('GIT_SHA', '')
+        # VERSION 中 GIT_SHA 必须是合法的 40 位 hex，否则视为损坏的镜像元数据，拒绝回执
+        if not re.fullmatch(r'[a-f0-9]{40}', image_git_sha):
+            print(f'WARNING: {name} VERSION GIT_SHA 格式非法或缺失: {image_git_sha!r}（期望 40 位 hex），跳过')
             continue
+        # 允许镜像构建版本与部署提交不一致（CI-only 发布沿用上一构建镜像），
+        # 但把实际镜像版本写入 image_git_sha，供上游核对身份链时区分
+        if image_git_sha != sha:
+            print(
+                f'  ℹ️  {name}: 镜像构建版本 {image_git_sha[:12]}... 与部署提交 {sha[:12]}... 不同'
+                f'（CI 未重建本镜像），按镜像版本记录'
+            )
 
         activation['targets'].append({
             'name': name.removeprefix('trading_system-'),
@@ -139,6 +148,7 @@ def capture_after(root: Path, sha: str, deploy_id: str, names: list[str]) -> int
             'phase': 'healthy',
             'deployed_by': 'ci',
             'deploy_id': deploy_id,
+            'image_git_sha': image_git_sha,
         })
         any_target = True
         print(f'  {name}: 重建回执已生成 new_id={new_id[:16]}... image={container["Image"][:32]}...')

@@ -534,6 +534,30 @@ chmod 600 "$MIGRATION_ADMIN_SECRET_FILE"
 echo "📥 docker compose pull..."
 docker compose pull
 
+# 从本次实际拉取的 HRS 镜像派生发布版本并覆盖 HRS_RELEASE_SHA。
+# 背景：CI 增量构建只重建变更目录的镜像；纯 .github/scripts 改动不触发 HRS 镜像重建，
+#       GHCR 仍是上一次构建的版本。若 HRS_RELEASE_SHA 仍取 COMMIT_SHA（当前提交），
+#       HRS 容器启动时会因「镜像内构建版本 != 部署提交版本」不一致而 crash-loop。
+# 优先级：org.opencontainers.image.revision label（buildx 原生）
+#       → 镜像内 /app/VERSION 的 GIT_SHA（通用回退）
+# 非 full 发布（scoped）不执行本段——那些路径在 L146 前已 exit，不会走到这里。
+HRS_IMAGE_REV=$(docker image inspect ghcr.io/bearflower/trading-hrs:latest \
+  --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)
+if [ -z "$HRS_IMAGE_REV" ]; then
+  HRS_IMAGE_REV=$(docker run --rm --entrypoint cat ghcr.io/bearflower/trading-hrs:latest /app/VERSION \
+    2>/dev/null | awk -F= '/^GIT_SHA=/{print $2}')
+fi
+if [ -z "$HRS_IMAGE_REV" ]; then
+  echo "❌ 无法读取 HRS 镜像构建版本（org.opencontainers.image.revision 与 /app/VERSION 均不可用）"
+  exit 1
+fi
+if [ "$HRS_IMAGE_REV" != "$COMMIT_SHA" ]; then
+  echo "ℹ️  HRS 镜像构建版本 ${HRS_IMAGE_REV:0:12}... 与部署提交 ${COMMIT_SHA:0:12}... 不同（CI 未重建 HRS 镜像），按镜像版本覆盖 HRS_RELEASE_SHA"
+else
+  echo "✅ HRS 镜像构建版本与部署提交一致"
+fi
+export HRS_RELEASE_SHA="$HRS_IMAGE_REV"
+
 # ========== step 3.5：grid_realtime 一次性 schema 迁移 ==========
 # 为什么必须在 up -d 之前：
 #   - grid-realtime 业务进程启动只 check_schema（不建表），缺表直接抛错 → crash-loop

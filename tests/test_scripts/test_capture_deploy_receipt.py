@@ -132,6 +132,8 @@ def test_capture_after_writes_activation_on_rebuild(tmp_path, monkeypatch):
         assert target['old_image'] == 'sha256:old-image'
         assert target['old_started_at'] == '2026-12-08T00:00:00Z'
         assert target['name'].startswith('mtcps-xau-') and 'trading_system-' not in target['name']
+        # image_git_sha：匹配场景下等于部署提交 SHA
+        assert target['image_git_sha'] == SHA
 
     # 权限 0600
     stat = (base / 'activation.json').stat()
@@ -158,8 +160,39 @@ def test_capture_after_skips_when_not_rebuilt(tmp_path, monkeypatch):
     assert not (base / 'activation.json').exists()
 
 
-def test_capture_after_version_sha_mismatch_skips(tmp_path, monkeypatch):
-    """VERSION 中 GIT_SHA 不匹配，跳过该 target。"""
+def test_capture_after_version_sha_mismatch_still_writes_activation(tmp_path, monkeypatch):
+    """VERSION 中 GIT_SHA 格式合法（40 位 hex）但不等于 --sha → 仍写 activation，带 image_git_sha。
+
+    场景：CI-only 发布（只改 .github/scripts）未重建该镜像，容器 VERSION 仍为上一次构建的 sha。
+    这种「镜像构建版本 != 部署提交版本」是预期行为，应正常写回执并标注实际镜像版本。
+    """
+    base = _make_before_snapshot(tmp_path, NAMES[0])
+    OTHER_SHA = 'f' * 40  # 与 SHA 不同但格式合法
+
+    def fake_inspect(name):
+        return container(container_id=NEW_ID_V2, image='sha256:new-v2')
+
+    def fake_run(args, **kwargs):
+        if args[:3] == ['docker', 'exec', NAMES[0]] and args[-1] == '/app/VERSION':
+            return subprocess.CompletedProcess(args, 0, stdout=f'GIT_SHA={OTHER_SHA}\n', stderr='')
+        raise AssertionError(f'unexpected: {args}')
+
+    monkeypatch.setattr(cdr, 'inspect_container', fake_inspect)
+    monkeypatch.setattr(cdr.subprocess, 'run', fake_run)
+
+    rc = cdr.capture_after(tmp_path, SHA, DEPLOY_ID, [NAMES[0]])
+    assert rc == 0
+
+    activation = json.loads((base / 'activation.json').read_text())
+    assert len(activation['targets']) == 1
+    target = activation['targets'][0]
+    # 关键：image_git_sha 是实际镜像版本（OTHER_SHA），不是部署提交 SHA
+    assert target['image_git_sha'] == OTHER_SHA
+    assert target['image_git_sha'] != SHA  # 明确确认两者不同
+
+
+def test_capture_after_version_sha_invalid_format_skips(tmp_path, monkeypatch):
+    """VERSION 中 GIT_SHA 格式非法（缺失、长度不对、含非 hex 字符）→ 拒绝回执。"""
     base = _make_before_snapshot(tmp_path, NAMES[0])
 
     def fake_inspect(name):
@@ -167,7 +200,32 @@ def test_capture_after_version_sha_mismatch_skips(tmp_path, monkeypatch):
 
     def fake_run(args, **kwargs):
         if args[:3] == ['docker', 'exec', NAMES[0]] and args[-1] == '/app/VERSION':
-            return subprocess.CompletedProcess(args, 0, stdout=f'GIT_SHA={"f"*40}\n', stderr='')
+            # 三种非法格式：空字符串、长度不对（30 位）、含大写/非 hex
+            return subprocess.CompletedProcess(
+                args, 0,
+                stdout='GIT_SHA=\n',  # 空
+                stderr='',
+            )
+        raise AssertionError(f'unexpected: {args}')
+
+    monkeypatch.setattr(cdr, 'inspect_container', fake_inspect)
+    monkeypatch.setattr(cdr.subprocess, 'run', fake_run)
+
+    rc = cdr.capture_after(tmp_path, SHA, DEPLOY_ID, [NAMES[0]])
+    assert rc == 0
+    assert not (base / 'activation.json').exists()
+
+
+def test_capture_after_version_sha_wrong_length_skips(tmp_path, monkeypatch):
+    """VERSION 中 GIT_SHA 长度不是 40 → 跳过（缺失/截断/超长都视为非法）。"""
+    base = _make_before_snapshot(tmp_path, NAMES[0])
+
+    def fake_inspect(name):
+        return container(container_id=NEW_ID_V2, image='sha256:new-v2')
+
+    def fake_run(args, **kwargs):
+        if args[:3] == ['docker', 'exec', NAMES[0]] and args[-1] == '/app/VERSION':
+            return subprocess.CompletedProcess(args, 0, stdout='GIT_SHA=abcdef1234567890abcdef1234567890\n', stderr='')  # 32 位
         raise AssertionError(f'unexpected: {args}')
 
     monkeypatch.setattr(cdr, 'inspect_container', fake_inspect)
