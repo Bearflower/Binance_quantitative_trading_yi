@@ -174,7 +174,7 @@ services:
       - ./logs/hrs:/app/logs
       - ./strategies/hrs/tuning_overrides:/app/strategies/hrs/tuning_overrides:ro
       - ./data/hrs:/app/data
-      - ./strategies/hrs/config.yaml:/app/strategies/hrs/config.yaml:rw
+      - ./strategies/hrs/config.yaml:/app/strategies/hrs/config.yaml:ro
     networks:
       - trading-network
     depends_on:

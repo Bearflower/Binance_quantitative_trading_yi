@@ -288,6 +288,16 @@ def test_deleted_runtime_without_terminal_stop_is_still_denied():
     assert any("E'missing'" in sql for kind,sql in db.calls if kind=='execute')
 
 
+def test_continuity_gap_is_transient_and_next_observation_recovers():
+    """一次 continuity_gap 不应永久阻断；gap 事件时间参与 last_seen 计算。"""
+    m=module();f,r,d=stopped_predecessor_fixture();db=DB(f,r)
+    a=r['admissions'][-1]
+    r['events'].append(dict(account_id='default',slot_id=a['slot_id'],generation=a['generation'],
+        kind='continuity_gap',event_time=db.now,observed_at=db.now,event_key='e'*64,payload={}))
+    assert m._observe(db,Host([d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000) is None
+    assert any("E'observed'" in sql for kind,sql in db.calls if kind=='execute')
+
+
 # --- 受控删除证据例外：publish 侧认可 deleted_predecessors ---
 
 

@@ -323,7 +323,8 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
         return by_runtime.get((str(a['slot_id']), a['generation']), [])
     def last_seen(a):
         times = [_ms(a['admitted_at'])] + [_ms(e['event_time']) for e in events_for(a)
-            if e['slot_id'] == a['slot_id'] and e['generation'] == a['generation'] and e['kind'] == 'observed']
+            if e['slot_id'] == a['slot_id'] and e['generation'] == a['generation']
+            and e['kind'] in ('observed', 'continuity_gap')]
         return max(times)
     try:
         descriptors = host.inspect_runtimes(p, observed_at=now)
@@ -343,8 +344,10 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
     denied = False
     for a in admissions:
         d = by_id.get(a['container_id'])
+        # continuity_gap 是瞬态观测缺口，由 gap 判定处理；只有 missing/source_denied
+        # 才作为永久负面证据，否则一次缺口会永久阻断后续 observation。
         prior_negative = any(e['slot_id'] == a['slot_id'] and e['generation'] == a['generation']
-            and e['kind'] in ('missing','source_denied','continuity_gap') for e in events_for(a))
+            and e['kind'] in ('missing', 'source_denied') for e in events_for(a))
         if d is None:
             if validated_terminal_stop(a, events_for(a), account_id=account, cutoff_ms=_ms(now)) is not None \
                     or a['container_id'] in deleted:
