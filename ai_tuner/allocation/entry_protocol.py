@@ -203,9 +203,12 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
                      and (e.get('payload') or {}).get('restart_disabled') is True
                      and _ms(row['admitted_at']) <= _ms(e['event_time']) <= _ms(boundary['observed_at'])
                      and _ms(e['observed_at']) <= _ms(boundary['observed_at'])]
-            _require(stops and _ms(own_boundary['observed_at']) < _ms(boundary['observed_at']),
+            deleted = profile.get('deleted_predecessors')
+            deleted_hit = isinstance(deleted, list) and row.get('container_id') in deleted
+            _require((stops or deleted_hit) and _ms(own_boundary['observed_at']) < _ms(boundary['observed_at']),
                      'old runtime not retired before new profile')
-            retired_stops[key] = min(_ms(e['event_time']) for e in stops)
+            if stops:
+                retired_stops[key] = min(_ms(e['event_time']) for e in stops)
         _require(type(row['generation']) is int and row['generation'] > 0
                  and row.get('created_by') == REVIEWER and _hex(row.get('container_id'))
                  and row.get('profile_hash') == own_profile['profile_hash']
@@ -285,10 +288,14 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
         predecessors = [r for k, r in by_runtime.items() if k[0] == key[0] and k[1] < key[1]]
         if predecessors:
             predecessor = max(predecessors, key=lambda r: r['generation'])
+            # 同一受控删除证据同样可证明旧 generation 已终止
+            rearm_deleted = profile.get('deleted_predecessors')
             _require(any(e['kind'] == 'stopped' and e['slot_id'] == key[0]
                          and e['generation'] == predecessor['generation']
                          and (e.get('payload') or {}).get('restart_disabled') is True
-                         and _ms(e['event_time']) <= _ms(row['admitted_at']) for e in events), 'unsafe rearm')
+                         and _ms(e['event_time']) <= _ms(row['admitted_at']) for e in events)
+                     or (isinstance(rearm_deleted, list) and predecessor['container_id'] in rearm_deleted),
+                     'unsafe rearm')
         _require(_ms(row['admitted_at']) <= start_ms and _ms(by_boot[key]['claimed_at']) <= start_ms,
                  'runtime not eligible at interval start')
     intent_by_id = {str(f['id']): f for f in facts

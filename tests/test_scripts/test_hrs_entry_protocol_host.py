@@ -1,5 +1,7 @@
+import csv
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -448,3 +450,505 @@ def test_existing_readonly_observer_stays_allowlisted_while_exec_does_not_create
         return subprocess.CompletedProcess(argv,0,value,'')
     result=h.DockerHost(runner=runner).inspect_runtimes(p,observed_at='2026-12-07T03:24:49Z')
     assert len(result)==1 and result[0]['container_id']==raw['Id']
+
+
+# --- copy_json_stream 新增单元测试（COPY TO STDOUT 流式读取） ---
+
+class _FakeCopyProcess:
+    """精确模拟 psql 经 \\echo begin..end 包裹 COPY TO STDOUT 输出。
+
+    构造时传入期望 begin token、COPY 数据行列表，测试在 write() 中自动
+    把 begin/data/end 按行推入队列，供 PsqlSession._read_output 线程消费。
+    """
+    def __init__(self, argv, *, data_rows, pre_rows=(), post_rows=(), mode='ok',
+                 bad_after_begin=False, raise_write_error=False, **kwargs):
+        import queue
+        self.argv = argv; self.data_rows = data_rows; self.pre_rows = pre_rows
+        self.post_rows = post_rows; self.mode = mode; self.bad_after_begin = bad_after_begin
+        self.raise_write_error = raise_write_error
+        self.events = queue.Queue()
+        self.stdout = self; self.stdin = self
+        self.closed = False; self.sent = []
+    def __iter__(self): return self
+    def __next__(self):
+        value = self.events.get()
+        if value is None: raise StopIteration
+        return value
+    def write(self, sql):
+        self.sent.append(sql)
+        # 可选注入写入失败，覆盖 copy_json_stream 的泛化异常路径（生产 L446-448）
+        if self.raise_write_error:
+            raise OSError('broken pipe to psql stdin')
+        # 解析 begin token（psql 会输出 \\echo <token> 的值，即 token 本身）
+        # sql 形如：'\\echo hrs_xxx_begin\nCOPY (...);\n\\echo hrs_xxx_end\n'
+        # PsqlSession 发 \\echo 后 psql 立即把 token 原文打到 stdout
+        lines = sql.splitlines()
+        # lines[0] 是 \\echo hrs_xxx_begin → psql 输出 'hrs_xxx_begin'
+        begin_token = lines[0][6:]  # 去掉 '\\echo ' 前缀
+        end_token = lines[-1][6:]   # 去掉 '\\echo ' 前缀
+        for pre in self.pre_rows:
+            self.events.put(pre + '\n')
+        self.events.put(begin_token + '\n')
+        if self.bad_after_begin:
+            self.events.put('not json\n')  # 非法行
+        for row in self.data_rows:
+            self.events.put(row + '\n')
+        self.events.put(end_token + '\n')
+        for post in self.post_rows:
+            self.events.put(post + '\n')
+        if self.mode == 'eof':
+            self.events.put(None)
+    def flush(self): pass
+    def close(self): self.closed = True
+    def terminate(self): self.events.put(None)
+    def kill(self): self.events.put(None)
+    def wait(self, timeout): return 0
+
+
+def _copy_row(marker, obj):
+    """构造一行 COPY ... FORMAT csv 输出行（不含末尾换行）。
+
+    csv.writer 默认 QUOTE_MINIMAL，与 PostgreSQL FORMAT csv 默认行为一致。
+    """
+    buf = io.StringIO(newline='')
+    writer = csv.writer(buf)
+    writer.writerow([marker, json.dumps(obj, separators=(',', ':'), sort_keys=True, ensure_ascii=False)])
+    return buf.getvalue().rstrip('\r\n')
+
+
+def test_copy_json_stream_yields_marker_row_pairs():
+    """基本流式产出：(marker, dict) 对，顺序与 COPY 输出一致。"""
+    h = host()
+    rows = [
+        _copy_row('__meta__', {'observed_at': '2026-12-09T10:00:00+00:00'}),
+        _copy_row('facts', {'id': 1, 'kind': 'capture_boundary'}),
+        _copy_row('facts', {'id': 2, 'kind': 'intent'}),
+        _copy_row('events', {'id': 10, 'kind': 'observed'}),
+    ]
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=rows))
+        return proc[0]
+    with h.PsqlSession(popen=factory) as session:
+        collected = list(session.copy_json_stream('COPY (...) TO STDOUT'))
+    assert len(collected) == 4
+    assert collected[0] == ('__meta__', {'observed_at': '2026-12-09T10:00:00+00:00'})
+    assert collected[1] == ('facts', {'id': 1, 'kind': 'capture_boundary'})
+    assert collected[2] == ('facts', {'id': 2, 'kind': 'intent'})
+    assert collected[3] == ('events', {'id': 10, 'kind': 'observed'})
+
+
+def test_copy_json_stream_preserves_decimal_numeric_precision():
+    """COPY 流式解析必须与 query_json 等价——浮点数转为 Decimal，保留 JSON 字符串精度。"""
+    from decimal import Decimal
+    h = host()
+    # PG jsonb 序列化数字时直接输出字面量（不带引号），CSV wrapper 会给含逗号的字段加双引号
+    # csv.writer QUOTE_MINIMAL 与 PG FORMAT csv 行为一致
+    json_literal = '{"id":1,"price":0.123456789012345678901,"qty":999999999999.99999}'
+    buf = io.StringIO(newline='')
+    csv.writer(buf).writerow(['events', json_literal])
+    row = buf.getvalue().rstrip('\r\n')
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=[row]))
+        return proc[0]
+    with h.PsqlSession(popen=factory) as session:
+        marker, data = next(session.copy_json_stream('COPY (...) TO STDOUT'))
+    assert marker == 'events'
+    assert isinstance(data['price'], Decimal)
+    assert data['price'] == Decimal('0.123456789012345678901')
+    assert data['qty'] == Decimal('999999999999.99999')
+
+
+def test_copy_json_stream_bad_json_fails_closed():
+    """COPY 输出中一行 JSON 非法 → HostAdapterError，进程被关闭。"""
+    h = host()
+    rows = [_copy_row('__meta__', {'observed_at': 'now'})]
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=rows, bad_after_begin=True))
+        return proc[0]
+    with h.PsqlSession(popen=factory) as session:
+        with pytest.raises(h.HostAdapterError):
+            list(session.copy_json_stream('COPY (...) TO STDOUT'))
+    assert proc[0].closed
+
+
+def test_copy_json_stream_session_end_fails_closed():
+    """psql 进程提前断连（stdout 关闭）→ HostAdapterError。"""
+    h = host()
+    proc = []
+    def factory(argv, **kwargs):
+        # 不推任何 begin/data/end，直接 None → 触发 _read_output 放 None
+        import queue
+        p = _FakeCopyProcess(argv, data_rows=[], mode='eof')
+        proc.append(p)
+        # 覆写 write，让它推 begin 后立即 EOF
+        def _write(sql):
+            begin = sql.splitlines()[0][6:]
+            p.events.put(begin + '\n')
+            p.events.put(None)
+        p.write = _write
+        return p
+    with h.PsqlSession(popen=factory, timeout=1) as session:
+        with pytest.raises(h.HostAdapterError, match='database session ended'):
+            list(session.copy_json_stream('COPY (...) TO STDOUT'))
+
+
+def test_copy_json_stream_iterates_large_result_without_buffering():
+    """大结果集（fake 10 万行）——生成器逐行 yield，不会因为一次性 join 整段结果而 OOM。
+
+    这里用迭代器特性验证：copy_json_stream 返回 generator，不是 list。
+    """
+    h = host()
+    # 构造 1000 行 fake 数据，验证迭代器行为
+    rows = [_copy_row('events', {'id': i}) for i in range(1000)]
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=rows))
+        return proc[0]
+    with h.PsqlSession(popen=factory) as session:
+        gen = session.copy_json_stream('COPY (...) TO STDOUT')
+        # 确认是生成器
+        import types
+        assert isinstance(gen, types.GeneratorType)
+        # 逐行消费
+        count = 0
+        for marker, data in gen:
+            assert marker == 'events'
+            count += 1
+        assert count == 1000
+
+
+def test_copy_json_stream_empty_result_still_has_meta_sentinel():
+    """COPY 结果集为空也必须有 __meta__ 哨兵行（observed_at 可用）。"""
+    h = host()
+    rows = [_copy_row('__meta__', {'observed_at': '2026-12-09T10:00:00+00:00'})]
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=rows))
+        return proc[0]
+    with h.PsqlSession(popen=factory) as session:
+        items = list(session.copy_json_stream('COPY (...) TO STDOUT'))
+    assert len(items) == 1
+    assert items[0][0] == '__meta__'
+
+
+# --- COPY SQL 结构守护（publish 层快照 SQL 不物化、不截断） ---
+
+def test_snapshot_copy_sql_contains_all_fact_kinds_and_no_jsonb_agg():
+    """_snapshot SQL 不含 jsonb_agg / LIMIT / DISTINCT，含完整 5 类 facts 白名单。"""
+    from scripts.hrs_entry_protocol_publish import _snapshot_copy_sql
+    sql = _snapshot_copy_sql('default')
+    assert 'jsonb_agg' not in sql
+    assert 'LIMIT' not in sql
+    assert 'DISTINCT' not in sql
+    assert "TO STDOUT" in sql
+    # 哨兵行
+    assert '__meta__' in sql and 'clock_timestamp()' in sql
+    # 5 类 facts 白名单
+    for kind in ("'capture_boundary'", "'intent'", "'legacy_intent'", "'intent_state'", "'protocol_window'"):
+        assert kind in sql
+    # 全部 5 张表分支
+    for table in ('entry_activity_source_fact', 'entry_protocol_runtime_admission',
+                  'entry_protocol_boot_claim', 'entry_protocol_runtime_event',
+                  'entry_protocol_transport_receipt'):
+        assert table in sql
+    # 各分支 ORDER BY 保留（fail-closed 需要分组内确定性顺序）
+    assert 'ORDER BY t.id' in sql
+    assert 'ORDER BY t.receipt_id' in sql
+
+
+def test_observation_snapshot_copy_sql_is_restricted_scope_no_full_fact_prefix():
+    """observation 快照只有 capture_boundary facts + admissions + events，不含 boots/transports。"""
+    from scripts.hrs_entry_protocol_publish import _observation_snapshot_copy_sql
+    sql = _observation_snapshot_copy_sql('default')
+    assert 'jsonb_agg' not in sql
+    assert 'LIMIT' not in sql
+    assert "TO STDOUT" in sql
+    assert '__meta__' in sql and 'clock_timestamp()' in sql
+    # facts 限定 capture_boundary
+    assert "kind='capture_boundary'" in sql
+    assert "'intent'" not in sql and "'protocol_window'" not in sql
+    # 不含 boots / transports 分支
+    assert 'entry_protocol_boot_claim' not in sql
+    assert 'entry_protocol_transport_receipt' not in sql
+
+
+# --- CSV 格式回归测试：抓住 text 格式反斜杠二次转义缺陷 ---
+
+
+def test_copy_json_stream_roundtrips_copy_csv_escaping():
+    """payload 含双引号、反斜杠、真实制表符、回车、中文、逗号——CSV 格式必须精确往返。"""
+    h = host()
+    original = {
+        'quote_in_value': 'say "hello"',
+        'backslash_path': 'C:\\Users\\test\\data',
+        'tab_in_value': 'alpha\tbeta\tgamma',
+        'newline_in_value': 'line1\r\nline2',
+        'chinese': '你好世界',
+        'comma_list': 'a,b,c',
+    }
+    row = _copy_row('facts', original)
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=[row]))
+        return proc[0]
+    with h.PsqlSession(popen=factory) as session:
+        marker, data = next(session.copy_json_stream('COPY (...) TO STDOUT'))
+    assert marker == 'facts'
+    # 每个字段必须与原对象完全相等
+    for key in original:
+        assert data[key] == original[key], f'字段 {key!r} 往返失败: {data[key]!r} != {original[key]!r}'
+
+
+def test_copy_json_stream_requests_csv_format():
+    """copy_json_stream 发给 psql 的语句必须包含 WITH (FORMAT csv) 且以 ; 结束。"""
+    h = host()
+    rows = [_copy_row('facts', {'id': 1})]
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=rows))
+        return proc[0]
+    with h.PsqlSession(popen=factory) as session:
+        list(session.copy_json_stream('COPY (...) TO STDOUT'))
+    # sent[0] 含三行：\\echo begin, COPY..., \\echo end
+    # 取中间的 COPY 语句行
+    copy_line = proc[0].sent[0].splitlines()[1]
+    stripped = copy_line.upper().replace(' ', '')
+    assert 'WITH(FORMATCSV)' in stripped
+    # 以 ; 结尾
+    assert copy_line.rstrip().endswith(';')
+
+
+def test_copy_json_stream_rejects_sql_not_ending_with_to_stdout():
+    """非 TO STDOUT 结尾的 SQL 必须直接抛 HostAdapterError，不得静默拼接 WITH 子句。"""
+    h = host()
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=[]))
+        return proc[0]
+    # 各种非 TO STDOUT 结尾的 SQL
+    bad_sqls = [
+        'COPY (SELECT 1) TO STDOUT WITH (FORMAT csv)',  # 已有 CSV 选项
+        'COPY (SELECT 1) TO',                           # 截断
+        'SELECT 1',                                     # 根本不是 COPY
+        'COPY foo FROM STDIN',                          # FROM STDIN 不是 TO
+    ]
+    for sql in bad_sqls:
+        proc.clear()
+        with h.PsqlSession(popen=factory) as session:
+            with pytest.raises(h.HostAdapterError) as exc:
+                list(session.copy_json_stream(sql))
+            assert 'TO STDOUT' in str(exc.value)
+
+
+# --- copy_json_stream 错误分支单元测试 ---
+
+
+def test_copy_json_stream_invalid_json_payload_fails_closed():
+    """CSV 恰好两字段但第二字段是非法 JSON → HostAdapterError，进程被 close。
+
+    覆盖：模块级 _copy_json_payload（生产 L335-340）的 except 分支。
+    """
+    h = host()
+    rows = ['facts,not-json-at-all']  # csv 恰好 2 字段，但 payload 不是 JSON
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=rows))
+        return proc[0]
+    with h.PsqlSession(popen=factory) as session:
+        with pytest.raises(h.HostAdapterError) as exc:
+            list(session.copy_json_stream('COPY (...) TO STDOUT'))
+    assert 'JSON invalid' in str(exc.value)
+    assert proc[0].closed
+
+
+def test_copy_json_stream_row_with_nul_triggers_csv_exception():
+    """COPY 输出行内含 \\x00 → csv.reader 抛 Error → HostAdapterError(malformed row)。
+
+    覆盖：模块级 _copy_row_fields（生产 L320-321）的 except 分支。
+    Python csv.reader 检测到 NUL 字符会抛 csv.Error('line contains NUL')。
+    """
+    h = host()
+    rows = ['facts\x00,{}']  # 行内含 NUL，csv.reader 会抛 Error
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=rows))
+        return proc[0]
+    with h.PsqlSession(popen=factory) as session:
+        with pytest.raises(h.HostAdapterError) as exc:
+            list(session.copy_json_stream('COPY (...) TO STDOUT'))
+    assert 'malformed row' in str(exc.value)
+    assert proc[0].closed
+
+
+def test_copy_json_stream_end_without_begin_fails_closed():
+    """COPY 输出只收到 end token、从未收到 begin → HostAdapterError(never started)。
+
+    覆盖：copy_json_stream（生产 L431-432）的 `if not active` 分支。
+    """
+    h = host()
+    proc = []
+    def factory(argv, **kwargs):
+        p = _FakeCopyProcess(argv, data_rows=[])
+        proc.append(p)
+        # 覆写 write：跳过 begin，直接推 end token，模拟 psql 异常时序
+        def _write(sql):
+            end_token = sql.splitlines()[-1][6:]  # 去掉 '\\echo ' 前缀
+            p.events.put(end_token + '\n')
+        p.write = _write
+        return p
+    with h.PsqlSession(popen=factory, timeout=1) as session:
+        with pytest.raises(h.HostAdapterError) as exc:
+            list(session.copy_json_stream('COPY (...) TO STDOUT'))
+    assert 'never started' in str(exc.value)
+    assert proc[0].closed
+
+
+def test_copy_json_stream_unexpected_output_before_begin_fails_closed():
+    """begin token 之前出现非空行 → HostAdapterError(unexpected output before copy)。
+
+    覆盖：copy_json_stream（生产 L434-436）的 `if not active` + 非空行分支。
+    """
+    h = host()
+    rows = [_copy_row('facts', {'id': 1})]
+    proc = []
+    def factory(argv, **kwargs):
+        # pre_rows 在 begin 之前推入
+        proc.append(_FakeCopyProcess(argv, data_rows=rows, pre_rows=['junk-output']))
+        return proc[0]
+    with h.PsqlSession(popen=factory, timeout=1) as session:
+        with pytest.raises(h.HostAdapterError) as exc:
+            list(session.copy_json_stream('COPY (...) TO STDOUT'))
+    assert 'unexpected output before copy' in str(exc.value)
+    assert proc[0].closed
+
+
+def test_copy_json_stream_skips_blank_lines_between_begin_and_end():
+    """begin 与 end 之间夹空行 → 空行被跳过，后续合法行正常产出，不报错。
+
+    覆盖：copy_json_stream（生产 L438-439）的 `if not line: continue` 分支。
+    """
+    h = host()
+    rows = [
+        _copy_row('__meta__', {'observed_at': '2026-12-10T00:00:00+00:00'}),
+        '',                                              # 空行，应被跳过
+        _copy_row('facts', {'id': 1}),
+        '',                                              # 又一空行
+        _copy_row('events', {'id': 10}),
+    ]
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=rows))
+        return proc[0]
+    with h.PsqlSession(popen=factory) as session:
+        collected = list(session.copy_json_stream('COPY (...) TO STDOUT'))
+    # 空行被跳过，只收集到 3 行
+    assert len(collected) == 3
+    assert collected[0][0] == '__meta__'
+    assert collected[1][0] == 'facts'
+    assert collected[2][0] == 'events'
+
+
+def test_copy_json_stream_skips_blank_lines_before_begin():
+    """begin token 之前出现空行 → 空行被 continue 掉，不报错；后续正常。
+
+    覆盖：copy_json_stream（生产 L434-437）的 `if not active` + 空行 continue 分支。
+    与上一条空行跳过测试的区别：这里的空行出现在 begin **之前**。
+    """
+    h = host()
+    rows = [_copy_row('facts', {'id': 1}), _copy_row('events', {'id': 10})]
+    proc = []
+    def factory(argv, **kwargs):
+        # pre_rows 在 begin 之前推入；空字符串会变成 '\n' → line.rstrip → ''
+        proc.append(_FakeCopyProcess(argv, data_rows=rows, pre_rows=['', '']))
+        return proc[0]
+    with h.PsqlSession(popen=factory) as session:
+        collected = list(session.copy_json_stream('COPY (...) TO STDOUT'))
+    assert len(collected) == 2
+    assert collected[0] == ('facts', {'id': 1})
+    assert collected[1] == ('events', {'id': 10})
+
+
+def test_copy_json_stream_stdin_write_oserror_triggers_generic_failure():
+    """psql stdin.write() 抛 OSError（如管道破裂）→ HostAdapterError(copy stream failed)，进程 close。
+
+    覆盖：copy_json_stream（生产 L446-448）的泛化 Exception 兜底 + close()。
+    通过 _FakeCopyProcess.raise_write_error=True 注入写入失败。
+    """
+    h = host()
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=[], raise_write_error=True))
+        return proc[0]
+    with h.PsqlSession(popen=factory, timeout=1) as session:
+        with pytest.raises(h.HostAdapterError) as exc:
+            list(session.copy_json_stream('COPY (...) TO STDOUT'))
+    assert 'copy stream failed' in str(exc.value)
+    assert proc[0].closed
+
+
+# --- csv.field_size_limit / strict=True / GeneratorExit 守护测试 ---
+
+
+def test_copy_row_fields_parses_payload_larger_than_default_field_size_limit():
+    """默认 csv.field_size_limit 仅 131072 字节，超长 jsonb 载荷会触发 csv.Error('field larger than field limit')。
+
+    模块级 csv.field_size_limit 提升到 10MB 后，200KB 合法 JSON 行应能被正常解析。
+    验证点：_copy_row_fields 能正确返回 (marker, payload)，无异常。
+    """
+    h = host()
+    # 构造一行 CSV，第二字段（JSON 字符串）长度 200000 字符，远超默认 131072 限制
+    long_value = 'x' * 200000
+    long_json = json.dumps({'long': long_value})
+    buf = io.StringIO(newline='')
+    csv.writer(buf).writerow(['facts', long_json])
+    line = buf.getvalue().rstrip('\r\n')
+    marker, payload = h._copy_row_fields(line)
+    assert marker == 'facts'
+    assert payload == long_json
+    parsed = h._copy_json_payload(payload)
+    assert parsed['long'] == long_value
+    assert len(parsed['long']) == 200000
+
+
+def test_copy_row_fields_rejects_malformed_csv_unclosed_quote_via_strict_mode():
+    """csv.reader(strict=True) 遇到未闭合引号 → csv.Error → HostAdapterError(malformed row)。
+
+    验证点：畸形 CSV 明确报错，fail-closed。
+    """
+    h = host()
+    # 未闭合引号：facts,"{  — 第二字段开头有双引号但结尾无配对
+    bad_line = 'facts,"{'
+    with pytest.raises(h.HostAdapterError) as exc:
+        h._copy_row_fields(bad_line)
+    assert 'malformed row' in str(exc.value)
+
+
+def test_copy_json_stream_generator_exit_closes_process_but_does_not_close_on_normal_completion():
+    """消费方提前 close() 生成器 → GeneratorExit 必须触发进程关闭；
+    正常迭代耗尽（for 循环自然结束）不得关闭进程，会话需复用。
+
+    这里构造一个只消费第一个 __meta__ 行就 close() 的场景。
+    """
+    h = host()
+    rows = [
+        _copy_row('__meta__', {'observed_at': '2026-12-10T00:00:00+00:00'}),
+        _copy_row('facts', {'id': 1}),
+        _copy_row('facts', {'id': 2}),
+    ]
+    proc = []
+    def factory(argv, **kwargs):
+        proc.append(_FakeCopyProcess(argv, data_rows=rows))
+        return proc[0]
+    session = h.PsqlSession(popen=factory, timeout=2)
+    gen = session.copy_json_stream('COPY (...) TO STDOUT')
+    # 只消费第一行
+    marker, row = next(gen)
+    assert marker == '__meta__'
+    assert row['observed_at'] == '2026-12-10T00:00:00+00:00'
+    # 提前关闭生成器 → GeneratorExit 触发 close()
+    gen.close()
+    assert proc[0].closed is True, '提前 close 生成器后 psql 进程必须被关闭'
+    session.close()

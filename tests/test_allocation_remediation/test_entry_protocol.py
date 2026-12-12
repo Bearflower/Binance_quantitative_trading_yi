@@ -22,6 +22,29 @@ def fixture():
     return facts,runtime
 
 
+def deleted_certificate_fixture(deleted=True):
+    """两边界场景：旧 admission 无 stopped，当前边界可选声明已删除前驱。"""
+    from strategies.hrs.entry_protocol_contract import profile_digest
+    facts,runtime=fixture()
+    facts[0]['observed_at']='2025-12-30T00:00:00Z'
+    old='0'*64;runtime['admissions'][0]['container_id']=old
+    current=dict(facts[0]['payload'],host_boot_id=str(UUID(int=9)))
+    if deleted:current['deleted_predecessors']=[old]
+    current['profile_hash']=profile_digest(current)
+    facts.append(dict(id=5,account_id='default',kind='capture_boundary',created_by='postgres',
+        observed_at='2025-12-31T00:00:00Z',payload=current))
+    runtime['admissions'].append(dict(runtime['admissions'][0],id=2,generation=2,container_id='9'*64,
+        profile_boundary_id=5,profile_hash=current['profile_hash']))
+    runtime['boots'].append(dict(runtime['boots'][0],generation=2,boot_id=str(UUID(int=4))))
+    runtime['events']=[dict(id=1,account_id='default',slot_id=str(UUID(int=2)),generation=1,kind='observed',
+        event_time='2026-01-01T00:00:02Z',observed_at='2026-01-01T00:00:02Z',event_key='a'*64,
+        payload={},created_by='entry_protocol_reviewer'),
+        dict(id=2,account_id='default',slot_id=str(UUID(int=2)),generation=2,kind='observed',
+        event_time='2026-01-01T00:00:03Z',observed_at='2026-01-01T00:00:03Z',event_key='b'*64,
+        payload={},created_by='entry_protocol_reviewer')]
+    return facts,runtime
+
+
 def certificate():
     from ai_tuner.allocation.entry_protocol import build_certificate
     facts,runtime=fixture()
@@ -386,6 +409,19 @@ def test_forged_or_uncommitted_terminal_stop_cannot_clip_negative_history(bad):
     with pytest.raises(ValueError):build_after_stop(facts,runtime)
 
 
+def test_deleted_predecessor_without_stop_event_certifies_only_when_boundary_lists_it():
+    """当前边界 payload 显式列出已删除前驱 container_id 时，无 stopped 事件也可出证。"""
+    from ai_tuner.allocation.entry_protocol import build_certificate
+    from strategies.hrs.entry_protocol_contract import profile_digest
+    facts,runtime=deleted_certificate_fixture()
+    horizon=dict(start_ms=1767225600001,end_ms=1767225601001,cutoff_ms=1767225721001)
+    assert build_certificate(facts,runtime,account_id='default',boundary_id=5,**horizon)['symbols']==[]
+    facts[1]['payload'].pop('deleted_predecessors')
+    facts[1]['payload']['profile_hash']=profile_digest(facts[1]['payload'])
+    with pytest.raises(ValueError,match='not retired'):
+        build_certificate(facts,runtime,account_id='default',boundary_id=5,**horizon)
+
+
 def test_late_negative_before_stop_remains_authoritative_for_overlapping_old_window():
     from ai_tuner.allocation.entry_protocol import build_certificate
     facts,runtime=terminal_stop_fixture()
@@ -439,3 +475,21 @@ def test_only_live_after_stop_is_rejected_without_an_additional_overlapping_gap(
             start_ms=1767225601500,end_ms=1767225602000)))
     assert len(runtime['events'])==3
     with pytest.raises(ValueError):build_after_stop(facts,runtime)
+
+
+def test_deleted_predecessor_evidence_accepts_old_admission_without_stopped():
+    """旧 admission 无 stopped 事件，但 boundary.payload.deleted_predecessors 含旧 container_id → build 成功。"""
+    from ai_tuner.allocation.entry_protocol import build_certificate
+    facts,runtime=deleted_certificate_fixture()
+    p=build_certificate(facts,runtime,account_id='default',boundary_id=5,
+                        start_ms=1767225600001,end_ms=1767225601001,cutoff_ms=1767225721001)
+    assert p is not None
+
+
+def test_missing_deleted_predecessor_still_rejects():
+    """旧 admission 无 stopped 且无 deleted_predecessors 声明 → 保持 ValueError。"""
+    from ai_tuner.allocation.entry_protocol import build_certificate
+    facts,runtime=deleted_certificate_fixture(deleted=False)
+    with pytest.raises(ValueError, match='old runtime not retired'):
+        build_certificate(facts,runtime,account_id='default',boundary_id=5,
+                          start_ms=1767225600001,end_ms=1767225601001,cutoff_ms=1767225721001)

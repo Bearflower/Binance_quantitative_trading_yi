@@ -8,6 +8,10 @@
 
 2026-12-09 增量补充（HRS 历史读取预算告警治理）：新增[问题条目](issues/Binance_quantitative_trading-20261209-hrs-history-budget-alert-governance.md)（权益刷新每轮全量重读历史 → IP 权重限流 + 本地 -1003 告警噪声；A 覆盖证明/B 去套娃/C 连接后重签）与[决策条目](decisions/Binance_quantitative_trading-20261209-hrs-ledger-start-vs-collection-start.md)（账本起点 vs API 采集起点解耦 + `proven_tail_start_ms` + 游标单写者/PM 例外 + fail-closed），并追加[当日变更](changelog/2026-12-09.md)「HRS 历史读取预算告警治理」段落；HRS 三组 + contract 合计 **84 passed / 75 skipped**（本地无 PostgreSQL）；**未部署、未 push**（等复审）；条目统计按本次实际新增 +1 问题 / +1 决策修正，未重算历史存量。
 
+2026-12-09 增量补充（HRS 入场协议快照内存修复）：新增[问题条目](issues/Binance_quantitative_trading-20261209-hrs-entry-snapshot-jsonb-agg-oom.md)（快照 `jsonb_agg` 无界物化整表致 postgres 被 oom-killer 击杀，anon-rss 1.96GB）与[决策条目](decisions/Binance_quantitative_trading-20261209-copy-stream-snapshot-csv-format.md)（fence 外单语句 COPY 流式 + CSV 防反斜杠二次转义 + `UNION ALL` 分支加括号），并追加[当日变更](changelog/2026-12-09.md)段落；HRS protocol 4 个测试文件 **267 passed**，真实 PostgreSQL 16 临时库端到端通过；**已实现、未部署、未 push**（服务器仍有 15min 止血 drop-in）；条目统计按本次实际新增 +1 问题 / +1 决策修正，未重算历史存量。
+
+2026-12-10 增量补充（HRS 入场协议主机重启 rearm）：新增[问题条目](issues/Binance_quantitative_trading-20261210-hrs-entry-protocol-host-reboot-permanent-block.md)（主机重启致 `host_boot_id`/`daemon_epoch` 失效 → 入场协议永久 `BLOCKED_DATA`，且「停→跑→启」序列不可执行）与[决策条目](decisions/Binance_quantitative_trading-20261210-hrs-entry-protocol-rearm-four-layer-defense.md)（rearm 四层防线：显式授权 + 审计证据参与 `profile_hash` + publisher 链自洽 + 其余证明不放松；同日追加受控删除证据例外为第五层，第二批扩展为 successor + publisher + DB 触发器**三层一致**，并新增迁移 `database/postgres/migrations/2026-12-10-hrs-entry-protocol-deleted-predecessor.sql`），并新增/更新[当日变更](changelog/2026-12-10.md)；对应 `scripts/hrs_entry_protocol_successor.py` + `scripts/hrs_entry_protocol_publish.py`，两测试文件合计 **154 passed**（第一批 147 含 14 个删除证据用例，第二批 publisher 4 组；DB 触发器测试需 `ENTRY_PROTOCOL_TEST_DSN` 本地不可执行）；**已实现、未部署、未 push**；条目统计按本次实际新增 +1 问题 / +1 决策修正，未重算历史存量。
+
 2026-12-08 磁盘/内存告警处置：新增[服务器告警处置报告](../reports/2026-12-08-server-alert-remediation.md)，记录磁盘清理、ai-tuner cgroup OOM、HRS 咨询锁竞争与巡检无害日志过滤；未新增知识条目，未重跑全库巡检。
 
 2026-12-06 每日巡检增量：修订[HRS来源恢复](issues/2026-12-05-new-symbol-prefix-and-hrs-source-cadence.md)，新增1条[SIGTERM队列审计](issues/Binance_quantitative_trading-20261206-sigterm-queue-audit.md)，记录[当日变更](changelog/2026-12-06.md)。仅核对本轮来源；原巡检修复生产验收已补，追加[行情热查询/重试](issues/2026-12-06-grid-collector-hot-queries.md)发布验收已补，未重跑全库巡检。
@@ -30,7 +34,7 @@
 2026-11-28 09:24 增量盘点：上述清单两表 14 行去重／拆分后为 [12 项独立待办](../reports/binance-open-items-progress-2026-11-28.md)。现场只读复核已纠正网格、新币、AI、年度看板和磁盘的旧时点表述；未将自然周期或缺失原始历史标为完成。
 2026-11-28 缩量试跑归档补充：新增逐信号与权益证据决策、HRS 旧影子队列覆盖正式信号问题各一条。后续状态见[统一接手清单](../reports/binance-open-items-handoff-2026-11-28.md)。本轮核验新增条目与来源。
 2026-11-28 本对话知识筛选：补入 1 条历史导出口径 issue 与 1 条人工归属证据分层 decision；只核对已存档报告和代码，不重跑生产查询或全库巡检。
-条目统计: 问题 60 / 决策 23 / 变更日志累计 15（本轮 2026-12-09 HRS 历史读取预算告警治理按实际新增 +1 问题 / +1 决策；此前并发会话已计入 2026-12-09 部署跟踪 +1 问题、AI Tuner 告警噪音 +1 问题 / +1 决策；另有收入归属定时器门控决策 +1 决策；变更日志文件未新增，2026-12-09.md 已存在；历史存量与目录实数差异未在本轮重算）
+条目统计: 问题 88 / 决策 26 / 变更日志累计 18（2026-12-10 按 `docs/knowledge/` 目录实数重算；2026-12-10 HRS 入场协议主机重启 rearm 按实际新增 +1 问题 / +1 决策 / +1 变更日志；本轮 2026-12-09 HRS 入场协议快照内存修复按实际新增 +1 问题 / +1 决策；同日 HRS 历史读取预算告警治理 +1 问题 / +1 决策；此前并发会话已计入 2026-12-09 部署跟踪 +1 问题、AI Tuner 告警噪音 +1 问题 / +1 决策；另有收入归属定时器门控决策 +1 决策；本轮变更日志新增 `2026-12-10.md`）
 
 ## 历史巡检状态汇总（原增量口径，非当前全库状态）
 | 状态   | 数量 | 判定规则              |
@@ -56,6 +60,8 @@
 ## 问题模式库
 | ID | 标题 | 标签 | 日期 | 状态 |
 |----|------|------|------|------|
+| [Binance_quantitative_trading-20261210-hrs-entry-protocol-host-reboot-permanent-block](./issues/Binance_quantitative_trading-20261210-hrs-entry-protocol-host-reboot-permanent-block.md) | 主机重启致 host_boot_id/daemon_epoch 失效，HRS 入场协议永久 BLOCKED_DATA | bug,HRS,入场协议,fail-closed,主机重启,rearm,证书 | 2026-12-10 | 已实现（154 passed），未部署、未 push |
+| [Binance_quantitative_trading-20261209-hrs-entry-snapshot-jsonb-agg-oom](./issues/Binance_quantitative_trading-20261209-hrs-entry-snapshot-jsonb-agg-oom.md) | HRS 入场协议快照用 jsonb_agg 无界物化整表致 postgres 被 oom-killer 击杀 | bug,HRS,入场协议,PostgreSQL,内存,OOM,jsonb_agg,COPY | 2026-12-09 | 已实现（267 passed + PG16 端到端），未部署 |
 | [Binance_quantitative_trading-20261209-hrs-history-budget-alert-governance](./issues/Binance_quantitative_trading-20261209-hrs-history-budget-alert-governance.md) | HRS 权益刷新每轮全量重读历史触发 IP 权重限流与本地预算 -1003 告警噪声（A/B/C 治理） | HRS,历史读取预算,IP限流,-1003,覆盖证明,重签 | 2026-12-09 | 已实现（84 passed / 75 skipped），未部署 |
 | [Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker](./issues/Binance_quantitative_trading-20261209-income-attribution-pinned-release-blocker.md) | 部署固定发布步骤 income-attribution 失败导致 deploy job 恒红 | 部署,CI,income-attribution,账户切换,审计 | 2026-12-09 | 已修复并上线验证（Run 48215938455 全绿） |
 | [Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit](./issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md) | ai-tuner 两类告警噪音：遗留 PM 游标致切点前成交反复告警 + 本地预算让路被当可重试错误记 error | bug,ai_tuner,告警分级,游标口径,重试语义,对账 | 2026-12-09 | 已修复并发布（deploy job 受既有 income-attribution 步骤影响，代码已落地） |
@@ -120,6 +126,8 @@
 ## 决策记录
 | ID | 标题 | 日期 | 状态 | 替代入口 |
 |----|------|------|------|----------|
+| [Binance_quantitative_trading-20261210-hrs-entry-protocol-rearm-four-layer-defense](./decisions/Binance_quantitative_trading-20261210-hrs-entry-protocol-rearm-four-layer-defense.md) | HRS 入场协议 rearm 采用「显式授权 + 审计证据 + 链自洽 + 其余证明不放松」四层防线（第五层受控删除证据已扩展为 successor + publisher + DB 触发器三层一致） | 2026-12-10 | 已采纳（已实现 154 passed，未部署） | — |
+| [Binance_quantitative_trading-20261209-copy-stream-snapshot-csv-format](./decisions/Binance_quantitative_trading-20261209-copy-stream-snapshot-csv-format.md) | HRS 快照改用 fence 外单语句 COPY 流式：CSV 防二次转义 + UNION ALL 分支加括号 | 2026-12-09 | 已采纳（已实现，未部署） | — |
 | [Binance_quantitative_trading-20261209-income-attribution-timer-binding-release-gate](./decisions/Binance_quantitative_trading-20261209-income-attribution-timer-binding-release-gate.md) | 收益归属定时器的镜像绑定与切换期审计交由专用 income-attribution 发布，日常 full 不再重放 | 2026-12-09 | 已采纳并上线验证 | — |
 | [Binance_quantitative_trading-20261209-hrs-ledger-start-vs-collection-start](./decisions/Binance_quantitative_trading-20261209-hrs-ledger-start-vs-collection-start.md) | HRS 账本起点与 API 采集起点解耦，复用历史以游标覆盖证明 fail-closed；游标单写者（PM 例外） | 2026-12-09 | 已采纳（已实现，未部署） | — |
 | [Binance_quantitative_trading-20261209-local-budget-yield-retryable-false](./decisions/Binance_quantitative_trading-20261209-local-budget-yield-retryable-false.md) | 本地主动让路异常继承 BinanceAPIError 并声明 retryable=False，重试装饰器按属性跳过重试 | 2026-12-09 | 已采纳 | — |
@@ -152,6 +160,7 @@
 
 | 日期 | 变更数 | 摘要 |
 |------|--------|------|
+| 2026-12-10 | 1 | [hrs_rearm_host_reboot_2026-12-10] HRS 入场协议主机重启 rearm 实现：successor 三分支 + 显式授权 + `rearm` 证据参与 `profile_hash`；publisher 共享 `validate_rearm_args` + `_check_rearm_consistency` 六层自洽；successor 受控删除证据（`--rearm-accept-deleted` + `container_absent` 仅认 `no such object`/`no such container` + `deleted_predecessors`）；第二批扩展为 successor + publisher（`_deleted_predecessors` + `_observe` 两条放行路径）+ DB 触发器（新增迁移，前驱无 `stopped` 三条件放行）三层一致，HRS 自动 claim generation 27 无需重启；更正上线序列（先应用 migration → `restart=no` → 停旧容器 → 等 `stopped` → `--force-recreate` 新容器 → 跑 successor → 观察）；本机 **154 passed**（DB 触发器测试需 `ENTRY_PROTOCOL_TEST_DSN` 本地不可执行），**未部署、未 push**，服务器现场值待确认。详见[当日变更](./changelog/2026-12-10.md)。 |
 | 2026-11-27 | 1 | XAU 版本身份修复与受限发布审计包固化；见[当日变更](./changelog/2026-11-27.md)。 |
 | 2026-11-03 | 1 | [aggr_legacy_recovery_2026-11-03] SOL 部分盈亏归属漏仓修复、CI Run #148 部署验收；SOL/XRP 提前减仓归零，残余交易所和数据库条件单清零。新仓自然重启恢复待观察。详见[当日变更](./changelog/2026-11-03.md)。 |
 | 2026-11-02 | 2 | [aggr_legacy_recovery_2026-11-02] 激进策略旧仓恢复、看板上报、额度与时间退出核验，以及 ETH 反向开仓事故修复已合并主线并部署；SOL/XRP 到期实盘退出及新仓自然重启恢复待复查。详见[当日变更](./changelog/2026-11-02.md)；[ai_tuner_contract_and_allocation_2026-11-02] 网格旧契约提示词与月度分配可选持仓上限路径两项缺陷已部署，任务实跑待验证。 |
@@ -171,6 +180,10 @@
 本项尚未整体归档：PM 原始期末权益与完整历史 NAV 仍缺；12 月 1 日 AI 月度自然运行待验收。生产容量与发布状态按当日续报更新。见[收口复查报告](../reports/classic-cutover-closure-audit-2026-11-28.md)。以上 31 项复查统计未包含此任务总览。
 
 ## 待复查清单
+- [ ] 2026-12-10 新增 1 issue + 1 decision（`hrs-entry-protocol-host-reboot-permanent-block`、`hrs-entry-protocol-rearm-four-layer-defense`）「审查」字段**待复核**（沉淀时默认「待审查」，需下次放下时核对来源与表述后再转「已审查」，与状态维度相互独立）；两条目对应 `scripts/hrs_entry_protocol_successor.py` + `scripts/hrs_entry_protocol_publish.py` + 迁移 `database/postgres/migrations/2026-12-10-hrs-entry-protocol-deleted-predecessor.sql`，**已实现、未部署、未 push**，154 passed 为本机实测（第一批 147 含 14 个删除证据用例；第二批 publisher 4 组；DB 触发器测试需 `ENTRY_PROTOCOL_TEST_DSN` 本地不可执行）；上线前须跑只读 SQL 预检边界链与最新 admission、并先应用 migration 确认 `migration_applied=true`，现场值（`--baseline-path` / `--guard-manifest` / `GIT_SHA` / `slot` / 旧 `container_id`）待确认；`--expected-container-id` / `--expected-slot` 须取 DB 最新 admission 的完整 `container_id` 与 `slot_id`（当前运行容器不属于任何 admission）；**不得用「停→跑→启」序列**（须 `restart=no` + 新建容器）；删除证据须现场核对 Docker 报错措辞含 `no such object`/`no such container`。
+- [ ] 2026-12-09 新增 1 issue + 1 decision（`hrs-entry-snapshot-jsonb-agg-oom`、`copy-stream-snapshot-csv-format`）「审查」字段**待复核**（沉淀时默认「待审查」，需下次放下时核对来源与表述后再转「已审查」，与状态维度相互独立）；两条目对应 `scripts/hrs_entry_protocol_publish.py` + `scripts/hrs_entry_protocol_host.py`，**代码已实现、未部署、未 push**；服务器仍有 15min 止血 drop-in（`/etc/systemd/system/hrs-entry-protocol.timer.d/override.conf`），上线后必须 `systemctl revert hrs-entry-protocol.timer && systemctl daemon-reload` 恢复 30s；267 passed 与 PG16 端到端以工程师复测为准（文档侧未独立重跑）。
+- [ ] 2026-12-09 快照流式修复的遗留 R6（归档未落地）：append-only 归档/保留/分区未做，30s 全量前缀扫描的 CPU/IO 随 events 增长；归档落地前须守护「单次 COPY 扫描时长」阈值（逼近 10s 必须落地 R6），见[HRS 快照 OOM 条目](./issues/Binance_quantitative_trading-20261209-hrs-entry-snapshot-jsonb-agg-oom.md) 与[设计 §4.3/§5.4](../../plans/2026-12-09-hrs-entry-protocol-snapshot-memory-fix-design.md)。
+- [ ] 2026-12-09 同类全表读风险待复查：`ai_tuner/allocation/activity_evidence.py` 的 `_FACTS`（`SELECT * FROM trading.entry_activity_source_fact WHERE account_id=$1 ORDER BY id`）全表读入 Python，属同类**内存增长**风险（非 `jsonb_agg` 单语句物化，PG 侧不 OOM），单列后续，不在本次修复范围。
 - [ ] 2026-12-09 新增 1 issue + 1 decision（`hrs-history-budget-alert-governance`、`hrs-ledger-start-vs-collection-start`）「审查」字段**待复核**（沉淀时默认「待审查」，需下次放下时核对来源与表述后再转「已审查」，与状态维度相互独立）；两条目对应 `strategies/hrs/` + `shared/accounting/{economic_ledger,report_reader}.py` + `docker-compose.yml`，**代码已实现、未部署/未 push**，84 passed / 75 skipped 以工程师复测为准（文档侧未独立重跑）。
 - [ ] 2026-12-09 HRS 治理遗留（待部署后复查）：总超时上限未恢复（仅 `admit` 75s deadline）；采集器 retention gap / 停机时 fail-closed 拒绝复用；尾段 fill-only symbol 依赖采集器已落库事实；`scan_boundary_timeout`（DB 顺序扫描）未优化；**未做生产 24h 复测**，见[HRS 历史读取预算告警治理](./issues/Binance_quantitative_trading-20261209-hrs-history-budget-alert-governance.md)。
 - [x] XAU 版本修复实际容器与自然 cron 新事件验收；三个 profile 已写入 `46fa983c` 的自然事件，八周观察另列。见[问题条目](./issues/Binance_quantitative_trading-20261127-xau-empty-commit-run-reuse.md)。

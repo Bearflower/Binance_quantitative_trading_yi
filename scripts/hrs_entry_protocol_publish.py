@@ -20,6 +20,19 @@ from scripts.hrs_entry_protocol_host import (DockerHost, PsqlSession, HostAdapte
     quote, json_literal, source_failure_diagnostic)
 from strategies.hrs.entry_protocol_contract import GUARD_FILES, VERSION, RUNTIME_AUDIT_SQL, digest, profile_digest, normalize
 
+# rearm 授权参数的协议安全边界（host 侧脚本共享；不进配置文件）
+REARM_AUTHORIZED_BY_MAX = 64
+REARM_REASON_MAX = 256
+
+
+def validate_rearm_args(authorized_by, reason):
+    """成对非空 + 长度受限 + 可打印 Unicode（禁控制字符/换行/制表）。"""
+    def ok(value, limit):
+        return (isinstance(value, str) and bool(value) and value == value.strip()
+                and len(value) <= limit and value.isprintable())
+    return ok(authorized_by, REARM_AUTHORIZED_BY_MAX) and ok(reason, REARM_REASON_MAX)
+
+
 # Import only the pure validator, not ai_tuner's scheduler/application package.
 _spec = importlib.util.spec_from_file_location('_host_entry_protocol_certificate', ROOT / 'ai_tuner/allocation/entry_protocol.py')
 _certificate = importlib.util.module_from_spec(_spec)
@@ -52,16 +65,58 @@ def _ms(stamp):
     return int(stamp.timestamp() * 1000)
 
 
+def _copy_branch(marker, table, account_lit, *, order_by='t.id', extra=''):
+    """构造一条 COPY UNION ALL 分支：(SELECT marker, to_jsonb(t) FROM trading.table ... ORDER BY ...)
+
+    外层括号是 PostgreSQL 语法硬要求——UNION ALL 各分支若含 ORDER BY，必须各自加括号，
+    否则顶层 ORDER BY 后接 UNION 会触发语法错误（missing FROM-clause entry for table "t"）。
+    """
+    return (f"(SELECT {quote(marker)}, to_jsonb(t) FROM trading.{table} t "
+            f"WHERE account_id={account_lit}{extra} ORDER BY {order_by})")
+
+
+def _snapshot_copy_sql(account):
+    """单语句 COPY 流式快照，包含 __meta__ 哨兵行携带同语句 observed_at。"""
+    account_lit = quote(account)
+    facts_kind = " AND kind IN ('capture_boundary','intent','legacy_intent','intent_state','protocol_window')"
+    branches = [
+        "(SELECT '__meta__', jsonb_build_object('observed_at', clock_timestamp()))",
+        _copy_branch('facts', 'entry_activity_source_fact', account_lit, extra=facts_kind),
+        _copy_branch('admissions', 'entry_protocol_runtime_admission', account_lit),
+        _copy_branch('boots', 'entry_protocol_boot_claim', account_lit, order_by='t.slot_id, t.generation'),
+        _copy_branch('events', 'entry_protocol_runtime_event', account_lit),
+        _copy_branch('transports', 'entry_protocol_transport_receipt', account_lit, order_by='t.receipt_id'),
+    ]
+    return 'COPY (' + '\n  UNION ALL\n  '.join(branches) + '\n) TO STDOUT'
+
+
+def _collect_copy_rows(session, sql, keys, label):
+    """统一的 COPY stream 结果收集：按 keys 分类 + fail-closed marker 校验。
+
+    用 row.get('observed_at') 避免 __meta__ 行缺字段时抛 KeyError，
+    让已有的 None 校验分支正确触发 label + ' missing __meta__ observed_at'。
+    """
+    rows = {k: [] for k in keys}
+    observed_at = None
+    for marker, row in session.copy_json_stream(sql):
+        if marker == '__meta__':
+            observed_at = row.get('observed_at')
+        elif marker in rows:
+            rows[marker].append(row)
+        else:
+            raise HostAdapterError(label + ' unexpected marker: ' + marker)
+    if observed_at is None:
+        raise HostAdapterError(label + ' missing __meta__ observed_at')
+    return observed_at, rows
+
+
 def _snapshot(session, account):
-    account = quote(account)
-    def rows(table, order):
-        relevant = " AND kind IN ('capture_boundary','intent','legacy_intent','intent_state','protocol_window')" if table == 'entry_activity_source_fact' else ''
-        return "(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY " + order + "),'[]'::jsonb) FROM trading." + table + ' t WHERE account_id=' + account + relevant + ')'
-    return session.query_json("/* hrs:snapshot */ SELECT jsonb_build_object('observed_at',clock_timestamp(),'facts'," +
-        rows('entry_activity_source_fact', 't.id') + ",'runtime',jsonb_build_object(" +
-        ','.join(quote(k) + ',' + rows('entry_protocol_' + table, order) for k, table, order in (
-            ('admissions','runtime_admission','t.id'), ('boots','boot_claim','t.slot_id,t.generation'),
-            ('events','runtime_event','t.id'), ('transports','transport_receipt','t.receipt_id'))) + '))')
+    """单语句 COPY 流式快照；返回结构与原 jsonb_build_object 完全一致。"""
+    observed_at, rows = _collect_copy_rows(session, _snapshot_copy_sql(account),
+        ('facts', 'admissions', 'boots', 'events', 'transports'), 'snapshot')
+    return dict(observed_at=observed_at, facts=rows['facts'],
+        runtime=dict(admissions=rows['admissions'], boots=rows['boots'],
+                     events=rows['events'], transports=rows['transports']))
 
 
 def _counts_sql(account):
@@ -91,16 +146,40 @@ def _catalog_healthy(session):
     return all(a.get('healthy') is True for a in audits)
 
 
+def _deleted_predecessors(boundary):
+    """从 boundary payload 提取受控删除容器集合；fail-closed（payload 非 dict / 非 list / 含非 str → 空集）。"""
+    if not isinstance(boundary, dict):
+        return set()
+    payload = boundary.get('payload')
+    if not isinstance(payload, dict):
+        return set()
+    raw = payload.get('deleted_predecessors')
+    if not isinstance(raw, list):
+        return set()
+    if not all(isinstance(x, str) for x in raw):
+        return set()
+    return set(raw)
+
+
+def _observation_snapshot_copy_sql(account):
+    """单语句 COPY 流式观测快照（Tx1 fence 外），含 __meta__ 哨兵行。"""
+    account_lit = quote(account)
+    branches = [
+        "(SELECT '__meta__', jsonb_build_object('observed_at', clock_timestamp()))",
+        _copy_branch('facts', 'entry_activity_source_fact', account_lit,
+                     extra=" AND kind='capture_boundary'"),
+        _copy_branch('admissions', 'entry_protocol_runtime_admission', account_lit),
+        _copy_branch('events', 'entry_protocol_runtime_event', account_lit),
+    ]
+    return 'COPY (' + '\n  UNION ALL\n  '.join(branches) + '\n) TO STDOUT'
+
+
 def _observation_snapshot(session, account):
     """Single MVCC read outside the fence; Tx1 verifies this immutable prefix."""
-    account = quote(account)
-    def rows(table, extra=''):
-        return ("(SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.id),'[]'::jsonb) "
-                'FROM trading.' + table + ' t WHERE account_id=' + account + extra + ')')
-    return session.query_json("/* hrs:observation-snapshot */ SELECT jsonb_build_object("
-        "'observed_at',clock_timestamp(),'facts'," + rows('entry_activity_source_fact', " AND kind='capture_boundary'") +
-        ",'runtime',jsonb_build_object('admissions'," + rows('entry_protocol_runtime_admission') +
-        ",'events'," + rows('entry_protocol_runtime_event') + '))')
+    observed_at, rows = _collect_copy_rows(session, _observation_snapshot_copy_sql(account),
+        ('facts', 'admissions', 'events'), 'observation snapshot')
+    return dict(observed_at=observed_at, facts=rows['facts'],
+        runtime=dict(admissions=rows['admissions'], events=rows['events']))
 
 
 def _observation_counts(session, account):
@@ -157,7 +236,54 @@ def _profile(facts, account, boundary_id):
         and re.fullmatch('[a-f0-9]{40}', p['release_sha']) and str(UUID(p['host_boot_id'])) == p['host_boot_id'])
     if not valid:
         raise ValueError('profile_invalid')
+    _check_rearm_consistency(boundary, facts, account)
     return boundary
+
+
+def _check_rearm_consistency(boundary, facts, account):
+    """新边界自洽：有 predecessor_boundary_id 时校验链绑定与 rearm 证据。
+
+    用全量 facts（不限 source_version）定位 predecessor；链绑定校验 pred_id 必须是更小整数且属于同账户；
+    epoch 相同不要求 rearm，epoch 不同必须带完整 rearm 证据（键集合+前任 epoch+参数校验）。
+    任一不满足 → profile_invalid（fail-closed）。
+    """
+    p = boundary['payload']
+    pred_id = p.get('predecessor_boundary_id')
+    if pred_id is None:
+        return                                                  # 首装边界，跳过
+    # 自引用 / 环绑定防御：pred_id 必须是正整数且 < 当前边界 id
+    try:
+        pred_int = int(pred_id)
+        cur_int = int(boundary['id'])
+    except (TypeError, ValueError):
+        raise ValueError('profile_invalid')
+    if not (0 < pred_int < cur_int):
+        raise ValueError('profile_invalid')
+    # 全量 facts 定位 predecessor（跨 source_version 兼容）
+    pred = [f for f in facts if f['account_id'] == account and f['kind'] == 'capture_boundary'
+            and str(f['id']) == str(pred_id)]
+    if len(pred) != 1:
+        raise ValueError('profile_invalid')
+    pred_p = pred[0]['payload']
+    # predecessor_profile_hash 链绑定
+    pred_hash = p.get('predecessor_profile_hash')
+    if not isinstance(pred_hash, str) or pred_hash != pred_p.get('profile_hash'):
+        raise ValueError('profile_invalid')
+    # epoch 相同 → 不要求 rearm
+    if (p.get('host_boot_id') == pred_p.get('host_boot_id')
+            and p.get('daemon_epoch') == pred_p.get('daemon_epoch')):
+        return
+    # epoch 不同 → rearm 必须是 dict、键集合完备、前任 epoch 完全匹配、参数合法
+    rearm = p.get('rearm')
+    EXPECTED_REARM_KEYS = {'predecessor_host_boot_id', 'predecessor_daemon_epoch',
+                           'authorized_by', 'reason'}
+    if not isinstance(rearm, dict) or set(rearm.keys()) != EXPECTED_REARM_KEYS:
+        raise ValueError('profile_invalid')
+    if (rearm['predecessor_host_boot_id'] != pred_p.get('host_boot_id')
+            or rearm['predecessor_daemon_epoch'] != pred_p.get('daemon_epoch')):
+        raise ValueError('profile_invalid')
+    if not validate_rearm_args(rearm['authorized_by'], rearm['reason']):
+        raise ValueError('profile_invalid')
 
 
 def _event(session, account, admission, kind, now, *, start_ms=None, runtime=None):
@@ -185,6 +311,7 @@ def _event(session, account, admission, kind, now, *, start_ms=None, runtime=Non
 
 def _observe(session, host, snapshot, boundary, account, max_gap):
     p, runtime = boundary['payload'], snapshot['runtime']
+    deleted = _deleted_predecessors(boundary)
     now = snapshot['observed_at']
     admissions = runtime['admissions']
     # Group rather than repeatedly scanning the full history. Every raw row is
@@ -219,7 +346,8 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
         prior_negative = any(e['slot_id'] == a['slot_id'] and e['generation'] == a['generation']
             and e['kind'] in ('missing','source_denied','continuity_gap') for e in events_for(a))
         if d is None:
-            if validated_terminal_stop(a, events_for(a), account_id=account, cutoff_ms=_ms(now)) is not None:
+            if validated_terminal_stop(a, events_for(a), account_id=account, cutoff_ms=_ms(now)) is not None \
+                    or a['container_id'] in deleted:
                 continue
             _event(session, account, a, 'missing', now, start_ms=last_seen(a)); denied=True;continue
         if not d['running']:
@@ -254,7 +382,13 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
             stopped = by_id.get(previous['container_id'])
             if stopped is None:
                 finish = validated_terminal_stop(previous, events_for(previous), account_id=account, cutoff_ms=_ms(now))
-                if finish is None or finish > _ms(d['started_at']):
+                if finish is None:
+                    # 无 stopped 事件 → 依赖边界 payload 的受控删除证据
+                    if (previous['container_id'] not in deleted
+                            or _ms(previous['admitted_at']) > _ms(d['started_at'])
+                            or int(boundary['id']) <= int(previous['profile_boundary_id'])):
+                        denied=True;continue
+                elif finish > _ms(d['started_at']):
                     denied=True;continue
             elif (stopped['running'] or not stopped['restart_disabled']
                     or _ms(stopped['finished_at']) > _ms(d['started_at'])):

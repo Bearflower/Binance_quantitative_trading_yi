@@ -137,6 +137,8 @@
 
 ### HRS 混合反转策略
 
+- [HRS 入场协议主机重启 rearm 需求分析](plans/2026-12-10-hrs-rearm需求分析.md) - 主机重启致 `host_boot_id`/`daemon_epoch` 失效 → 入场协议永久 BLOCKED_DATA；rearm 三分支、显式授权、正确上线序列
+- [HRS 入场协议主机重启 rearm 架构设计](plans/2026-12-10-hrs-rearm设计.md) - successor/publisher 改动点、`validate_rearm_args` 共享校验、`_check_rearm_consistency` 六层自洽、上线与回滚
 - [HRS V2.5.1 融合修复版完整文档](requirements/HRS/混合反转策略（HRS）V2.5.1（融合修复版）完整文档.md) - 完整策略文档（V2.5 修复版，含 PnL 回写修复）
 - [项目需求迭代文档](plans/项目需求迭代文档.md) - **当前最新**全策略版本迭代记录（含 HRS V2.8 趋势过滤增强）
 - [HRS V2.5 候选池扩容+LV-RM独立版](requirements/HRS/混合反转策略（HRS）V2.5（候选池扩容+LV-RM独立版）.md) - V2.5 完整策略文档（候选池AND→OR-2，分位数降为50分位，LV-RM独立扫描全市场）

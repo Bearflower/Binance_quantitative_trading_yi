@@ -3,6 +3,11 @@
 Inventory is an observation, never evidence that historical producers were absent.
 Raw Docker inspect/environment and database diagnostics must not escape this module.
 """
+import csv
+# 默认 131072 字节的 field_size_limit 对超长 jsonb 载荷（如大 profile）不够用。
+# 无参数：一次性读取文件时不生效，但单次 csv.reader 调用会生效。
+# 显式提高到 10MB，避免超长行被误判为非法而 fail-closed。
+csv.field_size_limit(10 * 1024 * 1024)
 from contextlib import contextmanager
 from decimal import Decimal
 from datetime import datetime
@@ -308,6 +313,37 @@ def json_literal(value):
     return quote(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)) + '::jsonb'
 
 
+def _copy_row_fields(line):
+    """解析 COPY TO STDOUT FORMAT csv 的单行 → (marker, payload)。
+
+    CSV 格式恰好 2 字段，首字段非空。任何格式异常都 fail-closed，
+    由调用方负责 close() 并向上抛出 HostAdapterError。
+    """
+    try:
+        fields = next(csv.reader([line], strict=True))
+    except Exception as exc:
+        raise HostAdapterError('copy stream malformed row') from exc
+    if len(fields) != 2 or not fields[0]:
+        raise HostAdapterError('copy stream malformed row')
+    return fields[0], fields[1]
+
+
+def _prepare_copy_sql(sql):
+    """校验 COPY 必须以 TO STDOUT 结尾，追加 WITH (FORMAT csv)。"""
+    statement = sql.strip().rstrip(';').rstrip()
+    if not re.search(r'\bto\s+stdout\b\s*$', statement, re.IGNORECASE):
+        raise HostAdapterError('copy_sql 必须以 TO STDOUT 结尾')
+    return statement + ' WITH (FORMAT csv);'
+
+
+def _copy_json_payload(payload):
+    """解析 COPY 单行 JSONB 载荷，保留 Decimal 精度。"""
+    try:
+        return json.loads(payload, parse_float=Decimal)
+    except Exception as exc:
+        raise HostAdapterError('copy stream JSON invalid') from exc
+
+
 class PsqlSession:
     """Persistent local admin connection; transaction assumes append-only reviewer ACLs.
 
@@ -365,6 +401,60 @@ class PsqlSession:
         except Exception:
             self.close()
             raise HostAdapterError('database JSON result invalid') from None
+
+    def copy_json_stream(self, sql):
+        """逐行流式执行 COPY (SELECT marker, to_jsonb(t) ...) TO STDOUT WITH (FORMAT csv)。
+
+        wire format 由本方法统一负责：传入 SQL 规范化后必须以 TO STDOUT 结尾，
+        然后追加 WITH (FORMAT csv) 选项。Python 侧用 csv.reader 逐行解析，
+        恰好 2 个字段（marker、jsonb 文本）。jsonb 输出不含真实换行，
+        故一物理行即一行数据，csv.reader 安全往返。
+
+        CSV 格式（默认逗号分隔、QUOTE_MINIMAL）不会对反斜杠二次转义，
+        与 COPY text 格式的反斜杠转义行为不兼容。任何异常/断连均 close()
+        并向上抛出，由 publish() 的 fail-closed 兜底。
+        """
+        token = 'hrs_' + uuid4().hex
+        begin, end = token + '_begin', token + '_end'
+        try:
+            statement = _prepare_copy_sql(sql)
+            self._process.stdin.write('\\echo ' + begin + '\n'
+                + statement + '\n'
+                + '\\echo ' + end + '\n')
+            self._process.stdin.flush()
+            deadline = time.monotonic() + self.timeout
+            active = False
+            while True:
+                line = self._lines.get(timeout=max(0, deadline - time.monotonic()))
+                if line is None:
+                    raise HostAdapterError('database session ended')
+                if line == begin:
+                    active = True
+                    continue
+                if line == end:
+                    if not active:
+                        raise HostAdapterError('copy stream never started')
+                    return
+                if not active:
+                    if line:
+                        raise HostAdapterError('unexpected output before copy')
+                    continue
+                if not line:
+                    continue
+                marker, payload = _copy_row_fields(line)
+                row = _copy_json_payload(payload)
+                yield marker, row
+        except GeneratorExit:
+            # 消费方提前 close() 生成器（仅消费部分行）——必须关闭 psql 进程后重新抛出。
+            # 正常迭代完毕（for循环自然耗尽）不会进入此分支，不会误关可复用会话。
+            self.close()
+            raise
+        except HostAdapterError:
+            self.close()
+            raise
+        except Exception:
+            self.close()
+            raise HostAdapterError('database copy stream failed') from None
 
     @contextmanager
     def transaction(self, account, *, try_lock=False):
