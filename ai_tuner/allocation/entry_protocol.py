@@ -272,6 +272,9 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
         _require(row['kind'] != 'observed' or key not in retired_stops or at <= retired_stops[key],
                  'retired runtime observed alive')
     for key, row in by_runtime.items():
+        # 受控删除证据：容器已不存在，不可能再产生终止观测
+        deleted_evidence = (isinstance(profile.get('deleted_predecessors'), list)
+                            and row['container_id'] in profile['deleted_predecessors'])
         stop_times = [_ms(e['event_time']) for e in events
                       if e['kind'] == 'stopped' and e['slot_id'] == key[0]
                       and e['generation'] == key[1] and _ms(e['event_time']) < start_ms
@@ -282,9 +285,10 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
             # after stronger terminal proof was defeated by later live evidence.
             _require(not _contrary_live_after_stop(row, evidence.get('events', []),
                          account_id=account_id, stop_ms=min(stop_times)), 'retired runtime observed alive')
-        _require(stopped_before or any(e['kind'] == 'observed' and e['slot_id'] == key[0]
-                     and e['generation'] == key[1] and _ms(e['event_time']) >= end_ms
-                     for e in events), 'terminal runtime observation missing')
+        _require(stopped_before or deleted_evidence
+                 or any(e['kind'] == 'observed' and e['slot_id'] == key[0]
+                        and e['generation'] == key[1] and _ms(e['event_time']) >= end_ms
+                        for e in events), 'terminal runtime observation missing')
         predecessors = [r for k, r in by_runtime.items() if k[0] == key[0] and k[1] < key[1]]
         if predecessors:
             predecessor = max(predecessors, key=lambda r: r['generation'])

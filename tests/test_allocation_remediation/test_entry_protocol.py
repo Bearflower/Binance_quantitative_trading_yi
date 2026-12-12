@@ -36,10 +36,7 @@ def deleted_certificate_fixture(deleted=True):
     runtime['admissions'].append(dict(runtime['admissions'][0],id=2,generation=2,container_id='9'*64,
         profile_boundary_id=5,profile_hash=current['profile_hash']))
     runtime['boots'].append(dict(runtime['boots'][0],generation=2,boot_id=str(UUID(int=4))))
-    runtime['events']=[dict(id=1,account_id='default',slot_id=str(UUID(int=2)),generation=1,kind='observed',
-        event_time='2026-01-01T00:00:02Z',observed_at='2026-01-01T00:00:02Z',event_key='a'*64,
-        payload={},created_by='entry_protocol_reviewer'),
-        dict(id=2,account_id='default',slot_id=str(UUID(int=2)),generation=2,kind='observed',
+    runtime['events']=[dict(id=2,account_id='default',slot_id=str(UUID(int=2)),generation=2,kind='observed',
         event_time='2026-01-01T00:00:03Z',observed_at='2026-01-01T00:00:03Z',event_key='b'*64,
         payload={},created_by='entry_protocol_reviewer')]
     return facts,runtime
