@@ -725,3 +725,64 @@ def test_past_terminal_order_cannot_replace_missing_protocol():
     assert row['coverage_complete'] is False
     assert row['owned_entry_fills'] is None
     assert 'missing_protocol_cutover' in row['reasons']
+
+
+@pytest.mark.asyncio
+async def test_postgres_collector_fetches_only_ordered_account_intents(pg_activity):
+    conn = pg_activity
+    await conn.execute(MIGRATION.read_text())
+    await conn.execute("""
+        INSERT INTO trading.entry_activity_source_fact(account_id,kind,payload)
+        SELECT 'default','collection_boundary',jsonb_build_object('padding',repeat('x',8192))
+        FROM generate_series(1,100)
+    """)
+    for account, kind, cid, symbol, inner in [
+        ('other', 'intent', 'foreign', 'AAAUSDT', 'other'),
+        ('default', 'intent', 'wrong-account', 'AAAUSDT', 'other'),
+        ('default', 'legacy_intent', 'archive', 'AAAUSDT', 'default'),
+        ('default', 'intent', 'archive', 'WRONG', 'default'),
+        ('default', 'intent', 'fresh', 'AAAUSDT', 'default'),
+    ]:
+        payload = dict(reservation(cid), account_id=inner, symbol=symbol, created_at=stamp(1).isoformat())
+        await conn.execute("""INSERT INTO trading.entry_activity_source_fact(account_id,kind,payload)
+                              VALUES($1,$2,$3::jsonb)""", account, kind, json.dumps(payload))
+    await conn.execute("SET ROLE trading_user")
+    fetched = []
+
+    class RecordingDB(PGWrapper):
+        async def fetch_all(self, sql, *args):
+            rows = await super().fetch_all(sql, *args)
+            if 'entry_activity_source_fact' in sql:
+                fetched.extend(rows)
+            return rows
+
+    exchange = client()
+    candidates = ['archive', 'fresh', 'old']
+    exchange.get_order_by_client_id.side_effect = lambda symbol, cid: observation(cid, 10 + candidates.index(cid))['raw_payload']
+    result = await collect_entry_activity(RecordingDB(conn), exchange, 'default')
+    assert len(fetched) == 5
+    assert all(set(row) == {'account_id', 'kind', 'payload'} and row['account_id'] == 'default'
+               for row in fetched)
+    assert [json.loads(row['payload'])['client_order_id'] for row in fetched] == [
+        'old', 'wrong-account', 'archive', 'archive', 'fresh']
+    assert result['succeeded_client_order_ids'] == candidates
+    assert result['batch_complete'] and not result['protocol_complete']
+    assert result['observed'] == result['attempted'] == 3
+    boundary, batch = await conn.fetch("""
+        SELECT payload FROM trading.entry_activity_source_fact
+        WHERE payload->>'batch_id'=$1 ORDER BY id
+    """, result['batch_id'])
+    assert json.loads(batch['payload']) == result
+    for record in (json.loads(boundary['payload']), result):
+        assert record['candidate_count'] == 3
+        assert record['candidate_sha256'] == hashlib.sha256(b'["archive","fresh","old"]').hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_collector_intent_query_failure_propagates_before_batch_or_requests():
+    db, exchange = DB([]), client()
+    db.fetch_all = AsyncMock(side_effect=[[], [], RuntimeError('intent query failed')])
+    with pytest.raises(RuntimeError, match='intent query failed'):
+        await collect_entry_activity(db, exchange, 'default')
+    db.execute.assert_not_awaited()
+    exchange.get_order_by_client_id.assert_not_awaited()

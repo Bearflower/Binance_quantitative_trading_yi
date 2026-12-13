@@ -550,7 +550,8 @@ ORDER BY (SELECT max(o.observed_at) FROM trading.entry_order_observation o
  WHERE o.account_id=$1 AND o.client_order_id=entry_risk_reservation.client_order_id) ASC NULLS FIRST,
  created_at,client_order_id"""
 _OBSERVATIONS = 'SELECT * FROM trading.entry_order_observation WHERE account_id=$1 ORDER BY id'
-_FACTS = 'SELECT * FROM trading.entry_activity_source_fact WHERE account_id=$1 ORDER BY id'
+_COLLECTOR_INTENTS = """SELECT account_id,kind,payload FROM trading.entry_activity_source_fact
+WHERE account_id=$1 AND kind IN ('intent','legacy_intent') ORDER BY id"""
 # 成交所属符号、窗口最后一笔成交时刻限定可用的签名空仓凭据。
 # collection_boundary 只供在线采集器使用，不参与历史活动判定。
 _WINDOW_FACTS = """
@@ -658,7 +659,7 @@ async def collect_entry_activity(db, exchange, account_id, *, max_requests=100):
     fingerprint = hashlib.sha256(exchange._api_key.encode()).hexdigest()
     reservations = [dict(r) for r in await db.fetch_all(_RESERVATIONS, account_id)]
     prior = [dict(r) for r in await db.fetch_all(_OBSERVATIONS, account_id)]
-    facts = [dict(r) for r in await db.fetch_all(_FACTS, account_id)]
+    facts = [dict(r) for r in await db.fetch_all(_COLLECTOR_INTENTS, account_id)]
     seen = {r['client_order_id'] for r in reservations}
     for fact in facts:
         if fact.get('account_id') == account_id and fact.get('kind') in ('intent', 'legacy_intent'):

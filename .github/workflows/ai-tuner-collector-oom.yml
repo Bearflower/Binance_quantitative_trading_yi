@@ -1,0 +1,51 @@
+name: Build isolated AI Tuner activity collector fix
+on:
+  push:
+    branches: [codex/ai-tuner-collector-oom-20261213]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      REPO: ghcr.io/bearflower/trading-ai-tuner
+      BASE: ghcr.io/bearflower/trading-ai-tuner@sha256:c21b06c5e6c19259fd02d7caa04b11feb2fc47d28429991517a731d832cf90f2
+      MODULE: ai_tuner/allocation/activity_evidence.py
+      BEFORE: 8ea89d6a570d6ddd97a88510e5f03aba2c430e2cf5b42c2bd768e60701f985a4
+      AFTER: aa8f633cee2750f0cf54a2d979245e3966e50929b11395719527d0cb66042197
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate predecessor and build the two-file layer
+        run: |
+          set -euo pipefail
+          echo "$AFTER  $MODULE" | sha256sum -c -
+          docker pull "$BASE"
+          docker run --rm --network none --entrypoint sh "$BASE" -ec '
+            grep -Fxq GIT_SHA=54474f730e9b61fb448be247aa9ead651d0fe7c5 /app/VERSION
+            sha256sum "$1"' sh "/app/$MODULE" | grep -F "$BEFORE  /app/$MODULE"
+          deploy_id=$(printf '%08X' "$((GITHUB_RUN_NUMBER * 256 + GITHUB_RUN_ATTEMPT))")
+          mkdir layer
+          cp "$MODULE" layer/activity_evidence.py
+          printf 'DEPLOY_TIME=%s\nGIT_COMMIT=%.7s bounded collector\nGIT_SHA=%s\nDEPLOY_ID=%s\n' \
+            "$(date -u '+%F %T')" "$GITHUB_SHA" "$GITHUB_SHA" "$deploy_id" > layer/VERSION
+          printf 'FROM %s\nCOPY --chown=1000:1000 activity_evidence.py /app/%s\nCOPY --chown=1000:1000 VERSION /app/VERSION\n' "$BASE" "$MODULE" > layer/Dockerfile
+          image="$REPO:collector-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker build --network none --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" layer
+          docker run --rm --network none --entrypoint python "$image" -B -c '
+          import hashlib, os, sys
+          from ai_tuner.allocation import activity_evidence as m
+          assert hashlib.sha256(open(m.__file__, "rb").read()).hexdigest()==sys.argv[1]
+          assert "legacy_intent" in m._COLLECTOR_INTENTS
+          assert open("/app/VERSION").read()==sys.argv[2]+"\n"' "$AFTER" "$(cat layer/VERSION)"
+          docker push "$image"
+          echo "RELEASE_IMAGE=$image"
+          echo "RELEASE_ID=$deploy_id"
