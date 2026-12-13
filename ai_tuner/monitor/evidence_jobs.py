@@ -49,6 +49,10 @@ def atomic_report(path: Path, value: dict):
 # Bound the whole classic observation, not each individual HTTP request.
 # Leave time before the next minute tick; cancellation rolls back DB contexts.
 CLASSIC_SAMPLE_TIMEOUT_SECONDS = 45.0
+# End only attribution HTTP work early. Replay and capture share the remaining
+# budget. The outer sample deadline remains the only whole-transaction limit.
+CLASSIC_ATTRIBUTION_READ_SECONDS = 36.0
+
 
 class EvidenceJobs:
     def __init__(self, db, pm, wallet, messenger, config, state_dir: Path):
@@ -87,7 +91,9 @@ class EvidenceJobs:
             return {'status': 'SAFETY_REVIEW' if latched else 'BLOCKED_DATA',
                     'known_breach': risk.get('known_breach') if latched else None, 'account_id': self.budget['account_id'],
                     'budget_id': self.budget['budget_id'], 'limit_ratio': '0.05',
-                    'max_drawdown_ratio': None, 'current_drawdown_ratio': None,
+                    'max_drawdown_ratio': (risk.get('max_drawdown_ratio')
+                        if self.classic and latched and risk.get('known_breach') else None),
+                    'current_drawdown_ratio': None,
                     'reasons': ['account_risk_latest_unverified']}
 
     async def sample_risk(self):
@@ -119,6 +125,11 @@ class EvidenceJobs:
                 # Preserve a safe classifier, never signed URLs or raw messages.
                 if type(getattr(exc, 'code', None)) is int:
                     result['collection_error_code'] = exc.code
+            if previous.get('known_breach') and not result.get('known_breach'):
+                result.update(status='SAFETY_REVIEW', known_breach=previous['known_breach'],
+                              limit_ratio='0.05',
+                              max_drawdown_ratio=previous.get('max_drawdown_ratio'))
+                result['reasons'] = [*result.get('reasons', []), 'previously_verified_account_drawdown_breach']
         else:
             result = await collect_account_risk(self.db, self.pm, self.wallet, budget)
         if not self.classic and pin is None and result.get('baseline'):
@@ -139,17 +150,37 @@ class EvidenceJobs:
 
     async def _capture_classic_risk(self, budget):
         from ai_tuner.monitor.classic_account_risk import ClassicPolicyChanged
-        from shared.accounting.classic_attribution import ClassicAttributionBlocked, reconcile_classic_attribution
-        from ai_tuner.engine.request_budget import request_priority, BACKGROUND_PRIORITY
+        from shared.accounting.classic_attribution import (
+            AttributionReadTimeout, ClassicAttributionBlocked, reconcile_classic_attribution,
+        )
+        from ai_tuner.engine.request_budget import request_priority, BACKGROUND_PRIORITY, BudgetYieldError
+        started = time.monotonic()
+        read_deadline = started + CLASSIC_ATTRIBUTION_READ_SECONDS
         for attempt in range(2):
             try:
                 self._classic_policy = await read_history_acceptance(self.db, budget['account_id'])
                 attribution = None
                 if self._classic_policy is not None:
-                    with request_priority(BACKGROUND_PRIORITY):
-                        attribution = await reconcile_classic_attribution(self.db, self.pm, acceptance=self._classic_policy)
-                return await collect_classic_risk(self.db, self.pm, budget['account_id'], attribution=attribution,
+                    try:
+                        with request_priority(BACKGROUND_PRIORITY, deadline=read_deadline):
+                            attribution = await reconcile_classic_attribution(
+                                self.db, self.pm, acceptance=self._classic_policy, read_deadline=read_deadline)
+                    except (AttributionReadTimeout, BudgetYieldError) as exc:
+                        # No prior ownership receipt is reusable. Native collection
+                        # rechecks UID and policy, then applies the normal gate.
+                        reason = 'classic_attribution_read_timeout'
+                        attribution = dict(ready=False, status='BLOCKED_DATA', reason=reason,
+                            pending=[reason], account_id=budget['account_id'],
+                            receipt_sha256=self._classic_policy.receipt_sha256,
+                            stage=exc.args[0] if isinstance(exc, AttributionReadTimeout) else 'request_budget')
+                capture_started = time.monotonic()
+                result = await collect_classic_risk(self.db, self.pm, budget['account_id'], attribution=attribution,
                     expected_receipt_sha256=getattr(self._classic_policy, 'receipt_sha256', None))
+                # Diagnostics belong to the report cache, outside the immutable financial record.
+                return dict(result, sample_timing_ms={
+                    'policy_and_attribution': round((capture_started - started) * 1000),
+                    'native': round((time.monotonic() - capture_started) * 1000),
+                })
             except ClassicAttributionBlocked as exc:
                 # Only this exact internal code is a policy race; ownership or
                 # integrity failures must never be retried as revision changes.
@@ -233,6 +264,7 @@ class EvidenceJobs:
             end = attribution.get('coverage_end_ms')
             health = dict(observed_ms=now_ms, financial_as_of_ms=summary.get('as_of_ms'),
                 status=summary['status'], reasons=summary.get('reasons', []),
+                sample_timing_ms=summary.get('sample_timing_ms'),
                 attribution_reasons=details, symbols=symbols,
                 collection_error_code=summary.get('collection_error_code'),
                 coverage_end_ms=end,

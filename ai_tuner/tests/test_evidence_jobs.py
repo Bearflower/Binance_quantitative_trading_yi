@@ -623,3 +623,72 @@ async def test_classic_budget_yield_error_is_classified_as_binance_api_error(tmp
     assert result['collection_error_code'] == -1003
     # transient_failure 白名单应命中
     assert risk_incidents.transient_failure(result) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error', ['deadline', 'yield', 'db', 'cancel'])
+async def test_attribution_read_budget_preserves_native_capture_only_on_read_timeout(tmp_path, monkeypatch, error):
+    import asyncio
+    from shared.accounting import classic_attribution as a
+    from ai_tuner.engine import request_budget as budget
+    from ai_tuner.monitor.classic_account_risk import apply_attribution_gate
+    from ai_tuner.monitor.risk_incidents import notification_signature
+    obj = job(tmp_path)
+    obj.classic = True
+    policy = SimpleNamespace(receipt_sha256='a'*64, revision=3)
+    monkeypatch.setattr(m, 'read_history_acceptance', AsyncMock(return_value=policy))
+    before = time.monotonic()
+
+    async def reconcile(*args, read_deadline, **kwargs):
+        assert before < read_deadline <= time.monotonic() + 38
+        assert budget._REQUEST_DEADLINE.get() == read_deadline
+        if error == 'yield':
+            raise budget.BudgetYieldError(-1003, 'private')
+        if error == 'deadline':
+            raise a.AttributionReadTimeout('links')
+        if error == 'cancel':
+            raise asyncio.CancelledError()
+        raise asyncio.TimeoutError('private')
+
+    async def capture(*args, attribution, expected_receipt_sha256):
+        assert budget._REQUEST_DEADLINE.get() is None
+        assert expected_receipt_sha256 == policy.receipt_sha256
+        assert attribution['ready'] is False and not attribution.get('coverage_end_ms')
+        return apply_attribution_gate(dict(account_id='default', acceptance_sha256=policy.receipt_sha256,
+            as_of_ms=123456, financial_evidence_verified=True, status='BLOCKED_DATA',
+            unresolved_sampling_gap_through_ms=123, reasons=['classic_sampling_gap']), attribution)
+
+    monkeypatch.setattr(a, 'reconcile_classic_attribution', reconcile)
+    collect = AsyncMock(side_effect=capture)
+    monkeypatch.setattr(m, 'collect_classic_risk', collect)
+    if error == 'cancel':
+        with pytest.raises(asyncio.CancelledError):
+            await obj.sample_risk()
+        collect.assert_not_awaited()
+        return
+    result = await obj.sample_risk()
+    assert 'private' not in json.dumps(result) and result['status'] == 'BLOCKED_DATA'
+    if error == 'db':
+        collect.assert_not_awaited()
+        assert result['reasons'] == ['classic_risk_collection_failed:TimeoutError']
+    else:
+        assert result['financial_evidence_verified'] and result['as_of_ms'] == 123456
+        assert 'current_income_attribution_pending' in result['reasons']
+        assert result['income_attribution']['reason'] == 'classic_attribution_read_timeout'
+        assert notification_signature(result) == notification_signature(dict(result,
+            reasons=['classic_sampling_gap'], income_attribution=None))
+
+
+@pytest.mark.asyncio
+async def test_policy_unavailable_does_not_clear_breach(tmp_path, monkeypatch):
+    obj = job(tmp_path)
+    obj.classic = True
+    m.atomic_report(tmp_path / 'account-risk-latest.json', dict(
+        account_id='default', status='SAFETY_REVIEW', budget_id='default-classic-3',
+        as_of_ms=1, known_breach={'id':'b'}, max_drawdown_ratio='.06', limit_ratio='0.05'))
+    monkeypatch.setattr(m, 'read_history_acceptance', AsyncMock(return_value=None))
+    monkeypatch.setattr(m, 'collect_classic_risk', AsyncMock(return_value=m.classic_budget_block('default')))
+    for _ in range(2):
+        result = await obj.sample_risk()
+        assert result['status'] == 'SAFETY_REVIEW' and result['known_breach'] == {'id':'b'}
+        assert result['max_drawdown_ratio'] == '.06' and result['limit_ratio'] == '0.05'

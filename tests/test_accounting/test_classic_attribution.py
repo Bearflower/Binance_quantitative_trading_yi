@@ -179,10 +179,117 @@ async def test_fact_reader_uses_fixed_account_window_without_fact_writes(monkeyp
             if sql==m._INCOME_SQL:
                 assert args[1:]==(p.classic_flat_at,end)
                 return d['incomes']
-            if sql==m._CURSOR_SQL:
-                assert args[1:]==(int(p.classic_flat_at.timestamp()*1000),int(end.timestamp()*1000))
-                return d['cursors']
             assert 'execution_fact_fill' in sql and args[1:]==(p.classic_flat_at,end)
             return d['fills']
+        async def cursor(self,sql,*args,prefetch):
+            assert sql.startswith(m._CURSOR_SQL) and prefetch == 2048
+            assert args == ('default',int(p.classic_flat_at.timestamp()*1000),int(end.timestamp()*1000),['ETHUSDT'])
+            for row in d['cursors']:
+                yield row
     result=await m._facts(Connection(),'default',p.classic_flat_at,end)
     assert result=={k:d[k] for k in ('incomes','fills','cursors')}
+
+
+@pytest.mark.asyncio
+async def test_cursor_stream_has_no_one_millisecond_grace(monkeypatch):
+    from shared.accounting import classic_attribution as m
+    p, end, d = facts(monkeypatch)
+    start = int(p.classic_flat_at.timestamp()*1000)
+    stop = int(end.timestamp()*1000)
+    first = d['cursors'][0]
+    rows = [dict(first, window_start_ms=start+i, covered_until_ms=start+i+2) for i in range(3000)]
+    rows += [dict(first, window_start_ms=start+3001, page_complete=False),
+             dict(first, window_start_ms=start+3001, request_status='error'),
+             dict(first, window_start_ms=start+3002), *d['cursors'][1:]]
+    rows.sort(key=lambda r: r['window_start_ms'])
+
+    class Reader:
+        async def fetch(self, sql, *args):
+            return d['incomes'] if sql == m._INCOME_SQL else d['fills']
+        async def cursor(self, sql, *args, prefetch):
+            assert 'ORDER BY window_start_ms' in sql and 'symbol IS NULL' in sql
+            assert args == ('default', start, stop, ['ETHUSDT'])
+            for row in rows:
+                yield row
+
+    actual = (await m._facts(Reader(), 'default', p.classic_flat_at, end))['cursors']
+    assert len(actual) == 8
+    args = ('default', start, stop, {'ETHUSDT'})
+    assert m.verified_fact_cutoff(actual, *args) == m.verified_fact_cutoff(rows, *args) == start+3001
+    assert m.coverage_gaps(actual, *args) == m.coverage_gaps(rows, *args) == ['fills:ETHUSDT']
+    assert rows[0]['covered_until_ms'] == start+2
+
+
+@pytest.mark.asyncio
+async def test_read_deadline_is_absolute_and_cancels_stalled_call():
+    import asyncio
+    import time
+    from shared.accounting import classic_attribution as m
+    events = []
+    async def stall():
+        events.append('started')
+        try:
+            await asyncio.sleep(1)
+        finally:
+            events.append('cancelled')
+    deadline = time.monotonic() + .02
+    for stage in ('uid', 'positions', 'links'):
+        with pytest.raises(m.AttributionReadTimeout, match=stage):
+            await m._bounded_read(deadline, stage, stall)
+    assert events == ['started', 'cancelled']
+
+
+@pytest.mark.asyncio
+async def test_real_cursor_scope_and_cutoff_in_both_transactions(monkeypatch):
+    import os
+    from pathlib import Path
+    from urllib.parse import urlsplit
+    import asyncpg
+    from shared.accounting import classic_attribution as m
+
+    dsn = os.getenv('ATTRIBUTION_TEST_DSN')
+    if not dsn:
+        pytest.skip('ATTRIBUTION_TEST_DSN not set')
+    url = urlsplit(dsn)
+    assert url.hostname in ('localhost', '127.0.0.1', '::1') and url.path == '/attribution_tests'
+    policy, end, data = facts(monkeypatch)
+    start = data['cursors'][0]['window_start_ms']
+    conn = await asyncpg.connect(dsn)
+    txn = conn.transaction(isolation='serializable')
+    await txn.start()
+    try:
+        # Real column types, isolated schema and rollback even on assertion failure.
+        ddl = (Path(__file__).resolve().parents[2] /
+               'database/postgres/init-scripts/11-execution-facts.sql').read_text()
+        await conn.execute('CREATE SCHEMA cursor_contract')
+        for name in ('income', 'fill', 'cursor'):
+            table = 'trading.execution_fact_' + name
+            stmt = ddl.split('CREATE TABLE IF NOT EXISTS '+table, 1)[1].split(');', 1)[0]
+            await conn.execute('CREATE TABLE cursor_contract.execution_fact_' + name + stmt + ');')
+        monkeypatch.setattr(m, '_INCOME_SQL', m._INCOME_SQL.replace('trading.', 'cursor_contract.'))
+        monkeypatch.setattr(m, '_CURSOR_SQL', m._CURSOR_SQL.replace('trading.', 'cursor_contract.'))
+        class Scoped:
+            async def fetch(self, sql, *args):
+                return await conn.fetch(sql.replace('trading.', 'cursor_contract.'), *args)
+            def cursor(self, *args, **kwargs):
+                return conn.cursor(*args, **kwargs)
+        await conn.execute("""INSERT INTO cursor_contract.execution_fact_cursor
+            (source,account_id,income_type,symbol,window_start_ms,covered_until_ms,page_complete,request_status)
+            SELECT CASE WHEN sym IS NULL THEN 'fapi/income' ELSE 'fapi/userTrades' END,
+                'default', CASE WHEN sym IS NULL THEN 'COMMISSION' END, sym, i, i+1,true,'ok'
+            FROM generate_series($1::bigint,$1::bigint+5000) i CROSS JOIN
+            (VALUES (NULL::text), ('A'), ('B'), ('C')) symbols(sym) WHERE i!=$1+4100""", start)
+        empty = await m._facts(Scoped(), 'default', policy.classic_flat_at, end)
+        assert [c['symbol'] for c in empty['cursors']] == [None, None]
+        await conn.execute("""INSERT INTO cursor_contract.execution_fact_income
+            (account_id,symbol,income_type,tran_id,event_time_utc) VALUES ('default','A','COMMISSION',1,$1)""",
+            policy.classic_flat_at)
+        await conn.execute("""INSERT INTO cursor_contract.execution_fact_fill
+            (account_id,symbol,trade_id,trade_time_utc) VALUES ('default','B',2,$1)""", policy.classic_flat_at)
+        actual = await m._facts(Scoped(), 'default', policy.classic_flat_at, end)
+        assert len(actual['cursors']) == 6
+        assert {c['symbol'] for c in actual['cursors']} == {None, 'A', 'B'}
+        assert {c['covered_until_ms'] for c in actual['cursors']} == {start+4100, start+5001}
+    finally:
+        await txn.rollback()
+        await conn.close()

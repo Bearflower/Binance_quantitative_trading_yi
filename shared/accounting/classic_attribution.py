@@ -6,10 +6,12 @@ Unknown owners remain unknown; no trading endpoint or policy mutation is used.
 """
 from __future__ import annotations
 from datetime import datetime, timezone
+import asyncio
 import os
 import time
 
 from shared.readonly_client import ReadOnlyBinanceClient
+from shared.accounting.account_cutover import FILL_SOURCES, INCOME_SOURCES, account_cutover_ms
 from shared.accounting.history_tolerance import read_history_acceptance
 from shared.accounting.equity_bridge import signed_spot_uid_sha256
 from shared.accounting.economic_ledger import coverage_gaps
@@ -74,12 +76,53 @@ async def _facts(connection, account, start, end):
         order_id,side,qty,commission,commission_asset,realized_pnl,trade_time_utc
         FROM trading.execution_fact_fill WHERE account_id=$1
         AND trade_time_utc >= $2 AND trade_time_utc < $3''',account,start,end)]
-    cursors=[dict(r) for r in await connection.fetch(_CURSOR_SQL,account,
-        int(start.timestamp()*1000),int(end.timestamp()*1000))]
+    symbols = _symbols(dict(incomes=incomes, fills=fills))
+    left, right = int(start.timestamp()*1000), int(end.timestamp()*1000)
+    cutover = account_cutover_ms(account)
+    classic = cutover is not None and left >= cutover
+    cursors = []
+    tails = {}
+    # Both callers own a transaction. Recompute the scope in each snapshot.
+    # NULL covers income streams even when there are no active symbols.
+    sql = _CURSOR_SQL + """
+        AND (symbol IS NULL OR symbol = ANY($4::text[]))
+        ORDER BY window_start_ms"""
+    async for row in connection.cursor(sql, account, left, right, symbols, prefetch=2048):
+        start_ms, end_ms = row['window_start_ms'], row['covered_until_ms']
+        if (not classic or row['source'] not in (INCOME_SOURCES[1], FILL_SOURCES[1])
+                or row['page_complete'] is not True or row['request_status'] != 'ok'
+                or end_ms < start_ms):
+            cursors.append(dict(row))
+            continue
+        # Only these two coverage checks consume the cursors. Preserve every
+        # gap, including 1 ms. Never join different income types or sources.
+        key = (row['account_id'], row['source'], row['income_type'], row['symbol'])
+        last = tails.get(key)
+        if last is not None and start_ms <= last['covered_until_ms']:
+            last['covered_until_ms'] = max(last['covered_until_ms'], end_ms)
+        else:
+            tails[key] = dict(row)
+            cursors.append(tails[key])
     return dict(incomes=incomes,fills=fills,cursors=cursors)
 
 
-async def reconcile_classic_attribution(db, client, acceptance=None):
+class AttributionReadTimeout(TimeoutError):
+    """Only a signed read timed out. No ownership write has started."""
+
+
+async def _bounded_read(deadline, stage, call, *args, **kwargs):
+    if deadline is None:
+        return await call(*args, **kwargs)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise AttributionReadTimeout(stage)
+    try:
+        return await asyncio.wait_for(call(*args, **kwargs), timeout=remaining)
+    except asyncio.TimeoutError as exc:
+        raise AttributionReadTimeout(stage) from exc
+
+
+async def reconcile_classic_attribution(db, client, acceptance=None, *, read_deadline=None):
     """Verify external positions, then re-read/replay/write in SERIALIZABLE.
 
     ``acceptance`` may pin a caller's revision; it is never trusted instead of
@@ -89,7 +132,8 @@ async def reconcile_classic_attribution(db, client, acceptance=None):
             or client.testnet or client.base_url.rstrip('/')!='https://fapi.binance.com'):
         raise ClassicAttributionBlocked('classic_readonly_production_client_required')
     account=os.environ.get('TRADE_ACCOUNT_ID','default')
-    uid=await signed_spot_uid_sha256(client,require_classic_trading=True)
+    uid = await _bounded_read(read_deadline, 'uid', signed_spot_uid_sha256, client,
+                              require_classic_trading=True)
     policy=await read_history_acceptance(db,account,expected_uid=uid)
     if policy is None:
         return dict(status='NOT_ENABLED',ready=False,pending=['classic_history_acceptance_missing'],reason='classic_history_acceptance_missing')
@@ -114,13 +158,18 @@ async def reconcile_classic_attribution(db, client, acceptance=None):
     scoped={key:[r for r in preliminary[key] if r['event_time_utc' if key=='incomes' else 'trade_time_utc']<end]
             for key in ('incomes','fills')}
     symbols=_symbols(scoped)
+    del preliminary, scoped
     quantities={}; proofs={}
     for symbol in symbols:
-        quantity,reason,proof=await verified_position_at_cutoff(client,symbol,end_ms)
+        quantity, reason, proof = await _bounded_read(
+            read_deadline, 'positions', verified_position_at_cutoff, client, symbol, end_ms)
         if reason:
             return dict(status='BLOCKED_DATA',ready=False,pending=[reason],reason=reason,symbol=symbol,end_ms=end_ms,coverage_end_ms=end_ms)
         quantities[symbol]=quantity;proofs[symbol]=proof
-    links=await _fetch_links(client,symbols,int(start.timestamp()*1000),end_ms) if symbols else []
+    links = await _bounded_read(read_deadline, 'links', _fetch_links, client, symbols,
+                                int(start.timestamp()*1000), end_ms) if symbols else []
+    if read_deadline is not None and time.monotonic() >= read_deadline:
+        raise AttributionReadTimeout('before_replay')
     links=[dict(row,account_id=account) for row in links]
     async with db.pool.acquire() as connection:
         async with income_account_lock(connection,account):
