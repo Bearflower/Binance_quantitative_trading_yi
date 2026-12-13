@@ -1,0 +1,54 @@
+name: Promote verified AI Tuner sampling image
+on:
+  push:
+    branches: [codex/ai-tuner-promote-20261213]
+concurrency:
+  group: deploy-refs/heads/main
+  cancel-in-progress: false
+  queue: max
+permissions:
+  contents: read
+  packages: write
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      REPO: ghcr.io/bearflower/trading-ai-tuner
+      BASE: sha256:c21b06c5e6c19259fd02d7caa04b11feb2fc47d28429991517a731d832cf90f2
+      ACTIVE: sha256:bfb1cbfe16dbfcaf18c5518bbdc0d0223fc3cd9306fd06d6d633763ee85a3c26
+      FORMAL: 147d40ca86fb62d599ecc749ac15aad558bd74c5
+      SOURCE: 44ce81a7b612a43a6d3bd8cf941082ed753fb381
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FORMAL }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify main, running image and exact predecessor before moving latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^2)" = "$SOURCE"
+          test "$(git rev-parse HEAD^1)" = "54474f730e9b61fb448be247aa9ead651d0fe7c5"
+          git diff --exit-code "$SOURCE" HEAD
+          test "$(git rev-parse HEAD^{tree})" = c97a159700b98b6feeb5a5778d3394c6d4a3ff5f
+          docker pull "$REPO@$ACTIVE"
+          docker run --rm --network none --entrypoint grep "$REPO@$ACTIVE" -Fx "GIT_SHA=$SOURCE" /app/VERSION
+          sha256sum ai_tuner/monitor/evidence_jobs.py ai_tuner/monitor/risk_incidents.py shared/accounting/classic_attribution.py ai_tuner/allocation/activity_evidence.py | docker run -i --rm --network none --entrypoint sha256sum "$REPO@$ACTIVE" -c -
+          latest() { docker buildx imagetools inspect "$REPO:latest" --raw | sha256sum | awk '{print "sha256:" $1}'; }
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$FORMAL"
+          current=$(latest)
+          echo "previous=$current"
+          if [ "$current" = "$ACTIVE" ]; then exit 0; fi
+          test "$current" = "$BASE"
+          docker buildx imagetools create --prefer-index=false -t "$REPO:latest" "$REPO@$ACTIVE"
+          final=$(latest)
+          echo "published=$final"
+          test "$final" = "$ACTIVE"
