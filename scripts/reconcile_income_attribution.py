@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections import defaultdict
+from copy import deepcopy
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -228,16 +229,24 @@ def plan_reconciliation(incomes, fills, trade_records, algo_links,
     by_symbol = defaultdict(list)
     for fill in fills:
         by_symbol[(str(fill["account_id"]), str(fill["symbol"]))].append(fill)
+    # One immutable source snapshot per plan. Never reuse owners across
+    # calls, accounts, symbols, or the PM / classic account cutover.
+    scopes = {}
     order_rows, derived_rows, rejected, conflicts = {}, [], [], []
     for income in incomes:
         account, symbol = str(income["account_id"]), str(income["symbol"])
         cutover = account_cutover_ms(account)
         epoch = order_epoch(income.get("event_time_utc"), cutover)
-        scoped_fills = [fill for fill in by_symbol[(account, symbol)]
-                        if epoch and order_epoch(fill.get("trade_time_utc"), cutover) == epoch]
-        by_trade = {str(fill["trade_id"]): fill for fill in scoped_fills}
-        scoped_rows, order_evidence = _order_map(
-            account, symbol, scoped_fills, trade_records, algo_links, condition_orders)
+        scope = (account, symbol, epoch)
+        if scope not in scopes:
+            scoped_fills = [fill for fill in by_symbol[(account, symbol)]
+                            if epoch and order_epoch(fill.get("trade_time_utc"), cutover) == epoch]
+            by_trade = {str(fill["trade_id"]): fill for fill in scoped_fills}
+            scoped_rows, order_evidence = _order_map(
+                account, symbol, scoped_fills, trade_records, algo_links, condition_orders)
+            scopes[scope] = by_trade, scoped_rows, order_evidence
+        by_trade, scoped_rows, order_evidence = scopes[scope]
+        # Preserve last-writer order for keys shared across epochs.
         order_rows.update(scoped_rows)
         replay = replay_by_symbol.get((account, symbol))
         derived, reason = derive_income(income, by_trade, order_evidence, replay)
@@ -262,6 +271,9 @@ def plan_reconciliation(incomes, fills, trade_records, algo_links,
                 conflicts.append({"account_id": account, "income_type": key[1],
                                   "tran_id": key[2], "reason": "derived_evidence_conflict"})
             continue
+        if derived["method"] == "exact_order":
+            # Keep mutable ownership evidence private to each new income.
+            derived["evidence"]["order_evidence"] = deepcopy(derived["evidence"]["order_evidence"])
         derived_rows.append(derived)
     return {"order_rows": list(order_rows.values()), "derived_rows": derived_rows,
             "rejected": rejected, "conflicts": conflicts,
