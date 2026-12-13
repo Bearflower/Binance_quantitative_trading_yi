@@ -49,15 +49,17 @@ jobs:
           605a26d27ddc3d0e5cc052edf3b73fadb1eb208026181239066f26d141e222a2  /app/ai_tuner/monitor/risk_incidents.py
           90d7afc90a8e3bad31d43aedfb2a78bdd5a9b7e6dd951efa4cb54256872291a9  /app/shared/accounting/classic_attribution.py
           cf1287f4c1b99831d951cc032e1561639d1029f4d56ad1e142929b72cc318f5c  /app/scripts/reconcile_income_attribution.py
+          5bf257b66b4243913271690de9df9581427c6993e4c6f45c073c4bfa3b2e08f0  /app/ai_tuner/engine/request_budget.py
           BEFORE
           echo '493067d918eb2134aaf5e30d6bb00f32083a393d6c95a94cef2b216c88d17738  ai_tuner/monitor/evidence_jobs.py' > expected
+          echo '580e9611711aaa6914afa15a6f28219e5f79e30f7ed75397f11b7487c752ae14  ai_tuner/engine/request_budget.py' >> expected
           sha256sum -c expected
           deploy_id=$(printf '%08X' "$((GITHUB_RUN_NUMBER * 256 + GITHUB_RUN_ATTEMPT))")
           mkdir layer
-          cp --parents ai_tuner/monitor/evidence_jobs.py layer/
+          cp --parents ai_tuner/monitor/evidence_jobs.py ai_tuner/engine/request_budget.py layer/
           printf 'DEPLOY_TIME=%s\nGIT_COMMIT=%.7s cooldown scope\nGIT_SHA=%s\nDEPLOY_ID=%s\n' \
             "$(date -u '+%F %T')" "$GITHUB_SHA" "$GITHUB_SHA" "$deploy_id" > layer/VERSION
-          printf 'FROM %s\nCOPY --chown=1000:1000 ai_tuner/monitor/evidence_jobs.py /app/ai_tuner/monitor/evidence_jobs.py\nCOPY --chown=1000:1000 VERSION /app/VERSION\n' "$BASE" > layer/Dockerfile
+          printf 'FROM %s\nCOPY --chown=1000:1000 ai_tuner/ /app/ai_tuner/\nCOPY --chown=1000:1000 VERSION /app/VERSION\n' "$BASE" > layer/Dockerfile
           image="$REPO:cooldown-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           docker build --network none --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" layer
           docker run --rm --network none --entrypoint python "$image" -B -c '

@@ -152,6 +152,10 @@ class RequestBudget:
             while True:
                 self._check_deadline(deadline)
                 if entry != min(self._waiters):
+                    # A sleeping head cannot signal us until after cooldown.
+                    # Reject only if even immediate promotion would be too late.
+                    if scoped_deadline is not None:
+                        self._check_deadline(deadline, self._delay(url))
                     await self._changed.wait()
                     continue
                 wait = self._delay(url)
