@@ -1,7 +1,7 @@
 import hashlib
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 
@@ -86,9 +86,16 @@ async def test_only_collector_can_start_and_it_rechecks_before_each_collection(s
     monkeypatch.setattr(collector, "_maybe_open_sink", AsyncMock(return_value=(object(), db)))
     monkeypatch.setattr(collector, "_maybe_close_sink", AsyncMock())
     monkeypatch.setattr(collector, "_build_client_from_env", lambda *, read_only: (api, 0) if read_only else (None, 2))
+    conn = SimpleNamespace(fetchval=AsyncMock(return_value=True), execute=AsyncMock())
+    db.pool = MagicMock()
+    lease = db.pool.acquire.return_value
+    lease.__aenter__.return_value = conn
     collect = AsyncMock(return_value=dict(complete=True))
     monkeypatch.setattr(collector, "collect_window", collect)
     assert await collector._run(args) == 0
+    conn.fetchval.assert_awaited_once_with("SELECT pg_try_advisory_lock($1::bigint)", ANY)
+    conn.execute.assert_awaited_once_with("SELECT pg_advisory_unlock($1::bigint)", conn.fetchval.await_args.args[1])
+    lease.__aexit__.assert_awaited_once()
     assert json.loads(capsys.readouterr().out)["collector_recovery_sha256"] == pin
     with pytest.raises(ValueError, match="权益"):
         await verify_cutover_ledger(api, db, trading_writer=True)

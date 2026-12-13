@@ -3,7 +3,9 @@ from copy import deepcopy
 import json
 
 HEALTHY = frozenset(('VERIFIED', 'VERIFIED_WITH_ACCEPTED_HISTORY'))
-TRANSIENT_ATTRIBUTION = frozenset(('classic_native_watermark_stale', 'post_cutoff_fill'))
+TRANSIENT_ATTRIBUTION = frozenset((
+    'classic_native_watermark_stale', 'post_cutoff_fill', 'classic_attribution_read_timeout',
+))
 FAILURE_DELAY_MS = 120000  # three minute-spaced observations
 RECOVERY_DELAY_MS = 60000  # two minute-spaced healthy observations
 DATA_ALERT_COOLDOWN_MS = 3600000
