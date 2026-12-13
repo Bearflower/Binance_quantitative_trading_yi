@@ -651,7 +651,7 @@ async def test_attribution_read_budget_preserves_native_capture_only_on_read_tim
         raise asyncio.TimeoutError('private')
 
     async def capture(*args, attribution, expected_receipt_sha256):
-        assert budget._REQUEST_DEADLINE.get() is None
+        assert before + 44 < budget._REQUEST_DEADLINE.get() <= time.monotonic() + 45
         assert expected_receipt_sha256 == policy.receipt_sha256
         assert attribution['ready'] is False and not attribution.get('coverage_end_ms')
         return apply_attribution_gate(dict(account_id='default', acceptance_sha256=policy.receipt_sha256,
@@ -692,3 +692,51 @@ async def test_policy_unavailable_does_not_clear_breach(tmp_path, monkeypatch):
         result = await obj.sample_risk()
         assert result['status'] == 'SAFETY_REVIEW' and result['known_breach'] == {'id':'b'}
         assert result['max_drawdown_ratio'] == '.06' and result['limit_ratio'] == '0.05'
+
+
+@pytest.mark.asyncio
+async def test_native_get_yields_if_cooldown_exceeds_entire_sample(tmp_path, monkeypatch):
+    import asyncio
+    from ai_tuner.engine import request_budget as budget
+    from shared.accounting import classic_attribution as a
+    obj = job(tmp_path)
+    obj.classic = True
+    policy = SimpleNamespace(receipt_sha256='a'*64, revision=3)
+    monkeypatch.setattr(m, 'read_history_acceptance', AsyncMock(return_value=policy))
+    monkeypatch.setattr(a, 'reconcile_classic_attribution', AsyncMock(return_value={'ready': True}))
+    blocked = budget.RequestBudget()
+    blocked.blocked_until = time.monotonic() + 61
+    entered = []
+
+    async def capture(*args, **kwargs):
+        async with blocked.slot("https://fapi.binance.com"):
+            entered.append(True)
+
+    monkeypatch.setattr(m, 'collect_classic_risk', capture)
+    result = await asyncio.wait_for(obj.sample_risk(), timeout=.4)
+    assert result['status'] == 'BLOCKED_DATA' and result['as_of_ms'] is None
+    assert result['collection_error_code'] == -1003
+    assert result['collection_stage'] == 'native_request_budget'
+    assert not entered and not blocked._waiters and budget._REQUEST_DEADLINE.get() is None
+    assert blocked.blocked_until > time.monotonic()
+    assert not result.get('financial_evidence_verified')
+    obj.messenger.send_alert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_flat_anchor_cooldown_keeps_completed_batch_and_no_signed_anchor(tmp_path, monkeypatch):
+    import asyncio
+    from ai_tuner.engine import request_budget as budget
+    obj = job(tmp_path)
+    obj.classic = True
+    blocked = budget.RequestBudget()
+    blocked.blocked_until = time.monotonic() + 61
+    async def anchor(*args):
+        async with blocked.slot("https://fapi.binance.com"):
+            raise AssertionError('unexpected admission')
+    monkeypatch.setattr(m, 'collect_flat_anchors', anchor)
+    monkeypatch.setattr(m, 'collect_entry_activity', AsyncMock(return_value={'batch_complete':True}))
+    result = await asyncio.wait_for(obj.sample_activity(), timeout=.4)
+    assert result['batch_complete'] and result['flat_anchors_observed'] is None
+    assert result['flat_anchor_error'] == 'BudgetYieldError'
+    assert not blocked._waiters and budget._REQUEST_DEADLINE.get() is None

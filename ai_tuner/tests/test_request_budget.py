@@ -465,3 +465,35 @@ async def test_admit_deadline_raises_budget_yield_error():
         await b.admit()
     assert caught.value.code == -1003
     assert getattr(caught.value, 'retryable', True) is False
+
+
+@pytest.mark.asyncio
+async def test_scoped_get_yields_behind_an_existing_cooldown_waiter():
+    m = load()
+    clock = Clock()
+    first_waiting = asyncio.Event()
+    release = asyncio.Event()
+    url = 'https://fapi.binance.com'
+
+    async def sleep(delay):
+        first_waiting.set()
+        await release.wait()
+        clock.now += delay
+
+    b = m.RequestBudget(clock=clock.monotonic, sleep=sleep)
+    b.blocked_until = 61
+    async def read():
+        async with b.slot(url):
+            return clock.now
+
+    first = asyncio.create_task(read())
+    try:
+        await asyncio.wait_for(first_waiting.wait(), .5)
+        with m.request_priority(deadline=45):
+            with pytest.raises(m.BudgetYieldError):
+                await asyncio.wait_for(read(), .2)
+        assert clock.now == 0 and len(b._waiters) == 1 and b.blocked_until == 61
+    finally:
+        release.set()
+        assert await asyncio.wait_for(first, .5) == 61
+    assert not b._waiters
