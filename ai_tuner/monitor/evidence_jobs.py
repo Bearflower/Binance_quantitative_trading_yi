@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -52,6 +53,7 @@ CLASSIC_SAMPLE_TIMEOUT_SECONDS = 45.0
 # End only attribution HTTP work early. Replay and capture share the remaining
 # budget. The outer sample deadline remains the only whole-transaction limit.
 CLASSIC_ATTRIBUTION_READ_SECONDS = 36.0
+CLASSIC_ANCHOR_READ_SECONDS = 50.0
 
 
 class EvidenceJobs:
@@ -110,11 +112,16 @@ class EvidenceJobs:
             budget['expected_baseline_time_ms'] = pin['exchange_time_ms']
         if self.classic:
             previous = self.latest_risk()
+            sample_started = time.monotonic()
             try:
                 result = await asyncio.wait_for(self._capture_classic_risk(budget),
                                                 timeout=CLASSIC_SAMPLE_TIMEOUT_SECONDS)
             except Exception as exc:
+                from ai_tuner.engine.request_budget import BudgetYieldError
                 result = classic_budget_block(budget['account_id'])
+                result['collection_elapsed_ms'] = round((time.monotonic()-sample_started)*1000)
+                if isinstance(exc, BudgetYieldError):
+                    result['collection_stage'] = 'native_request_budget'
                 family = ('BinanceAPIError' if isinstance(exc, BinanceAPIError)
                           else type(exc).__name__)
                 result.update(status='SAFETY_REVIEW' if previous.get('known_breach') else 'BLOCKED_DATA',
@@ -174,8 +181,12 @@ class EvidenceJobs:
                             receipt_sha256=self._classic_policy.receipt_sha256,
                             stage=exc.args[0] if isinstance(exc, AttributionReadTimeout) else 'request_budget')
                 capture_started = time.monotonic()
-                result = await collect_classic_risk(self.db, self.pm, budget['account_id'], attribution=attribution,
-                    expected_receipt_sha256=getattr(self._classic_policy, 'receipt_sha256', None))
+                # A 61s IP cooldown cannot fit in this sample. Let admission
+                # reject it before waiting on the native account transaction.
+                with request_priority(deadline=started + CLASSIC_SAMPLE_TIMEOUT_SECONDS):
+                    result = await collect_classic_risk(
+                        self.db, self.pm, budget['account_id'], attribution=attribution,
+                        expected_receipt_sha256=getattr(self._classic_policy, 'receipt_sha256', None))
                 # Diagnostics belong to the report cache, outside the immutable financial record.
                 return dict(result, sample_timing_ms={
                     'policy_and_attribution': round((capture_started - started) * 1000),
@@ -265,6 +276,8 @@ class EvidenceJobs:
             health = dict(observed_ms=now_ms, financial_as_of_ms=summary.get('as_of_ms'),
                 status=summary['status'], reasons=summary.get('reasons', []),
                 sample_timing_ms=summary.get('sample_timing_ms'),
+                collection_elapsed_ms=summary.get('collection_elapsed_ms'),
+                collection_stage=summary.get('collection_stage'),
                 attribution_reasons=details, symbols=symbols,
                 collection_error_code=summary.get('collection_error_code'),
                 coverage_end_ms=end,
@@ -373,6 +386,9 @@ class EvidenceJobs:
                     kinds = sorted({event['kind'] for event in events})
                     health = dict(observed_ms=now_ms, financial_as_of_ms=summary.get('as_of_ms'),
                         status=summary['status'], reasons=summary.get('reasons', []),
+                        sample_timing_ms=summary.get('sample_timing_ms'),
+                        collection_elapsed_ms=summary.get('collection_elapsed_ms'),
+                        collection_stage=summary.get('collection_stage'),
                         attribution_reasons=details, symbols=symbols,
                         collection_error_code=summary.get('collection_error_code'), coverage_end_ms=end,
                         watermark_age_ms=now_ms-end if type(end) is int else None,
@@ -557,11 +573,16 @@ class EvidenceJobs:
                     additional_tp_algo_ids=list(extra))
 
     async def sample_activity(self):
+        from ai_tuner.engine.request_budget import request_priority
+        anchor_deadline = time.monotonic() + CLASSIC_ANCHOR_READ_SECONDS
         result = await collect_entry_activity(self.db, self.pm, self.budget['account_id'],
                                               max_requests=20)
         try:
-            result['flat_anchors_observed'] = await collect_flat_anchors(
-                self.db, self.pm, self.budget['account_id'])
+            # Limit optional anchor reads only, after the order batch is durable.
+            # Order lookup outcomes and oldest-first retry order remain unchanged.
+            with (request_priority(deadline=anchor_deadline) if self.classic else nullcontext()):
+                result['flat_anchors_observed'] = await collect_flat_anchors(
+                    self.db, self.pm, self.budget['account_id'])
         except Exception as exc:
             result['flat_anchors_observed'] = None
             result['flat_anchor_error'] = type(exc).__name__
