@@ -296,3 +296,86 @@ async def test_first_approval_requires_a_well_formed_legacy_allocation_anchor(da
     with pytest.raises(ValueError,match='anchor'):
         await append_acceptance(admin,candidate,0,None)
     assert await admin.fetchval('SELECT count(*) FROM trading.historical_risk_acceptance')==0
+
+
+def gap_candidate(revision=2):
+    candidate = payload(revision)
+    start = int(datetime.fromisoformat(candidate['accepted_through']).timestamp()*1000)
+    candidate.update(effective_at='2026-11-26T08:20:00+00:00',
+                     classic_sampling_gap_exceptions=[dict(start_ms=start, end_ms=start+400000)])
+    return candidate
+
+
+async def record_point(conn, at, revision=1):
+    await conn.execute("""INSERT INTO trading.classic_account_risk_point
+        (account_id, policy_revision, sample_time_ms, payload) VALUES ('default',$1,$2,'{}')""",
+        revision, at)
+
+
+@pytest.mark.asyncio
+async def test_exact_gaps_required_before_dry_run_and_apply(database):
+    from scripts.activate_history_acceptance import append_acceptance
+    connect, _ = database
+    conn = await connect()
+    with pytest.raises(ValueError, match='sampling_exception_parent_missing'):
+        await append_acceptance(conn, gap_candidate(1), 0, None)
+    parent = await append_acceptance(conn, payload(), 0, None)
+    await ready_gate(conn)
+    candidate = gap_candidate()
+    end = candidate['classic_sampling_gap_exceptions'][0]['end_ms']
+    await record_point(conn, end)
+    sha = parent['receipt_sha256']
+    for dry in (True, False):
+        bad = deepcopy(candidate)
+        bad['classic_sampling_gap_exceptions'][0]['end_ms'] -= 1
+        for other, error in ((bad, 'source_mismatch'), (dict(candidate, automatic_allocation=False),
+                'changed_other_approval_scope'), (dict(candidate, classic_sampling_gap_exceptions=None),
+                'scope_invalid')):
+            with pytest.raises(ValueError, match=error):
+                await append_acceptance(conn, other, 1, sha, dry_run=dry)
+    assert (await append_acceptance(conn, candidate, 1, sha, dry_run=True))['status']=='dry_run'
+    assert await conn.fetchval('SELECT count(*) FROM trading.historical_risk_acceptance') == 1
+    assert await conn.fetchval('SELECT ready AND allowed FROM trading.strategy_equity_gate')
+    receipt = await append_acceptance(conn, candidate, 1, sha)
+    assert receipt['status']=='applied'
+    await record_point(conn, end+400000, 2)
+    assert (await append_acceptance(conn, candidate, 1, sha))['status']=='already_applied'
+    with pytest.raises(ValueError, match='additional_gap'):
+        await append_acceptance(conn, gap_candidate(3), 2, receipt['receipt_sha256'])
+    both = gap_candidate(3)
+    both['classic_sampling_gap_exceptions'].append(dict(start_ms=end,end_ms=end+400000))
+    assert (await append_acceptance(conn, both, 2, receipt['receipt_sha256']))['status']=='applied'
+
+
+@pytest.mark.asyncio
+async def test_gap_added_while_waiting_for_writer_prevents_append(database):
+    from scripts.activate_history_acceptance import append_acceptance
+    connect, _ = database
+    admin, writer = await connect(), await connect()
+    parent = await append_acceptance(admin, payload(), 0, None)
+    candidate = gap_candidate()
+    end = candidate['classic_sampling_gap_exceptions'][0]['end_ms']
+    await record_point(admin, end)
+    async with writer.transaction():
+        await writer.execute("SELECT pg_advisory_xact_lock(hashtextextended('classic-account-risk-v1:default',0))")
+        task = asyncio.create_task(append_acceptance(admin, candidate, 1, parent['receipt_sha256']))
+        await wait_for_advisory_wait(writer, admin)
+        await record_point(writer, end+1000000)
+    with pytest.raises(ValueError, match='additional_gap'):
+        await task
+    assert await admin.fetchval('SELECT count(*) FROM trading.historical_risk_acceptance') == 1
+
+
+@pytest.mark.asyncio
+async def test_disabled_parent_cannot_authorize_a_gap_amendment(database):
+    from scripts.activate_history_acceptance import append_acceptance
+    connect, _ = database
+    conn = await connect()
+    parent = await append_acceptance(conn, payload(), 0, None)
+    gap = gap_candidate(3)
+    await record_point(conn, gap['classic_sampling_gap_exceptions'][0]['end_ms'])
+    disabled = await append_acceptance(conn, payload(2, False), 1, parent['receipt_sha256'])
+    with pytest.raises(ValueError, match='sampling_exception_parent_missing'):
+        await append_acceptance(conn, gap, 2, disabled['receipt_sha256'])
+    assert await read_history_acceptance(conn, 'default') is None
+    assert (await append_acceptance(conn, payload(3), 2, disabled['receipt_sha256']))['status']=='applied'
