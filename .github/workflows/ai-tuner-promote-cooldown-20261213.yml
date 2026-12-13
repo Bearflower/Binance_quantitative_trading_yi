@@ -1,0 +1,54 @@
+name: Promote verified AI Tuner cooldown image
+on:
+  push:
+    branches: [codex/ai-tuner-cooldown-promote-20261213]
+concurrency:
+  group: deploy-refs/heads/main
+  cancel-in-progress: false
+  queue: max
+permissions:
+  contents: read
+  packages: write
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      REPO: ghcr.io/bearflower/trading-ai-tuner
+      BASE: sha256:bfb1cbfe16dbfcaf18c5518bbdc0d0223fc3cd9306fd06d6d633763ee85a3c26
+      ACTIVE: sha256:21c13234c61d5f9e840eed5fa86cfe1cec993205e18f8d34dcd667f3591d88d8
+      FORMAL: 7cd8e231d099700de825b9c46d0018d3ad835df6
+      SOURCE: f2126b8ef860bd40904250ea2865090b5b46201e
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FORMAL }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify main, running image and exact predecessor before moving latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^2)" = "$SOURCE"
+          test "$(git rev-parse HEAD^1)" = "2ecbac02edcffcfa250893c1deaabfe1404fa194"
+          git diff --exit-code "$SOURCE" HEAD
+          test "$(git rev-parse HEAD^{tree})" = e239a78d39f6987df445b026642549a23dc5012e
+          docker pull "$REPO@$ACTIVE"
+          docker run --rm --network none --entrypoint grep "$REPO@$ACTIVE" -Fx "GIT_SHA=$SOURCE" /app/VERSION
+          sha256sum ai_tuner/engine/request_budget.py scripts/reconcile_income_attribution.py ai_tuner/monitor/evidence_jobs.py ai_tuner/monitor/risk_incidents.py shared/accounting/classic_attribution.py ai_tuner/allocation/activity_evidence.py | docker run -i --rm --network none --entrypoint sha256sum "$REPO@$ACTIVE" -c -
+          latest() { docker buildx imagetools inspect "$REPO:latest" --raw | sha256sum | awk '{print "sha256:" $1}'; }
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$FORMAL"
+          current=$(latest)
+          echo "previous=$current"
+          if [ "$current" = "$ACTIVE" ]; then exit 0; fi
+          test "$current" = "$BASE"
+          docker buildx imagetools create --prefer-index=false -t "$REPO:latest" "$REPO@$ACTIVE"
+          final=$(latest)
+          echo "published=$final"
+          test "$final" = "$ACTIVE"
