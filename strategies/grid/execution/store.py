@@ -182,6 +182,12 @@ class DecisionStore:
         """在订单恢复前核对账本归属；无标记的旧执行数据来自 PM。"""
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            # Version 5 alone does not establish compatible restart semantics.
+            # Do not consume a foreign active chain or bypass its refresh barrier.
+            if self.conn.execute("""SELECT 1 FROM schema_meta
+                    WHERE key GLOB 'grid_active_chain:*' OR key='grid_refresh_after'
+                    LIMIT 1""").fetchone():
+                raise RuntimeError("grid handoff requires compatible reader and review")
             row = self.conn.execute(
                 "SELECT value FROM schema_meta WHERE key='account_identity'").fetchone()
             if row is not None:
@@ -356,6 +362,37 @@ class DecisionStore:
             raise ValueError("duplicate active order intent") from exc
         return self.get_order(client_order_id)
 
+    def reject_reverse(self, source, draft):
+        """Retain the failed allocation for identity and audit, release zero fills."""
+        import json
+        key = draft.client_order_id
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            order = self.get_order(key)
+            parent = self.get_order(source)
+            links = self.conn.execute(
+                "SELECT epoch_id,source_client_order_id,quantity,status FROM pair "
+                "WHERE reverse_client_order_id=?", (key,)).fetchall()
+            if (not order or not parent or len(links)!=1 or links[0][1]!=source
+                    or links[0][0]!=parent['epoch_id'] or order['epoch_id']!=parent['epoch_id']
+                    or links[0][3]!='PREPARED' or Decimal(links[0][2])!=draft.quantity
+                    or order['role']!='REVERSE' or order['status']!='PREPARED'
+                    or order['side']!=draft.side or Decimal(order['price'])!=draft.price
+                    or Decimal(order['quantity'])!=draft.quantity or order['exchange_order_id'] is not None
+                    or Decimal(order['executed_qty']) or self.fills(key)
+                    or self.conn.execute("SELECT 1 FROM schema_meta WHERE key=?",
+                                         ('grid_paused_pair:'+key,)).fetchone()):
+                raise ValueError('contradictory reverse rejection')
+            self.conn.execute("UPDATE order_intent SET status='REJECTED' WHERE client_order_id=?", (key,))
+            self.conn.execute("UPDATE pair SET status='REJECTED' WHERE reverse_client_order_id=?", (key,))
+            self.conn.execute("INSERT INTO schema_meta VALUES(?,?)",
+                              ('order_rejection:'+key, json.dumps(dict(api_code=-5022,
+                               source=source, observed_at_ms=int(time.time()*1000), intent=order))))
+            self.conn.execute('COMMIT')
+        except BaseException:
+            self.conn.execute('ROLLBACK')
+            raise
+
     def discard_prepared_reverse(self, client_id):
         """Release a draft pair that has never been sent to the exchange."""
         self.conn.execute("BEGIN IMMEDIATE")
@@ -424,6 +461,26 @@ class DecisionStore:
         rows = self.conn.execute("""SELECT * FROM order_intent
             WHERE status IN ('PREPARED','SENT','NEW','PARTIALLY_FILLED','UNKNOWN')""").fetchall()
         return [dict(row) for row in rows]
+
+    def pair_sources(self, epoch_id: int) -> list:
+        # Keep the original snapshot order. Only canonical text zero can be
+        # skipped here. Other spellings retain the engine's exact Decimal check.
+        rows = self.conn.execute("""SELECT * FROM order_intent
+            WHERE epoch_id=? AND role IN ('ENTRY','REVERSE') AND executed_qty != '0'
+            ORDER BY created_at_ms,rowid""", (epoch_id,))
+        return [dict(row) for row in rows]
+
+    def reconciliation_orders(self):
+        """Skip exact zero only when no trade row exists, including late fills."""
+        return self.conn.execute("""SELECT * FROM order_intent
+            WHERE executed_qty != '0' OR client_order_id IN
+                  (SELECT client_order_id FROM fill)
+            ORDER BY created_at_ms,rowid""").fetchall()
+
+    def exposure_index(self):
+        """Same pre-request ownership snapshot without sorting old terminal intents."""
+        return {r['client_order_id']: r for r in self.conn.execute(
+            'SELECT client_order_id,role,side,price,quantity,executed_qty FROM order_intent')}
 
     def all_orders(self) -> list:
         rows = self.conn.execute("SELECT * FROM order_intent ORDER BY created_at_ms,rowid").fetchall()
@@ -525,6 +582,22 @@ class DecisionStore:
     def latest_epoch(self) -> Optional[dict]:
         row = self.conn.execute("SELECT * FROM grid_epoch ORDER BY id DESC LIMIT 1").fetchone()
         return dict(row) if row else None
+
+    def pair_progress_snapshot(self):
+        """Exact, local comparison only. No serialization or durable proof reuse."""
+        cursor = self.conn.cursor()
+        cursor.row_factory = None
+        try:
+            return (
+                cursor.execute("SELECT * FROM order_intent ORDER BY created_at_ms,rowid").fetchall(),
+                cursor.execute("SELECT fill.*,order_intent.side FROM fill JOIN order_intent USING(client_order_id)").fetchall(),
+                cursor.execute("SELECT * FROM protection ORDER BY client_algo_id").fetchall(),
+                cursor.execute("SELECT * FROM grid_epoch ORDER BY id DESC LIMIT 1").fetchone(),
+                cursor.execute("""SELECT key,value FROM schema_meta WHERE key IN
+                    ('account_identity','grid_lock_origin') ORDER BY key""").fetchall(),
+            )
+        finally:
+            cursor.close()
 
     def recovery_journal_digest(self):
         """Bind independent checks to the same persisted account and facts."""

@@ -53,7 +53,9 @@ from ai_tuner.allocation.monthly_job import CST, MonthlyAllocationJob  # noqa: E
 from ai_tuner.allocation.profit_extraction_job import ProfitExtractionJob  # noqa: E402
 from ai_tuner.allocation.daily_refresher import DailyAllocationRefresher  # noqa: E402
 from ai_tuner.cleanup.orphan_cleanup import OrphanCleanupJob  # noqa: E402
+from ai_tuner.monitor.job_runtime import JobJournal, phase_entry_activity
 from ai_tuner.monitor.evidence_jobs import EvidenceJobs, register_evidence_jobs
+from ai_tuner.monitor import sampler
 from ai_tuner.monitor.daily_health_check import DailyHealthCheck  # noqa: E402
 from ai_tuner.monitor.reduced_trial import (  # noqa: E402
     ReducedTrialEvaluator, TRIAL_STRATEGIES, register_reduced_trial_jobs,
@@ -121,6 +123,7 @@ class StratTuneAI:
         self.reconciler: IncomeReconciler = None
         self._running = False
         self._job_tasks = set()
+        self._job_journal = None
         self.app: web.Application = None
         self.runner: web.AppRunner = None
 
@@ -141,7 +144,8 @@ class StratTuneAI:
             raw_config = yaml.safe_load(f) or {}
 
         # 解析环境变量占位符
-        config = self._resolve_env_vars(raw_config)
+        from shared.live_portfolio import runtime_config
+        config = runtime_config(self._resolve_env_vars(raw_config))
 
         logger.info("系统配置加载完成", config_path=config_path)
         return config
@@ -181,6 +185,15 @@ class StratTuneAI:
 
         # 1. 加载配置
         self.config = self.load_config()
+        if sampler.external():
+            sampler.validate()
+            if self.config.get('account_risk',{}).get('enabled') is not True:
+                raise RuntimeError('risk sampling must be enabled')
+        from shared.live_portfolio import four_live
+        from shared.binance_account_mode import configured_pm
+        legacy_allocation = not four_live()
+        if not legacy_allocation and configured_pm():
+            raise ValueError("four-v1 AI Tuner requires explicit classic account mode")
 
         # 2. 初始化数据库
         db_cfg = self.config.get("database", {})
@@ -291,15 +304,16 @@ class StratTuneAI:
             logger.warning("BINANCE_API_KEY 未配置，部分依赖交易所的功能将受限")
 
         # 9.6. 初始化月度分配任务（传入 binance_client 以获取实际可用余额）
-        self.monthly_job = MonthlyAllocationJob(
-            config=self.config,
-            db_manager=self.db_manager,
-            notification_client=self.notification_client,
-            messenger=self.messenger,
-            config_operator=self.config_operator,
-            rollback_manager=self.rollback_manager,
-            binance_client=binance_client,
-        )
+        if legacy_allocation:
+            self.monthly_job = MonthlyAllocationJob(
+                config=self.config,
+                db_manager=self.db_manager,
+                notification_client=self.notification_client,
+                messenger=self.messenger,
+                config_operator=self.config_operator,
+                rollback_manager=self.rollback_manager,
+                binance_client=binance_client,
+            )
 
         # 9.7. 初始化利润提取任务
         if binance_client:
@@ -314,12 +328,13 @@ class StratTuneAI:
             logger.warning("BINANCE_API_KEY 未配置，利润提取任务将跳过")
 
         # 9.7.5. 初始化每日分配金额刷新任务
-        self.daily_refresher = DailyAllocationRefresher(
-            config=self.config,
-            db_manager=self.db_manager,
-            binance_client=binance_client,
-        )
-        logger.info("每日分配金额刷新任务已初始化")
+        if legacy_allocation:
+            self.daily_refresher = DailyAllocationRefresher(
+                config=self.config,
+                db_manager=self.db_manager,
+                binance_client=binance_client,
+            )
+            logger.info("每日分配金额刷新任务已初始化")
 
         # 9.8. 初始化孤儿条件单清理任务（阶段二）
         cleanup_cfg = self.config.get("orphan_cleanup", {})
@@ -374,20 +389,22 @@ class StratTuneAI:
                 self.evidence_jobs = EvidenceJobs(
                     self.db_manager, self.reduced_trial_exchange, self.evidence_wallet,
                     self.messenger, self.config, Path("/app/logs/trial_evidence"))
-                self.monthly_job.account_risk_provider = self.evidence_jobs.sample_risk
+                if self.monthly_job is not None:
+                    self.monthly_job.account_risk_provider = (self.evidence_jobs.risk_for_consumer if sampler.external() else self.evidence_jobs.sample_risk)
             else:
                 logger.error("主账户考核缺少生产只读凭据，自动分配仍冻结")
 
         trial_cfg = self.config.get("reduced_trial", {})
         if trial_cfg.get("enabled") is True:
-            if set(trial_cfg.get("strategies", [])) != set(TRIAL_STRATEGIES):
+            trial_ids = ("btc_eth_aggressive",) if four_live() else TRIAL_STRATEGIES
+            if set(trial_cfg.get("strategies", [])) != set(trial_ids):
                 raise ValueError("reduced_trial strategies must match supported trial policies")
             raw_starts = trial_cfg.get("cohort_start_utc", {})
-            if set(raw_starts) != set(TRIAL_STRATEGIES):
-                raise ValueError("reduced_trial cohort starts must cover both strategies")
+            if set(raw_starts) != set(trial_ids):
+                raise ValueError("reduced_trial cohort starts must cover active trial strategies")
             raw_ceilings = trial_cfg.get("cohort_ceiling_usdt", {})
-            if set(raw_ceilings) != set(TRIAL_STRATEGIES):
-                raise ValueError("reduced_trial cohort ceilings must cover both strategies")
+            if set(raw_ceilings) != set(trial_ids):
+                raise ValueError("reduced_trial cohort ceilings must cover active trial strategies")
             trial_starts = {}
             cohort_ceilings = {}
             for strategy, value in raw_starts.items():
@@ -408,9 +425,9 @@ class StratTuneAI:
                 self.db_manager, self.reduced_trial_exchange, self.messenger,
                 Path("/app/logs/reduced_trial"),
                 account=os.getenv("TRADE_ACCOUNT_ID", "default"),
-                trial_starts=trial_starts,
+                strategies=trial_ids, trial_starts=trial_starts,
                 cohort_ceilings=cohort_ceilings,
-                account_risk_provider=(self.evidence_jobs.latest_risk if self.evidence_jobs else None),
+                account_risk_provider=((self.evidence_jobs.risk_for_consumer if sampler.external() else self.evidence_jobs.latest_risk) if self.evidence_jobs else None),
             )
             logger.info("缩量试跑只读评估器已初始化")
 
@@ -486,19 +503,20 @@ class StratTuneAI:
             replace_existing=True,
         )
 
-        # 每日分配金额刷新调度（北京时间每天 00:15，从配置读取 cron 与时区）
-        self.scheduler.add_job(
-            self._scheduled_daily_refresh,
-            trigger=self.daily_refresher.get_cron_trigger(),
-            id="daily_allocation_refresh",
-            name="每日分配金额刷新",
-            replace_existing=True,
-        )
-        logger.info("每日分配金额刷新任务已注册")
+        if self.daily_refresher is not None:
+            # 每日分配金额刷新调度（北京时间每天 00:15，从配置读取 cron 与时区）
+            self.scheduler.add_job(
+                self._scheduled_daily_refresh,
+                trigger=self.daily_refresher.get_cron_trigger(),
+                id="daily_allocation_refresh",
+                name="每日分配金额刷新",
+                replace_existing=True,
+            )
+            logger.info("每日分配金额刷新任务已注册")
 
         logger.info("调度器初始化完成", cron_expression=cron_expr, monthly_cron_expression=monthly_cron)
 
-        # 利润提取调度（每天 07:35 CST）
+        # 利润提取调度（每天 07:34 CST）
         if self.profit_extraction_job:
             self.scheduler.add_job(
                 self._scheduled_profit_extraction,
@@ -596,7 +614,7 @@ class StratTuneAI:
                 coalesce=True,
                 misfire_grace_time=1800,
             )
-            logger.info("XAU 影子每日巡检任务已注册", schedule="07:45 Asia/Shanghai")
+            logger.info("XAU 影子每日巡检任务已注册", schedule="07:33 Asia/Shanghai")
 
         # 11. 初始化 HTTP 服务器（飞书审批回调 + 管理 API）
         self._setup_http_server()
@@ -628,9 +646,29 @@ class StratTuneAI:
         if self.scheduler:
             for job in self.scheduler.get_jobs():
                 job.modify(func=partial(self._run_scheduled_job, job.func))
-            self.scheduler.start()
+            try:
+                self._job_journal = JobJournal(Path("/app/logs/ai-tuner-jobs.jsonl"))
+                self._job_journal.pressure_group = Path('/sys/fs/cgroup')
+                self._job_journal.start(self.scheduler)
+            except Exception:
+                logger.warning("调度日志启动失败，继续运行风控任务")
+            try:
+                started_at = datetime.now(CST)
+                phase_entry_activity(self.scheduler, started_at)
+                self.scheduler.start()
+            except BaseException:
+                if self._job_journal is not None:
+                    await self._job_journal.close()
+                raise
             self._running = True
             logger.info("调度器已启动")
+
+            # 调度器重建不保留已错过的 cron。仅补只读 XAU，避免重跑利润高水位写入。
+            if self.xau_patrol and started_at.hour == 7 and 33 <= started_at.minute < 38:
+                try:
+                    await asyncio.wait_for(self.xau_patrol.recover_missing(), timeout=30)
+                except Exception as exc:
+                    logger.warning("XAU 启动补检未完成", reason=type(exc).__name__)
 
             # 保持运行
             try:
@@ -658,6 +696,10 @@ class StratTuneAI:
             await asyncio.sleep(0)  # 让调度器投递的关闭回调先执行
             await asyncio.gather(*job_tasks, return_exceptions=True)
             logger.info("调度器已关闭")
+
+        if self._job_journal is not None:
+            await self._job_journal.close()
+            self._job_journal = None
 
         # 共享币安客户端由应用持有，借用它的任务不负责关闭。
         if self.binance_client:
@@ -710,6 +752,23 @@ class StratTuneAI:
             logger.debug("非月初结算窗口，跳过月度资金分配", day=now.day)
             return
 
+        from shared.live_portfolio import four_live
+        if four_live():
+            if os.getenv("THREE_STRATEGY_PUBLICATION") == "three_strategy_v1" and now.year >= 2027:
+                from ai_tuner.allocation.three_publication import publish
+                if self.evidence_jobs is None:
+                    raise RuntimeError("monthly_risk_service_missing")
+                outcome = await publish(self.evidence_jobs)
+                logger.info("三策略月度结算", outcome=outcome)
+                return
+            # Never route a retired ledger through the legacy publisher.
+            if (now.year, now.month) == (2027, 1):
+                if self.evidence_jobs is None:
+                    logger.error("一月分配预演缺少只读账本服务")
+                    return
+                await self.evidence_jobs.run_allocation_shadow(now=now)
+            return
+
         logger.info("月初结算上月，开始月度资金分配", day=now.day)
         if self.monthly_job:
             await self.monthly_job.run_monthly_allocation()
@@ -721,7 +780,7 @@ class StratTuneAI:
             await self.daily_refresher.run_daily_refresh()
 
     async def _scheduled_profit_extraction(self) -> None:
-        """调度器触发的利润提取检查（每天 07:35 CST）"""
+        """调度器触发的利润提取检查（每天 07:34 CST）"""
         if self.profit_extraction_job:
             result = await self.profit_extraction_job.run_daily_check()
             logger.info("利润提取检查完成", result=result)
@@ -739,7 +798,7 @@ class StratTuneAI:
             await self.health_checker.run_check()
 
     async def _scheduled_xau_patrol(self) -> None:
-        """每天北京时间 07:45 汇报 XAU 影子观察状态。"""
+        """每天北京时间 07:33 汇报 XAU 影子观察状态。"""
         if not self.xau_patrol:
             return
         try:
@@ -773,7 +832,12 @@ class StratTuneAI:
                 SELECT MAX(created_at) as last_tuning
                 FROM {schema}.strategy_memory
             """
-            result = await self.db_manager.fetch_one(query)
+            from shared.live_portfolio import four_live, LIVE
+            if four_live():
+                query += " WHERE strategy_id = ANY($1::text[])"
+                result = await self.db_manager.fetch_one(query, list(LIVE))
+            else:
+                result = await self.db_manager.fetch_one(query)
             last_tuning = result.get("last_tuning") if result else None
 
             if last_tuning and isinstance(last_tuning, datetime):
@@ -853,8 +917,24 @@ class StratTuneAI:
             s["strategy_id"] for s in self.config.get("strategies", [])
             if s.get("enabled", True)
         ]
+        sampling = "not_applicable"
+        if self.config.get("account_risk", {}).get("enabled") is True:
+            if sampler.external():
+                sampling = "independent"
+            else:
+                sampling = self.evidence_jobs.sampling_health() if self.evidence_jobs else "unavailable"
+        worker_status = None
+        if sampling == 'independent':
+            try:
+                sampler.read_stamp(self.evidence_jobs.state_dir, 120000)
+                worker_status = 'fresh'
+            except (AttributeError, OSError, KeyError, TypeError, ValueError):
+                worker_status = 'unavailable'
+        healthy = self._running and sampling in ("fresh", "not_applicable", "independent")
         return web.json_response({
-            "status": "healthy",
+            "status": "healthy" if healthy else "degraded",
+            "classic_sampling": sampling,
+            "independent_risk_worker": worker_status,
             "scheduler": "running" if self._running else "stopped",
             "strategies": enabled_strategies,
         })

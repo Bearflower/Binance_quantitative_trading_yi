@@ -145,7 +145,7 @@ class CapitalManager:
             (限额 USDT 或 None, 来源标签)：
             - 限额为 None 表示三级均不可用，调用方按 fail-open 放行
         """
-        if self.require_current_allocation:
+        if self.require_current_allocation or self._sealed_month():
             db_value, db_source = await self._query_db_allocation()
             if db_value is not None:
                 return db_value, db_source
@@ -202,6 +202,8 @@ class CapitalManager:
         if db_value is not None:
             return db_value, db_source
 
+        if self._sealed_month():
+            return None, SOURCE_NONE
         # 2) config 兜底（部署后可能缺失）
         monthly = self._get_nested_float(
             "capital_limits", "monthly_limit",
@@ -238,7 +240,15 @@ class CapitalManager:
         Returns:
             (是否允许开仓, 拒绝原因；允许时原因为空串)
         """
+        if self.strategy_id == 'hrs':
+            from shared.live_portfolio import four_live
+            if four_live():
+                return False, "HRS 已退出实盘"
         if self.strategy_id in ('btc_eth', 'new_coin'):
+            from shared.live_portfolio import four_live
+            if four_live():
+                from shared.classic_entry_guard import remember
+                remember(self, None)
             # Entry-only overlay: never feed this smaller limit to holdings enforcement.
             from shared.entry_risk_policy import RiskPolicyStore, number
             try:
@@ -262,7 +272,7 @@ class CapitalManager:
         else:
             limit, source = await self.get_effective_margin_limit()
         if limit is None:
-            if self.require_current_allocation:
+            if self.require_current_allocation or self._sealed_month():
                 return False, "当月分配额度不可用"
             # 三级均不可用：fail-open 放行
             return True, ""
@@ -280,6 +290,8 @@ class CapitalManager:
             )
             return False, f"总持仓保证金超限({total:.2f}/{limit:.2f})"
 
+        if self.strategy_id in ('btc_eth', 'new_coin') and four_live():
+            remember(self, policy['revision'], limit - occupied_margin, new_margin)
         return True, ""
 
     async def enforce_existing_positions(
@@ -300,14 +312,25 @@ class CapitalManager:
         if not remaining:
             return True
         if self.db is not None and isinstance(self.strategy_id, str) and self.strategy_id:
+            started = time.monotonic()
+            trace = {'stage': 'allocation'}
+
+            def unavailable(error_type):
+                logger.error("存量持仓额度及保护来源不可验证，停止额度强平",
+                             strategy_id=self.strategy_id, stage=trace['stage'],
+                             error_type=error_type,
+                             elapsed_ms=round((time.monotonic() - started) * 1000))
+
             try:
                 limit, source = await asyncio.wait_for(
-                    self._fetch_existing_position_limit(),
+                    self._fetch_existing_position_limit(trace),
                     timeout=self._get_db_query_timeout(),
                 )
             except Exception as exc:
-                logger.error("存量持仓额度及保护来源不可验证，停止额度强平",
-                             strategy_id=self.strategy_id, error=str(exc))
+                unavailable(type(exc).__name__)
+                return False
+            if limit is None:
+                unavailable('MissingAllocation')
                 return False
         else:
             limit, source = await self.get_effective_margin_limit()
@@ -339,7 +362,7 @@ class CapitalManager:
             del remaining[symbol]
         return total <= limit + 1e-8
 
-    async def _fetch_existing_position_limit(self) -> Tuple[Optional[float], str]:
+    async def _fetch_existing_position_limit(self, trace=None) -> Tuple[Optional[float], str]:
         """Read the amount and its protection from one current allocation row.
 
         Receipt lookup intentionally uses the original approval hash. Revoking
@@ -349,12 +372,16 @@ class CapitalManager:
         from shared.accounting.allocation_provenance import validate_allocation_chain
         from shared.accounting.history_tolerance import validate_history_acceptance
 
+        from shared.accounting.monthly_receipt import applies, require_monthly_row
+        month = self._current_month()
         row = await self.db.fetch_one(
             "SELECT id, entries FROM public.capital_allocation "
             "WHERE left(month::text, 7) = $1 AND status = 'active' "
-            "ORDER BY created_at DESC LIMIT 1", self._current_month())
+            "ORDER BY created_at DESC LIMIT 1", month)
         if not row:
             return None, SOURCE_NONE
+        if trace is not None:
+            trace['stage'] = 'approval'
         # Keep the immutable historical anchor even after a newer revocation.
         # A row stripped of all protection fields cannot masquerade as legacy.
         receipt = await self.db.fetch_one(
@@ -364,6 +391,14 @@ class CapitalManager:
         policy = validate_history_acceptance(receipt, 'default') if receipt else None
         if receipt is not None and policy is None:
             raise ValueError('holdings_allocation_historical_approval_invalid')
+        # Determine the contract from the live scope and calendar, never
+        # from potentially missing fields on the row being inspected.
+        if applies(month, self.strategy_id):
+            if policy is None:
+                raise ValueError('holdings_monthly_approval_missing')
+            require_monthly_row(row, month, self.strategy_id)
+        if trace is not None:
+            trace['stage'] = 'provenance'
         limits = await validate_allocation_chain(self.db, row, policy=policy)
         if self.strategy_id not in limits:
             raise ValueError('holdings_allocation_strategy_scope_invalid')
@@ -388,6 +423,10 @@ class CapitalManager:
     # DB 读取（带 TTL 缓存与异常降级）
     # ------------------------------------------------------------------
 
+    def _sealed_month(self):
+        from shared.accounting.monthly_receipt import applies
+        return applies(self._current_month(), self.strategy_id)
+
     async def _query_db_allocation(self) -> Tuple[Optional[float], str]:
         """
         查询 DB 当月分配额。严格模式不缓存、不沿用故障前旧值。
@@ -400,7 +439,7 @@ class CapitalManager:
             return None, SOURCE_NONE
 
         now = time.monotonic()
-        ttl = 0.0 if self.require_current_allocation else self._get_db_cache_ttl()
+        ttl = 0.0 if self.require_current_allocation or self._sealed_month() else self._get_db_cache_ttl()
         month = self._current_month()
         if self._db_cache_month == month and self._db_cache_ts > 0 and (now - self._db_cache_ts) < ttl:
             return self._db_cache_value, SOURCE_DB_CACHE
@@ -415,7 +454,7 @@ class CapitalManager:
                 month=month,
                 strategy_id=self.strategy_id,
             )
-            return (None, SOURCE_NONE) if self.require_current_allocation else self._fallback_to_last_success()
+            return (None, SOURCE_NONE) if self.require_current_allocation or self._sealed_month() else self._fallback_to_last_success()
         except Exception as e:
             logger.warning(
                 "DB 分配额查询异常，沿用最近一次成功值或降级",
@@ -423,7 +462,7 @@ class CapitalManager:
                 strategy_id=self.strategy_id,
                 error=str(e),
             )
-            return (None, SOURCE_NONE) if self.require_current_allocation else self._fallback_to_last_success()
+            return (None, SOURCE_NONE) if self.require_current_allocation or self._sealed_month() else self._fallback_to_last_success()
 
         # 查询成功：写入缓存（含"无记录"结果，避免频繁查库）
         self._db_cache_value = value
@@ -458,6 +497,13 @@ class CapitalManager:
         Returns:
             float: 分配额（USDT）；无记录 / 无本策略条目 / 解析失败返回 None
         """
+        from shared.accounting.monthly_receipt import applies, verified_amount
+        if applies(month, self.strategy_id):
+            try:
+                return float(await verified_amount(self.db, month, self.strategy_id))
+            except (ValueError, KeyError, TypeError, ArithmeticError):
+                logger.warning("月度结算凭证无效，拒绝新增风险", month=month)
+                return None
         row = await self.db.fetch_one(
             """
             SELECT entries
@@ -628,6 +674,10 @@ class CapitalManager:
         Returns:
             bool: True 表示可以开仓，False 表示总仓位超限
         """
+        if self.strategy_id == 'hrs':
+            from shared.live_portfolio import four_live
+            if four_live():
+                return False
         self._warn_deprecated("can_open_position")
         allocated = self.get_allocated_capital()
         if allocated is None:

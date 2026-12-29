@@ -84,6 +84,9 @@ def _runtime(config: dict):
 
 
 async def _run(args) -> None:
+    from shared.live_portfolio import four_live
+    if four_live():
+        raise RuntimeError('hrs_retired_from_live_portfolio')
     config = _snapshot_config()
     db, binance, market_cap, notifier, collector = _runtime(config)
     try:

@@ -84,6 +84,13 @@ class QuotaWait:
             return True
         return False
 
+    def recent_confirmation(self, now_ms):
+        current = self.active()
+        return bool(current and self._first and 0 <= now_ms-self._first[1] < 5000
+                    and now_ms < current['deadline_ms'] and not self.recovery.events()
+                    and self._first[0] == (current['started_ms'], self.store.recovery_journal_digest())
+                    and self.covered(now_ms))
+
     def confirm(self,*,now_ms):
         current=self.active();state=self.store.engine_state()
         if not current or state['state'] in ('LOCKED','EXITING') or self.expire(now_ms) or not self.covered(now_ms):return False

@@ -5,6 +5,8 @@ The managed-host admission discipline is the explicit trust boundary.
 """
 from datetime import datetime
 from decimal import Decimal
+import hashlib
+import json
 import re
 from uuid import UUID
 from strategies.hrs.entry_protocol_contract import (
@@ -46,6 +48,57 @@ def _prefix(rows, account, time_key, cutoff, identity):
         if _ms(row[time_key]) <= cutoff:
             result.append(row)
     return sorted(result, key=lambda row: tuple(str(row[k]) for k in identity))
+
+
+def _event_prefix(rows, account, cutoff):
+    """仅保留停机记录、每代末次存活时间和摘要所需的原行引用。
+
+    后续仍逐行核对全部反证。时间窗外身份同样参与去重，不能提前过滤。
+    """
+    _require(iter(rows) is not rows, 'runtime events must be replayable')
+    stopped, observed, selected, seen = [], {}, [], set()
+    for original in rows:
+        row = normalize(dict(original))
+        if row.get('account_id') != account:
+            continue
+        identity = str(row['event_key'])
+        _require(identity not in seen, 'duplicate immutable identity')
+        seen.add(identity)
+        if _ms(row['observed_at']) > cutoff:
+            continue
+        selected.append((identity, original))
+        if row.get('kind') == 'stopped':
+            stopped.append(row)
+        elif row.get('kind') == 'observed':
+            key = (row.get('slot_id'), row.get('generation'))
+            stamp = _ms(row['event_time'])
+            if key not in observed or observed[key] < stamp:
+                observed[key] = stamp
+    selected.sort(key=lambda pair: pair[0])
+    # 旧版前缀和摘要各规范化一次，按原有次序逐条重现这两次转换。
+    return stopped, observed, (normalize(dict(original)) for _, original in selected)
+
+
+def _events_by_runtime(rows, account, admissions):
+    """Group raw event references once, including ALL post-cutoff evidence."""
+    keys = {(row['slot_id'], row['generation']) for row in admissions}
+    if len(keys) == 1:
+        # The stop checks already filter their input. No extra list for one runtime.
+        return {next(iter(keys)): rows}
+    grouped = {key: [] for key in keys}
+    for row in rows:
+        if row.get('account_id') != account:
+            continue
+        key = (str(row.get('slot_id')), row.get('generation'))
+        try:
+            bucket = grouped.get(key)
+        except TypeError:
+            # Malformed unhashable generation cannot equal an admitted integer.
+            # The separate global validation loop still checks this event.
+            continue
+        if bucket is not None:
+            bucket.append(row)
+    return grouped
 
 
 def _validated_profile(boundary, account_id, start_ms):
@@ -148,19 +201,46 @@ def validated_terminal_stop(admission, events, *, account_id, cutoff_ms):
         return None
 
 
+def _runtime_digest(admissions, boots, events):
+    """Hash the same sorted JSON object as contract.digest, one row at a time."""
+    result = hashlib.sha256()
+    result.update(b'{')
+    for key, rows in (('admissions', admissions), ('boots', boots), ('events', events)):
+        if key != 'admissions':
+            result.update(b',')
+        result.update(b'"' + key.encode('ascii') + b'":[')
+        for index, row in enumerate(rows):
+            if index:
+                result.update(b',')
+            result.update(json.dumps(normalize(row), sort_keys=True, separators=(',', ':'),
+                                     allow_nan=False).encode())
+        result.update(b']')
+    result.update(b'}')
+    return result.hexdigest()
+
+
+def _protocol_inputs(facts):
+    # A collision with an unrelated fact also invalidates the entire proof.
+    selected, seen = [], set()
+    duplicate = False
+    for original in facts:
+        fact = dict(original)
+        key = (fact.get('account_id'), str(fact.get('id')))
+        if key in seen:
+            duplicate = True
+        seen.add(key)
+        if fact.get('kind') in ('capture_boundary', 'intent', 'legacy_intent', 'intent_state'):
+            selected.append(fact)
+    _require(not duplicate, 'duplicate source identity')
+    return [normalize(fact) for fact in selected]
+
+
 def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start_ms,
                       end_ms, cutoff_ms, reviewed_by='host-entry-protocol-reviewer-v2'):
     _require(all(type(v) is int for v in (start_ms, end_ms, cutoff_ms))
              and 0 <= start_ms < end_ms and cutoff_ms >= end_ms + 120000, 'invalid horizon')
     _require(isinstance(reviewed_by, str) and reviewed_by.strip(), 'reviewer required')
-    facts = [dict(f) for f in facts]
-    # Reject conflicting or repeated source identities rather than silently selecting one.
-    keys = [(f.get('account_id'), str(f.get('id'))) for f in facts]
-    _require(len(set(keys)) == len(keys), 'duplicate source identity')
-    # Financial flat-position replay and prior certificates are not inputs to
-    # this proof. Preserve their identity checks without decoding large payloads.
-    facts = [normalize(f) for f in facts
-             if f.get('kind') in ('capture_boundary','intent','legacy_intent','intent_state')]
+    facts = _protocol_inputs(facts)
     anchors = [f for f in facts if f.get('account_id') == account_id
                and str(f.get('id')) == str(boundary_id) and f.get('kind') == 'capture_boundary']
     _require(len(anchors) == 1, 'profile anchor missing')
@@ -187,7 +267,7 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
     _require(evidence.get('audit_healthy') is True, 'runtime immutability audit missing or failed')
     admissions = _prefix(evidence.get('admissions', []), account_id, 'admitted_at', cutoff_ms, ('slot_id', 'generation'))
     boots = _prefix(evidence.get('boots', []), account_id, 'claimed_at', cutoff_ms, ('slot_id', 'generation'))
-    events = _prefix(evidence.get('events', []), account_id, 'observed_at', cutoff_ms, ('event_key',))
+    stopped, observed, event_rows = _event_prefix(evidence.get('events', []), account_id, cutoff_ms)
     transports = _prefix(evidence.get('transports', []), account_id, 'admitted_at', cutoff_ms, ('receipt_id',))
     _require(admissions and boots, 'admission and exclusive boot required')
     by_runtime, runtime_profiles, retired_stops = {}, {}, {}
@@ -198,7 +278,7 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
         _require(own_boundary is not None, 'runtime profile anchor missing')
         own_profile = _validated_profile(own_boundary, account_id, start_ms)
         if str(row.get('profile_boundary_id')) != str(boundary_id):
-            stops = [e for e in events if e.get('slot_id') == key[0] and e.get('generation') == key[1]
+            stops = [e for e in stopped if e.get('slot_id') == key[0] and e.get('generation') == key[1]
                      and e.get('kind') == 'stopped' and e.get('created_by') == REVIEWER
                      and (e.get('payload') or {}).get('restart_disabled') is True
                      and _ms(row['admitted_at']) <= _ms(e['event_time']) <= _ms(boundary['observed_at'])
@@ -216,9 +296,12 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
                  and _ms(row['producer_started_at']) <= _ms(row['admitted_at']), 'unreviewed runtime')
         by_runtime[key] = row
         runtime_profiles[key] = own_profile
+    lifecycle = _events_by_runtime(evidence.get('events', []), account_id, by_runtime.values())
     terminal_stops = {}
     for key, admitted in by_runtime.items():
-        stop = validated_terminal_stop(admitted, evidence.get('events', []), account_id=account_id, cutoff_ms=cutoff_ms)
+        stop = validated_terminal_stop(
+            admitted, lifecycle[admitted['slot_id'], admitted['generation']],
+            account_id=account_id, cutoff_ms=cutoff_ms)
         if stop is not None:
             terminal_stops[key] = stop
             retired_stops[key] = min(retired_stops.get(key, stop), stop)
@@ -275,7 +358,7 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
         # 受控删除证据：容器已不存在，不可能再产生终止观测
         deleted_evidence = (isinstance(profile.get('deleted_predecessors'), list)
                             and row['container_id'] in profile['deleted_predecessors'])
-        stop_times = [_ms(e['event_time']) for e in events
+        stop_times = [_ms(e['event_time']) for e in stopped
                       if e['kind'] == 'stopped' and e['slot_id'] == key[0]
                       and e['generation'] == key[1] and _ms(e['event_time']) < start_ms
                       and (e.get('payload') or {}).get('restart_disabled') is True]
@@ -283,12 +366,10 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
         if stopped_before:
             # Do not let legacy stopped_before eligibility restore permission
             # after stronger terminal proof was defeated by later live evidence.
-            _require(not _contrary_live_after_stop(row, evidence.get('events', []),
+            _require(not _contrary_live_after_stop(row, lifecycle[row['slot_id'], row['generation']],
                          account_id=account_id, stop_ms=min(stop_times)), 'retired runtime observed alive')
         _require(stopped_before or deleted_evidence
-                 or any(e['kind'] == 'observed' and e['slot_id'] == key[0]
-                        and e['generation'] == key[1] and _ms(e['event_time']) >= end_ms
-                        for e in events), 'terminal runtime observation missing')
+                 or (key in observed and observed[key] >= end_ms), 'terminal runtime observation missing')
         predecessors = [r for k, r in by_runtime.items() if k[0] == key[0] and k[1] < key[1]]
         if predecessors:
             predecessor = max(predecessors, key=lambda r: r['generation'])
@@ -297,7 +378,7 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
             _require(any(e['kind'] == 'stopped' and e['slot_id'] == key[0]
                          and e['generation'] == predecessor['generation']
                          and (e.get('payload') or {}).get('restart_disabled') is True
-                         and _ms(e['event_time']) <= _ms(row['admitted_at']) for e in events)
+                         and _ms(e['event_time']) <= _ms(row['admitted_at']) for e in stopped)
                      or (isinstance(rearm_deleted, list) and predecessor['container_id'] in rearm_deleted),
                      'unsafe rearm')
         _require(_ms(row['admitted_at']) <= start_ms and _ms(by_boot[key]['claimed_at']) <= start_ms,
@@ -336,7 +417,7 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
                 start_ms=start_ms, end_ms=end_ms, cutoff_ms=cutoff_ms, horizon_method='account_advisory_7183',
                 reviewed_by=reviewed_by, all_entry_paths_before_submit=True, symbol_universe_complete=True,
                 symbols=sorted({f['payload']['symbol'] for f in intents}), intent_count=len(intents),
-                intent_sha256=digest(intents), runtime_sha256=digest(dict(admissions=admissions, boots=boots, events=events)),
+                intent_sha256=digest(intents), runtime_sha256=_runtime_digest(admissions, boots, event_rows),
                 transport_count=len(transports), transport_sha256=digest(transports))
     return dict(body, source_id='entry-protocol-v2:sha256:' + digest(body))
 

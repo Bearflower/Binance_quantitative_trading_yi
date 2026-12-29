@@ -70,11 +70,15 @@ class PausedPairs:
         return keep, amount, capacity
 
     async def maintain(self, epoch, filters):
+        self.budget_deferred = False
         if not self.enabled(epoch) or filters is None:
             return True
         allowed = getattr(self.engine, 'submission_allowed', None)
         if ((allowed is not None and not allowed()) or self.engine.read_recovery.active()
-                or self.engine.quota_wait.active() or not admit_work(self.exchange, 300, 'pause_pair')):
+                or self.engine.quota_wait.active()):
+            return True
+        if not admit_work(self.exchange, 300, 'pause_pair'):
+            self.budget_deferred = True
             return True
         if not await self.engine.reconcile() or not self.enabled(epoch):
             return False

@@ -303,22 +303,27 @@ async def main():
         env["GRID_ACCOUNT_ID"], exchange, None)
     heartbeat = Path(env.get("GRID_PG_HEARTBEAT", "/app/data/grid_pg_heartbeat.json"))
     try:
-        while True:
-            try:
-                async with pool.acquire() as connection:
-                    projector.connection = connection
-                    orders, fills = await projector.run_once()
-                _heartbeat(heartbeat, "ok", orders, fills)
-            except GridObserverDeferred as exc:
-                LOG.info("grid PostgreSQL projection deferred: %s", exc)
-                await asyncio.sleep(45)
-            except Exception:
-                _heartbeat(heartbeat, "error", 0, 0)
-                LOG.exception("grid PostgreSQL projection failed")
-            await asyncio.sleep(15)
+        await poll_projection(projector, pool, heartbeat)
     finally:
         await pool.close()
         await exchange.close()
+
+
+async def poll_projection(projector, pool, heartbeat, sleep=asyncio.sleep):
+    while True:
+        try:
+            async with pool.acquire() as connection:
+                projector.connection = connection
+                orders, fills = await projector.run_once()
+            _heartbeat(heartbeat, "ok", orders, fills)
+        except GridObserverDeferred:
+            LOG.info("grid PostgreSQL projection deferred retry_seconds=71")
+            await sleep(71)
+            continue
+        except Exception:
+            _heartbeat(heartbeat, "error", 0, 0)
+            LOG.exception("grid PostgreSQL projection failed")
+        await sleep(15)
 
 
 def _heartbeat(path, status, orders, fills):

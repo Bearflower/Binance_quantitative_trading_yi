@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import time
 
-from .observer_journal import bind_notices, notice_path, verify_execution_identity
+from .observer_journal import bind_notices, notice_identity, notice_path, verify_execution_identity
 from .exchange import GridExchange
 from .request_budget import GridObserverDeferred
 from .notification_report import (
@@ -74,6 +74,9 @@ class NotificationWorker:
         if "trade_time_ms" not in {row[1] for row in self.notices.execute(
                 "PRAGMA table_info(fact)")}:
             self.notices.execute("ALTER TABLE fact ADD COLUMN trade_time_ms INTEGER")
+        self.notices.execute("""CREATE TABLE IF NOT EXISTS funding_day_v1(
+            account TEXT NOT NULL, lo INTEGER NOT NULL, hi INTEGER NOT NULL,
+            fees TEXT NOT NULL, PRIMARY KEY(account,lo,hi))""")
         self.exchange = exchange
         self.sender = sender
 
@@ -106,6 +109,8 @@ class NotificationWorker:
 
     async def _sync_facts(self, now_ms):
         complete = True
+        history=None
+        history_start=None
         for row in self._owned_fills():
             order_id, trade_id = row["exchange_order_id"], row["trade_id"]
             if order_id != row["intent_order_id"]:
@@ -113,8 +118,20 @@ class NotificationWorker:
             if self.notices.execute("SELECT 1 FROM fact WHERE order_id=? AND trade_id=?",
                                     (order_id, trade_id)).fetchone():
                 continue
-            trades = await self.exchange.order_trades(
-                int(order_id), int(row["order_created_at_ms"]), now_ms)
+            start=int(row["order_created_at_ms"])
+            if (os.getenv('GRID_DEFER_OPTIONAL_READS')=='1' and
+                    getattr(self.exchange,'pm',None) is False and
+                    callable(getattr(self.exchange,'trade_history',None)) and 0<=now_ms-start<DAY_MS):
+                # Same account and same immutable end time, never reuse across cycles.
+                if history is None or history_start>start:
+                    history=await self.exchange.trade_history(start,now_ms)
+                    if not isinstance(history,list) or len(history)>=1000:
+                        raise ValueError("incomplete notification trades")
+                    history_start=start
+                trades=[v for v in history if str(v['orderId'])==order_id and
+                        type(v.get('time')) is int and start<=v['time']<=now_ms]
+            else:
+                trades = await self.exchange.order_trades(int(order_id),start,now_ms)
             matches = [trade for trade in trades if
                        str(trade.get("orderId")) == order_id and
                        str(trade.get("id")) == trade_id and
@@ -143,22 +160,72 @@ class NotificationWorker:
                      int(trade["time"]) if trade.get("time") else None))
         return complete
 
-    async def _funding(self, start_ms, end_ms):
-        total = Decimal(0)
-        cursor = int(start_ms)
-        while cursor <= end_ms:
-            stop = min(end_ms, cursor + DAY_MS - 1)
-            rows = await self.exchange.income(cursor, stop)
-            for row in rows:
-                if (not isinstance(row, dict) or not isinstance(row.get("time"), int)
-                        or not cursor <= row["time"] <= stop):
-                    raise ValueError("incomplete PM income evidence")
-                if row.get("incomeType") == "FUNDING_FEE":
-                    if row.get("symbol") != "ETHUSDT" or row.get("asset") != "USDT":
-                        raise ValueError("foreign funding in dedicated grid account")
-                    total += number(row.get("income"), "funding")
+    async def _funding_slice(self, start, end):
+        rows = await self.exchange.income(start, end)
+        if not isinstance(rows, list) or len(rows) >= 1000:
+            raise ValueError("incomplete income page")
+        fees = []
+        seen = set()
+        for row in rows:
+            if (not isinstance(row, dict) or type(row.get("time")) is not int
+                    or not start <= row["time"] <= end or not row.get("incomeType")):
+                raise ValueError("incomplete PM income evidence")
+            if row["incomeType"] != "FUNDING_FEE":
+                continue
+            if row.get("symbol") != "ETHUSDT" or row.get("asset") != "USDT":
+                raise ValueError("foreign funding in dedicated grid account")
+            if row.get("tranId") is not None:
+                key = str(row["tranId"])
+                if key in seen:
+                    raise ValueError("duplicate funding transaction")
+                seen.add(key)
+            fees.append((row["time"], str(number(row.get("income"), "funding"))))
+        return fees
+
+    async def _funding_totals(self, start, phase_start, now):
+        # This journal belongs to the notifier alone. Never read or write a
+        # trading/risk checkpoint here. The live binding is established in main.
+        identity = notice_identity(self.notices)
+        if identity:
+            bound = self.execution.execute(
+                "SELECT value FROM schema_meta WHERE key='account_identity'").fetchone()
+            if identity != (bound[0] if bound else 'pm'):
+                raise ValueError("funding account mismatch")
+        if not 0 < start <= phase_start <= now:
+            raise ValueError("invalid funding interval")
+        total = phase = Decimal(0)
+        cursor = start
+        while cursor <= now:
+            stop = min((cursor // DAY_MS + 1)*DAY_MS - 1, now)
+            # Re-read today and yesterday so that recently posted adjustments
+            # replace the previous view rather than being added to it.
+            closed = identity is not None and stop < now - DAY_MS
+            row = None
+            if closed:
+                row = self.notices.execute(
+                    "SELECT fees FROM funding_day_v1 WHERE account=? AND lo=? AND hi=?",
+                    (identity, cursor, stop)).fetchone()
+            if row is None:
+                fees = await self._funding_slice(cursor, stop)
+                if closed:
+                    # Commit a complete page before requesting the next one.
+                    # Never hold a transaction during network IO.
+                    with self.notices:
+                        self.notices.execute("INSERT INTO funding_day_v1 VALUES(?,?,?,?)",
+                                             (identity, cursor, stop, json.dumps(fees)))
+            else:
+                fees = json.loads(row[0])
+            if not isinstance(fees, list) or len(fees) >= 1000:
+                raise ValueError("invalid funding cache")
+            for at, raw in fees:
+                if type(at) is not int or not cursor <= at <= stop:
+                    raise ValueError("funding outside cached interval")
+                value = number(raw, "funding")
+                total += value
+                if at >= phase_start:
+                    phase += value
             cursor = stop + 1
-        return total
+        return total, phase
 
     async def _position(self):
         rows = await self.exchange.position()
@@ -173,7 +240,8 @@ class NotificationWorker:
 
     async def run_once(self, now_ms=None) -> int:
         now_ms = int(time.time() * 1000) if now_ms is None else now_ms
-        if not await self._sync_facts(now_ms):
+        self.incomplete = not await self._sync_facts(now_ms)
+        if self.incomplete:
             return 0
         epochs = self._epochs()
         if not epochs:
@@ -183,18 +251,19 @@ class NotificationWorker:
             ORDER BY created_at_ms,order_id,trade_id""").fetchall()
         delivered = 0
         totals = None
+        facts=None
         for row in pending:
             if row["next_attempt_ms"] > now_ms:
                 break
-            facts = self._facts()
-            fact = next(f for f in facts if f.order_id == row["order_id"]
-                        and f.trade_id == row["trade_id"])
+            if facts is None:
+                facts = self._facts()
+                by_id = {(f.order_id,f.trade_id):f for f in facts}
+            fact = by_id[(row["order_id"],row["trade_id"])]
             current = epochs[-1]
             if totals is None:
+                cumulative_funding, phase_funding = await self._funding_totals(
+                    epochs[0]["created_at_ms"], current["created_at_ms"], now_ms)
                 position = await self._position()
-                cumulative_funding = await self._funding(epochs[0]["created_at_ms"], now_ms)
-                phase_funding = (cumulative_funding if len(epochs) == 1 else
-                                 await self._funding(current["created_at_ms"], now_ms))
                 totals = summarize(facts, current["id"], position,
                                    phase_funding, cumulative_funding)
             intent = self.execution.execute(
@@ -219,6 +288,42 @@ class NotificationWorker:
         return delivered
 
 
+def hint(pending):
+    try:
+        from shared.work_priority import publish
+        publish('notice',pending)
+    except Exception:
+        logger.warning("notification scheduling hint unavailable")
+
+
+async def poll_notifications(worker, heartbeat, sleep=asyncio.sleep):
+    deferred = 0
+    while True:
+        try:
+            await worker.run_once()
+            pending = isinstance(worker, NotificationWorker) and (
+                worker.incomplete or worker.notices.execute(
+                    "SELECT 1 FROM fact WHERE sent_at_ms IS NULL LIMIT 1"
+                ).fetchone() is not None)
+            hint(pending)
+            write_heartbeat(heartbeat, "pending" if pending else "ok")
+            if deferred:
+                logger.info("grid notification resumed after %d deferred cycles", deferred)
+            deferred = 0
+        except GridObserverDeferred:
+            # 60 秒整会反复落在同一分钟限额窗口末尾。只延后，不缩短交易所退避。
+            hint(True)
+            deferred += 1
+            logger.info("grid notification deferred cycles=%d retry_seconds=67", deferred)
+            await sleep(67)
+            continue
+        except Exception:
+            hint(True)
+            write_heartbeat(heartbeat, "error")
+            logger.exception("grid notification cycle failed")
+        await sleep(5)
+
+
 async def main():
     env = dict(os.environ, GRID_EXECUTION_MODE="live")
     if not env.get("FEISHU_WEBHOOK_GRID"):
@@ -234,17 +339,7 @@ async def main():
         identity = await exchange.journal_identity()
         verify_execution_identity(execution_path, identity)
         bind_notices(worker.notices, identity)
-        while True:
-            try:
-                await worker.run_once()
-                write_heartbeat(heartbeat, "ok")
-            except GridObserverDeferred as exc:
-                logger.info("grid notification fetch deferred: %s", exc)
-                await asyncio.sleep(55)
-            except Exception:
-                write_heartbeat(heartbeat, "error")
-                logger.exception("grid notification cycle failed")
-            await asyncio.sleep(5)
+        await poll_notifications(worker, heartbeat)
     finally:
         worker.close()
         await exchange.close()

@@ -64,23 +64,35 @@ class Delivery:
         shadow_cfg = self._cfg.get("shadow_research", {})
         if not shadow_cfg.get("enabled"):
             return False
-        if self._research_blocked(event, now_ms, shadow_cfg):
+        if self._research_blocked(event.episode_id, now_ms, shadow_cfg):
             return False
         return self._insert_research(event, payload, now_ms)
 
     async def pump(self, sender: Sender, now_ms: int, *,
                    render: Optional[RenderFunc] = None,
-                   condition_holds: Optional[ConditionFunc] = None) -> int:
+                   condition_holds: Optional[ConditionFunc] = None,
+                   clock: Optional[Callable[[], int]] = None) -> int:
         """发送所有到期 PENDING；返回本次尝试发送的条数。"""
+        # Avoid taking SQLite's single writer lock on every idle tick.
+        if self._conn.execute("SELECT 1 FROM outbox WHERE status IN (?,?,?) LIMIT 1",
+                              (PENDING, FAILED, UNKNOWN)).fetchone() is None:
+            return 0
+        if clock:
+            now_ms = clock()
         self.evict_expired(now_ms)
         rows = self._due_rows(now_ms)
         attempted = 0
         for row in rows:
+            if clock:
+                now_ms = clock()
+                if row["ttl_deadline_ms"] is not None and row["ttl_deadline_ms"] < now_ms:
+                    self._mark_status(row, CANCELLED, now_ms)
+                    continue
             if not self._ready_to_send(row, now_ms, condition_holds):
                 continue
             text = self._render(row, now_ms, render)
             outcome = await sender(text)
-            self._handle_outcome(row, outcome, now_ms)
+            self._handle_outcome(row, outcome, clock() if clock else now_ms)
             attempted += 1
         return attempted
 
@@ -143,7 +155,7 @@ class Delivery:
                 (event.event_id, RESEARCH, PENDING, now_ms, ttl, payload))
         return True
 
-    def _research_blocked(self, event: AlertEvent, now_ms: int,
+    def _research_blocked(self, episode_id: str, now_ms: int,
                           shadow_cfg: Dict) -> bool:
         """同 episode 距上次研究参考“已送达”不足 interval → 拦截（§9.3）。
 
@@ -155,7 +167,7 @@ class Delivery:
             "SELECT 1 FROM event e JOIN outbox o ON e.event_id=o.event_id "
             "WHERE e.episode_id=? AND o.kind=? AND o.status=? "
             "AND e.sent_ms IS NOT NULL AND e.sent_ms > ? LIMIT 1",
-            (event.episode_id, RESEARCH, SENT, now_ms - interval_ms)).fetchone()
+            (episode_id, RESEARCH, SENT, now_ms - interval_ms)).fetchone()
         return row is not None
 
     # ───────── 发送 ─────────
@@ -163,7 +175,17 @@ class Delivery:
     def _ready_to_send(self, row: sqlite3.Row, now_ms: int,
                        condition_holds: Optional[ConditionFunc]) -> bool:
         """锁存事实恒可发；建议类条件不再成立则取消。"""
-        if row["kind"] in LATCH_KINDS or row["kind"] == RESEARCH:
+        if row["kind"] == RESEARCH:
+            # Another message for the same episode may have succeeded while
+            # this row was waiting. Only SENT counts, never UNKNOWN/FAILED.
+            cfg = self._cfg.get("shadow_research", {})
+            event = self._conn.execute("SELECT episode_id FROM event WHERE event_id=?",
+                                       (row["event_id"],)).fetchone()
+            if not cfg.get("enabled") or not event or self._research_blocked(event[0], now_ms, cfg):
+                self._mark_status(row, CANCELLED, now_ms)
+                return False
+            return True
+        if row["kind"] in LATCH_KINDS:
             return True
         if condition_holds is not None and not condition_holds(row["event_id"]):
             self._mark_status(row, CANCELLED, now_ms)

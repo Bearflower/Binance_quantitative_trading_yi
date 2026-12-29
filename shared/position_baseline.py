@@ -208,6 +208,13 @@ async def check_entry_within_limit(
             new_margin=round(new_margin, 2),
             reason=reject_reason,
         )
+    from shared.live_portfolio import four_live
+    if allowed and getattr(strategy, 'my_record_name', None) == 'btc_eth' and four_live():
+        if signal.get('direction') not in ('LONG','SHORT'):
+            return False
+        from shared.classic_entry_guard import bind_intent
+        bind_intent(strategy.capital_mgr, symbol, 'BUY' if signal['direction']=='LONG' else 'SELL',
+                    signal['quantity'], signal['entry_price'])
     return allowed
 
 

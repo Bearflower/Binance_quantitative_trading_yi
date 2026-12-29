@@ -7,6 +7,7 @@ of the response is recorded explicitly, not presented as exchange event time.
 """
 from __future__ import annotations
 
+from shared import evidence_tap as tap
 import fcntl
 import hashlib
 import json
@@ -17,9 +18,14 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
+from ai_tuner.monitor.observation_clock import clock_fields
 from shared.accounting.equity_bridge import signed_spot_uid_sha256
 from shared.binance_account_mode import verify_trading_mode
 from shared.readonly_client import ReadOnlyBinanceClient
+
+
+def _mono_ms():
+    return time.monotonic_ns()//1_000_000
 
 
 def _canonical(value):
@@ -126,9 +132,12 @@ async def capture_classic_observation(client, state_dir, *, account_id, expected
             uid = await signed_spot_uid_sha256(client, require_classic_trading=True)
             if uid != expected_uid_sha256:
                 raise ValueError('classic_account_identity_mismatch')
+            probe = getattr(client, '_classic_clock_probe', None)
+            start_mono = _mono_ms()
             started = int(time.time()*1000)
             snapshot = await client._request('GET', '/fapi/v3/account', signed=True)
             observed = int(time.time()*1000)
+            end_mono = _mono_ms()
             if not isinstance(snapshot, dict):
                 raise ValueError('classic_snapshot_response_invalid')
             values, reasons = _snapshot_checks(snapshot)
@@ -143,7 +152,10 @@ async def capture_classic_observation(client, state_dir, *, account_id, expected
                 raw_snapshot_sha256=_digest(snapshot), status='PENDING_VERIFICATION',
                 shadow_only=True, financial_evidence_verified=False,
                 snapshot_checks_passed=not reasons, reasons=reasons, **values)
+            record.update(clock_fields(probe, started, observed, start_mono, end_mono))
             record['sample_id'] = _digest(record)
+            if not reasons:
+                tap.account('main',uid,snapshot,(started,start_mono),'shadow',probe,(observed,end_mono))
             append_classic_observation(state_dir, record)
             return record
         finally:

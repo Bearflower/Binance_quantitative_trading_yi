@@ -75,6 +75,8 @@ class GridAdapter(BaseAdapter):
         Returns:
             StrategyReport: 标准化策略周度体检报告（含 simulation 字段）
         """
+        # Clear before any reads, including failures before _simulate starts.
+        self._comparison_input = None
         now = datetime.now(BEIJING).replace(tzinfo=None)
         this_monday = (now - timedelta(days=now.weekday())).replace(hour=0, minute=0, second=0, microsecond=0)
         # 周日定时调度时，本周已基本结束，取本周一（刚结束的周期）
@@ -131,8 +133,10 @@ class GridAdapter(BaseAdapter):
             )
 
         except GridEvidenceError:
+            self._comparison_input = None
             raise
         except Exception as e:
+            self._comparison_input = None
             logger.error("网格策略数据采集异常", strategy_id=self.strategy_id, error=str(e))
             report.anomalies.append(f"数据采集异常: {str(e)}")
 
@@ -364,7 +368,6 @@ class GridAdapter(BaseAdapter):
             # 3. 提取当前网格参数
             current_params = self._extract_grid_params(market_stats)
 
-            self._comparison_input = (klines, current_params)
 
             # 4. 构建多场景参数组合
             scenarios = self._build_scenarios(current_params)
@@ -389,6 +392,8 @@ class GridAdapter(BaseAdapter):
                     )
                     continue
 
+            if results:
+                self._comparison_input = (klines, current_params)
             logger.info(
                 "回测模拟完成",
                 strategy_id=self.strategy_id,
@@ -585,6 +590,10 @@ class GridAdapter(BaseAdapter):
         Returns:
             K线数据列表，长度应在 24-168 之间
         """
+        # Both the warmup and the primary query read the ETHUSDT table.
+        if symbols != ["ETHUSDT"]:
+            logger.error("网格回测标的与历史行情表不匹配", strategy_id=self.strategy_id)
+            return []
         # 尝试从 PostgreSQL 读取
         klines = await self._fetch_klines_from_pg(week_start, week_end)
         min_kline_count = self._system_config.get("backtest", {}).get("min_kline_count", 24)
@@ -599,6 +608,7 @@ class GridAdapter(BaseAdapter):
         # 降级到 K线服务 API
         logger.warning(
             "PostgreSQL K线数据不足，降级到K线服务API",
+            first_mismatch_utc=self._first_bad_hour(klines, week_start, week_end),
             pg_count=len(klines) if klines else 0,
             strategy_id=self.strategy_id,
         )
@@ -641,12 +651,19 @@ class GridAdapter(BaseAdapter):
 
     @staticmethod
     def _covers_hours(bars, start, end):
+        return GridAdapter._first_bad_hour(bars, start, end) is None
+
+    @staticmethod
+    def _first_bad_hour(bars, start, end):
+        """First misaligned slot in UTC, including duplicate or truncated windows."""
         start, end = (GridAdapter._kline_utc(t) for t in (start, end))
         seconds = (end-start).total_seconds()
         expected_count = int(seconds // 3600)
-        if seconds <= 0 or seconds % 3600 or len(bars or []) != expected_count:
-            return False
-        for index, bar in enumerate(bars):
+        if seconds <= 0 or seconds % 3600:
+            return start
+        for index, bar in enumerate(bars or []):
+            if index >= expected_count:
+                return end
             expected = start + timedelta(hours=index)
             value = bar.get("open_time")
             if isinstance(value, datetime):
@@ -655,12 +672,13 @@ class GridAdapter(BaseAdapter):
                 try:
                     value = datetime.fromtimestamp(value/1000, timezone.utc)
                 except (ValueError, OverflowError, OSError):
-                    return False
+                    return expected
             else:
-                return False
+                return expected
             if value != expected:
-                return False
-        return True
+                return expected
+        count = len(bars or [])
+        return None if count == expected_count else start + timedelta(hours=count)
 
     async def _fetch_klines_from_pg(
         self, week_start: datetime, week_end: datetime

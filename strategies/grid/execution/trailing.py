@@ -1,4 +1,5 @@
 """Serialize bounded edge moves without flattening or discarding old pairs."""
+import hashlib
 import json
 import logging
 from .read_recovery import ExchangeReadUnavailable, QuotaDeferred
@@ -8,6 +9,7 @@ from decimal import Decimal
 from shared.binance_api import BinanceAPIError
 from .contracts import decode_grid_params
 from .engine import log_cancel_result
+from .exchange import MakerOrderRejected
 from .exposure import projected_exposure, validate_exposure
 from .fills import ProtectionCoordinator
 from .planner import PlanLimitExceeded
@@ -180,6 +182,48 @@ class TrailingController:
         self.store.record_order(client_id, str(row['orderId']), row['status'], Decimal(row['executedQty']))
         return row['status'] in ('FILLED', 'CANCELED', 'EXPIRED')
 
+    def _deny_move(self, move, shift, key, exc):
+        """Only called on the typed GTX denial of this exact synchronous POST."""
+        db = self.store.conn
+        epoch = move['epoch_id']
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            current = self.state.pending(epoch)
+            order = self.store.get_order(key)
+            if (not current or current['move_id'] != move['move_id']
+                    or current['stage'] != move['stage'] or current['add_client_id'] != key
+                    or current['payload_json'] != move['payload_json']
+                    or (exc.args and str(exc.args[0]).startswith('eg-') and exc.args[0] != key)
+                    or order['epoch_id'] != epoch or order['status'] != 'SENT'
+                    or order['role'] != 'ENTRY' or order['side'] != shift.side
+                    or order['level_index'] != shift.add_index
+                    or Decimal(order['quantity']) != shift.quantity or Decimal(order['price']) != shift.price
+                    or order['exchange_order_id'] or Decimal(order['executed_qty']) or self.store.fills(key)):
+                raise ValueError('conflicting move rejection')
+            source = current['cancel_client_id']
+            if source:
+                old = self.store.get_order(source)
+                fills = self.store.fills(source)
+                if (old['epoch_id'] != epoch or old['status'] not in ('CANCELED','FILLED','EXPIRED')
+                        or not old['exchange_order_id']
+                        or any(f['exchange_order_id'] != old['exchange_order_id'] for f in fills)
+                        or sum(Decimal(f['quantity']) for f in fills) != Decimal(old['executed_qty'])):
+                    raise ValueError('unverified cancellation')
+            db.execute("UPDATE order_intent SET status='REJECTED' WHERE client_order_id=?", (key,))
+            db.execute('INSERT INTO schema_meta(key,value) VALUES(?,?)',
+                       ('order_rejection:'+key, json.dumps(dict(api_code=-5022, reason='GTX_ORDER_REJECT',
+                        observed_at_ms=int(time.time()*1000), intent=dict(order)))))
+            # Re-enter full reconciliation, capacity, budget and guard checks next tick.
+            stage = 'ABORTING' if move['stage']=='RESTORE_SENDING' else 'CANCELED'
+            successor = 'eg-m-' + hashlib.sha256(key.encode()).hexdigest()[:24]
+            db.execute("UPDATE grid_move SET stage=?,add_client_id=?,last_error=? WHERE move_id=?",
+                       (stage, successor, 'GTX rejected '+key, move['move_id']))
+            db.execute('COMMIT')
+        except BaseException:
+            db.execute('ROLLBACK')
+            raise
+        return True
+
     def _waiting(self, move, error):
         self.state.stage(move['move_id'], move['stage'], error)
         logger.warning('grid move awaiting confirmation: move=%s stage=%s error_type=%s',
@@ -244,7 +288,7 @@ class TrailingController:
             return True
         raw['restore'] = {k: str(v) if isinstance(v, Decimal) else v for k, v in restore.__dict__.items()}
         raw['abandoned_add_client_id'] = move['add_client_id']
-        client_id = 'eg-mr-' + move['move_id'][5:]
+        client_id = 'eg-mr-' + move['add_client_id'][5:]
         self.store.conn.execute('BEGIN IMMEDIATE')
         try:
             self.store.prepare_order(move['epoch_id'], restore.add_index, 'ENTRY', restore.side,
@@ -428,6 +472,13 @@ class TrailingController:
                     # the move stage before making exactly one HTTP submission.
                     self.store.conn.execute('BEGIN IMMEDIATE')
                     try:
+                        current = self.state.pending(epoch)
+                        if (not current or current['move_id'] != move['move_id']
+                                or current['stage'] != move['stage'] or current['add_client_id'] != client_id
+                                or self.store.engine_state()['state'] != 'ACTIVE'
+                                or self.store.get_order(client_id) != intent or intent['status'] != 'PREPARED'):
+                            self.store.conn.execute('ROLLBACK')
+                            return False
                         self.store.conn.execute("UPDATE order_intent SET status='SENT' WHERE client_order_id=?", (client_id,))
                         sending_stage = 'RESTORE_SENDING' if raw.get('outcome') == 'ABORTED' else 'SENDING'
                         self.state.stage(move['move_id'], sending_stage)
@@ -435,7 +486,10 @@ class TrailingController:
                     except Exception:
                         self.store.conn.execute('ROLLBACK'); raise
                     move['stage'] = sending_stage
-                    row = await self.exchange.place_limit(shift.side, shift.quantity, shift.price, client_id)
+                    try:
+                        row = await self.exchange.place_limit(shift.side, shift.quantity, shift.price, client_id)
+                    except MakerOrderRejected as exc:
+                        return self._deny_move(move, shift, client_id, exc)
                 elif intent['status'] in ('NEW', 'PARTIALLY_FILLED', 'FILLED'):
                     row = await self.exchange.query_order(client_id)
                 else:

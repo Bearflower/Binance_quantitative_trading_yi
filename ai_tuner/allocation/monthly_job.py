@@ -236,6 +236,10 @@ class MonthlyAllocationJob:
         Returns:
             分配结果字典（month 为生效月），如果跳过或失败返回 None
         """
+        from shared.live_portfolio import four_live
+        if four_live():
+            logger.warning("四策略切换期间保留原账本，禁止旧分配规则回写")
+            return None
         logger.info("月度资金分配开始")
 
         try:

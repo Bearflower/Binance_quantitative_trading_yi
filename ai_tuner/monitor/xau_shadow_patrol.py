@@ -36,7 +36,23 @@ class XAUShadowPatrol:
         self.notifier = notifier
         self.now = now or (lambda: datetime.now(UTC))
 
-    async def run_once(self):
+    async def recover_missing(self):
+        """仅调度器重启时补当日只读观察。过时、已发、异常文件均原样保留。"""
+        if digest_outbox is None:
+            return
+        local = self.now().astimezone(digest_outbox.TZ)
+        if local.hour != 7 or not 33 <= local.minute < 38:
+            return
+        if self._outbox_missing(local):
+            await self.run_once(outbox_only=True)
+
+    @staticmethod
+    def _outbox_missing(local):
+        root = digest_outbox.outbox_dir()
+        return not ((root/"xau.json").exists()
+                    or (root/"archive"/local.date().isoformat()/"xau.json").exists())
+
+    async def run_once(self, *, outbox_only=False):
         now = self.now().astimezone(UTC)
         last_due = (now - timedelta(minutes=20)).replace(minute=0, second=0, microsecond=0)
         expected = min(last_due, OBSERVATION_END - timedelta(hours=1))
@@ -143,17 +159,23 @@ class XAUShadowPatrol:
 
         continuity = await self.db.fetch_one(
             "SELECT COUNT(*) FILTER (WHERE n > 1) AS duplicate_hours, "
+            "COUNT(*) FILTER (WHERE n > 1 AND latest >= $3 AND latest < $4) AS recent_duplicates, "
             "COALESCE(SUM(n - 1) FILTER (WHERE n > 1), 0) AS duplicate_rows "
-            "FROM (SELECT profile_id, scheduled_at, COUNT(*) AS n "
+            "FROM (SELECT profile_id, scheduled_at, COUNT(*) AS n, MAX(evaluated_at) AS latest "
             "FROM research.shadow_decision_events WHERE symbol = 'XAUUSDT' "
             "AND profile_id = 'xau_calibrated' AND scheduled_at >= $1 "
-            "AND scheduled_at < $2 GROUP BY profile_id, scheduled_at) grouped",
-            OBSERVATION_START, OBSERVATION_END,
+            "AND scheduled_at < $2 AND evaluated_at < $4 GROUP BY profile_id, scheduled_at) grouped",
+            OBSERVATION_START, OBSERVATION_END, now - timedelta(days=1), now,
         )
         dup = int((continuity or {}).get("duplicate_hours") or 0)
         lines.append(f"校准版跨 run 重复小时: {dup}（历史基线 6）")
-        if dup > 6:
-            issues.append("新增跨 run 重复事件")
+        recent = (continuity or {}).get("recent_duplicates")
+        if recent is None and (dup or not continuity):
+            issues.append("跨 run 重复事件时间未核验")
+        elif recent:
+            issues.append(f"过去24小时新增跨 run 重复事件涉及 {recent} 小时")
+        elif dup > 6:
+            issues.append("历史跨 run 重复超出基线，过去24小时无新增")
         gap_row = await self.db.fetch_one(
             "SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE slot.scheduled_at >= $3) AS recent_gaps "
             "FROM generate_series($1::timestamptz, $2::timestamptz, "
@@ -205,6 +227,12 @@ class XAUShadowPatrol:
 
         lines.append("结论: " + ("；".join(issues) if issues else "正常"))
         message = "\n".join(lines)
+        if outbox_only:
+            local = self.now().astimezone(digest_outbox.TZ)
+            if (local.date() != now.astimezone(digest_outbox.TZ).date()
+                    or local.hour != 7 or not 33 <= local.minute < 38
+                    or not self._outbox_missing(local)):
+                return
         published = False
         if digest_outbox is not None:
             try:
@@ -216,9 +244,11 @@ class XAUShadowPatrol:
                 )
                 published = True
             except (OSError, ValueError) as exc:
+                if outbox_only:
+                    raise
                 print(f"XAU 巡检写入 outbox 失败，回退直发: {type(exc).__name__}: {exc}")
         sent = False
-        if not published:
+        if not published and not outbox_only:
             sent = await self.notifier.send(
                 message=message, level="warning" if issues else "info", project="xau_monitor"
             )

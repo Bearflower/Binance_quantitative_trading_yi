@@ -75,6 +75,32 @@ def _strategy_entries(row):
     return entries, {item['strategy_id']:item for item in entries}
 
 
+async def _monthly_parent(fetch, row, previous, entries, account):
+    from datetime import date, timedelta
+    from shared.live_portfolio import MAIN, january_preview
+    from decimal import Decimal
+    if account != "default" or {e["strategy_id"] for e in entries} != set(MAIN):
+        raise ValueError("monthly_owner_mismatch")
+    pair = await fetch("""SELECT left(c.month::text,7) AS period, left(p.month::text,7) AS source
+        FROM public.capital_allocation c JOIN public.capital_allocation p ON p.id=$2
+        WHERE c.id=$1""", row["id"], previous["id"])
+    period = pair["period"]
+    source = (date.fromisoformat(period+"-01")-timedelta(days=1)).isoformat()[:7]
+    if period < "2027-01" or pair["source"] != source:
+        raise ValueError("monthly_parent_period_changed")
+    old, owners = _strategy_entries(previous)
+    if period == "2027-01":
+        january_preview(source, old)
+    elif set(owners)!=set(MAIN) or any(e.get("allocation_constraint")!="three_strategy_v1" for e in old):
+        raise ValueError("monthly_parent_chain_missing")
+    for e in entries:
+        expected = Decimal("52.36") if period=="2027-01" and e["strategy_id"]==MAIN[0] else Decimal(0)
+        if (e.get("allocation_constraint")!="three_strategy_v1" or e.get("plan_month")!=period
+                or amount(e.get("retired_in_pool"))!=expected):
+            raise ValueError("monthly_release_invalid")
+    return set(owners)
+
+
 async def validate_allocation_chain(db, row, account='default', policy=None):
     """Verify every ancestor, including its original receipt, to the fixed root.
 
@@ -105,6 +131,9 @@ async def validate_allocation_chain(db, row, account='default', policy=None):
             original_scope = set(owners)
         elif set(owners) != original_scope:
             raise ValueError('allocation_chain_strategy_scope_changed')
+        if any(item.get('allocation_constraint')=='three_strategy_v1' for item in entries):
+            if any(not PROTECTION_FIELDS <= item.keys() for item in entries):
+                raise ValueError('monthly_provenance_missing')
         if not any(PROTECTION_FIELDS.intersection(item) for item in entries):
             limits = {sid: amount(item['allocated_amount']) for sid,item in owners.items()}
             if anchor is not None and (row['id'], entries_digest(entries)) != anchor:
@@ -140,13 +169,22 @@ async def validate_allocation_chain(db, row, account='default', policy=None):
         elif anchor != approved_anchor:
             raise ValueError('allocation_chain_approval_anchor_changed')
         ceilings = approved.payload['allocation_ceilings_usdt']
-        if set(owners) != set(ceilings):
+        transition = any(item.get('allocation_constraint') == 'three_strategy_v1' for item in entries)
+        if transition:
+            from shared.live_portfolio import MAIN
+            if set(ceilings) != {*MAIN,'hrs'} or set(owners) != set(MAIN):
+                raise ValueError('monthly_approval_scope_mismatch')
+        elif set(owners) != set(ceilings):
             raise ValueError('allocation_chain_approved_scope_mismatch')
         if any(amount(item['allocated_amount']) > amount(ceilings[sid]) for sid,item in owners.items()):
             raise ValueError('allocation_chain_entry_cap_exceeded')
         previous = await fetch('SELECT id,entries FROM public.capital_allocation WHERE id=$1',parent_id)
         if previous is None:
             raise ValueError('allocation_chain_parent_missing')
+        if transition:
+            original_scope = await _monthly_parent(fetch,row,previous,entries,account)
+            from .monthly_receipt import verify
+            await verify(fetch, row, previous, approved, entries)
         limits = {sid:validated_holdings_limit(item,previous) for sid,item in owners.items()}
         if original_limits is None:
             original_limits = limits

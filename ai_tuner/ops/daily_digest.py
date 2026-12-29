@@ -35,19 +35,23 @@ def overview(entries: dict) -> str:
     """按段落状态生成首部「异常概览」。"""
     parts = []
     healthy = 0
-    for key, label, slot, short in digest_outbox.SECTIONS:
+    for key, label, slot, short in digest_outbox.active_sections():
         entry = entries.get(key)
         if entry is None:
             parts.append(f"{short} 未生成")
             continue
-        if entry["status"] in ("warn", "error"):
-            parts.append(f"{short} {entry['summary'] or '异常'}")
+        if entry["status"] == "skip":
+            parts.append(f"{short} 跳过")
+        elif entry["status"] in ("warn", "error"):
+            parts.append(f"{short} {(entry['summary'] or '异常')[:180]}")
         else:
             healthy += 1
     if not parts:
         return "全部正常"
     if healthy:
         parts.append("其余正常")
+    if not entries.get("xau") and not entries.get("profit"):
+        parts.append("两段均依赖 AI Tuner，请核查重启及任务执行记录")
     return "｜".join(parts)
 
 
@@ -56,14 +60,14 @@ def render(entries: dict, now: dt.datetime) -> str:
     head = [
         f"【交易系统每日巡检汇总】{now:%Y-%m-%d %H:%M}（北京时间）",
         "本次共 {} 项：{}".format(
-            len(digest_outbox.SECTIONS),
-            "｜".join(short for _, _, _, short in digest_outbox.SECTIONS),
+            len(digest_outbox.active_sections()),
+            "｜".join(short for _, _, _, short in digest_outbox.active_sections()),
         ),
         f"异常概览：{overview(entries)}",
     ]
     blocks = []
-    total = len(digest_outbox.SECTIONS)
-    for index, (key, label, slot, _) in enumerate(digest_outbox.SECTIONS, start=1):
+    total = len(digest_outbox.active_sections())
+    for index, (key, label, slot, _) in enumerate(digest_outbox.active_sections(), start=1):
         entry = entries.get(key)
         body = entry["text"] if entry else missing_text(label, slot)
         blocks.append(f"━━━━━━━━━━ {index}/{total} {label}（{slot}）━━━━━━━━━━\n{body}")
@@ -77,40 +81,68 @@ def payload_bytes(message: str) -> int:
 
 
 def build_messages(entries: dict, now: dt.datetime) -> list[str]:
-    """生成一条或两条消息；超长时按段边界拆分。"""
+    """按实际 JSON 字节数分段，过长的单段也必须可以完整发送。"""
     message = render(entries, now)
     if payload_bytes(message) <= MAX_PAYLOAD_BYTES:
         return [message]
 
-    header = [
-        f"【交易系统每日巡检汇总】{now:%Y-%m-%d}（北京时间）",
-        f"异常概览：{overview(entries)}",
-        "本次内容较长，分两条发送。",
-    ]
-    blocks = []
-    total = len(digest_outbox.SECTIONS)
-    for index, (key, label, slot, _) in enumerate(digest_outbox.SECTIONS, start=1):
-        entry = entries.get(key)
-        body = entry["text"] if entry else missing_text(label, slot)
-        blocks.append(f"━━━━━━━━━━ {index}/{total} {label}（{slot}）━━━━━━━━━━\n{body}")
+    # 先按整段分配，遇到放不进单条消息的段落才按字符拆分。
+    continuation = f"【交易系统每日巡检汇总】{now:%Y-%m-%d}（续 {{}}/{{}}）\n"
+    room = MAX_PAYLOAD_BYTES - payload_bytes(continuation.format(999999, 999999))
+    if room < 6:
+        raise ValueError("单条消息容量不足")
+    parts = []
+    current = ""
+    for i, block in enumerate(message.split("\n\n━━━━━━━━━━ ")):
+        block = ("\n\n━━━━━━━━━━ " if i else "") + block
+        if current and payload_bytes(current + block) - payload_bytes("") > room:
+            parts.append(current)
+            current = ""
+        while len(block) > room or payload_bytes(block) - payload_bytes("") > room:
+            low, high = 1, min(len(block), room)
+            while low < high:
+                mid = (low + high + 1)//2
+                if payload_bytes(block[:mid]) - payload_bytes("") <= room:
+                    low = mid
+                else:
+                    high = mid - 1
+            parts.append(block[:low])
+            block = block[low:]
+        current += block
+    if current:
+        parts.append(current)
+    messages = [part if i == 1 else continuation.format(i,len(parts)) + part
+                for i,part in enumerate(parts,1)]
+    if any(payload_bytes(m)>MAX_PAYLOAD_BYTES for m in messages):
+        raise ValueError("分段后的消息仍然超限")
+    return messages
 
-    first = "\n".join(header) + "\n\n"
-    used = []
-    for block in blocks:
-        candidate = first + "\n\n".join(used + [block])
-        if used and payload_bytes(candidate) > MAX_PAYLOAD_BYTES:
-            break
-        used.append(block)
-    rest = blocks[len(used):]
-    if not rest:  # 单段即超长时也只能整段发送
-        return [first + "\n\n".join(used)]
-    second_head = f"【交易系统每日巡检汇总】{now:%Y-%m-%d}（续 2/2）"
-    return [first + "\n\n".join(used), second_head + "\n\n" + "\n\n".join(rest)]
+
+def prepare_missing(dirs, now, *, dry_run):
+    """有独立定时器的段落优先使用当日结果，避免重跑归档和大查询。"""
+    existing, _ = collect(dirs, now.date())
+    previews = {}
+    for key, module in (("hrs_observation", hrs_observation), ("mtpcs", mtpcs_observation)):
+        if key in existing or key not in {row[0] for row in digest_outbox.active_sections()}:
+            continue
+        try:
+            entry = module.prepare_digest(dry_run=dry_run)
+        except Exception as exc:
+            # The missing section remains visible in the final report.
+            print(f"日报段落生成失败 {key} {type(exc).__name__}", file=sys.stderr)
+            continue
+        if dry_run and entry is not None:
+            previews[key] = entry
+    return previews
 
 
 def collect(dirs, day: dt.date) -> tuple[dict, list[str]]:
     """读取 outbox；返回段落与告警。"""
-    return digest_outbox.read_all(dirs, day)
+    entries, warnings = digest_outbox.read_all(dirs, day)
+    for key in entries.keys() - {row[0] for row in digest_outbox.active_sections()}:
+        warnings.append(f"退役任务仍有当日输出，保留原文件并核查调度 {key}")
+        del entries[key]
+    return entries, warnings
 
 
 def wait_for_sections(dirs, day: dt.date, deadline_seconds: int, poll_seconds: int = 5) -> tuple[dict, list[str]]:
@@ -118,7 +150,7 @@ def wait_for_sections(dirs, day: dt.date, deadline_seconds: int, poll_seconds: i
     deadline = time.monotonic() + max(0, deadline_seconds)
     while True:
         entries, warnings = collect(dirs, day)
-        if len(entries) >= len(digest_outbox.SECTIONS) or time.monotonic() >= deadline:
+        if all(row[0] in entries for row in digest_outbox.active_sections()) or time.monotonic() >= deadline:
             return entries, warnings
         time.sleep(min(poll_seconds, max(0.0, deadline - time.monotonic())))
 
@@ -132,11 +164,12 @@ def send(webhook_file: Path, message: str) -> None:
     request = urllib.request.Request(webhook, data=payload, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=20) as response:
         result = json.loads(response.read())
-    code = result.get("code", result.get("StatusCode")) if isinstance(result, dict) else None
-    if type(code) is not int:
+    codes = [result[k] for k in ("code", "StatusCode") if k in result] if isinstance(result, dict) else []
+    if not codes or any(type(code) is not int for code in codes):
         raise RuntimeError("Feishu webhook returned no numeric status code")
-    if code != 0:
-        raise RuntimeError(f"Feishu webhook rejected the digest (code={code})")
+    for code in codes:
+        if code != 0:
+            raise RuntimeError(f"Feishu webhook rejected the digest (code={code})")
 
 
 def archive(entries: dict, now: dt.datetime) -> None:
@@ -160,18 +193,12 @@ def main() -> int:
     args = parser.parse_args()
 
     dirs = tuple(args.outbox_dir) if args.outbox_dir else DEFAULT_DIRS
-    hrs_preview = None
-    mtpcs_preview = None
-    if args.outbox_dir is None:
-        hrs_preview = hrs_observation.prepare_digest(dry_run=args.dry_run)
-        mtpcs_preview = mtpcs_observation.prepare_digest(dry_run=args.dry_run)
     now = dt.datetime.now(TZ)
+    previews = (prepare_missing(dirs, now, dry_run=args.dry_run)
+                if args.outbox_dir is None else {})
     if args.dry_run:
         entries, warnings = collect(dirs, now.date())
-        if hrs_preview is not None:
-            entries["hrs_observation"] = hrs_preview
-        if mtpcs_preview is not None:
-            entries["mtpcs"] = mtpcs_preview
+        entries.update(previews)
     else:
         entries, warnings = wait_for_sections(dirs, now.date(), args.wait_seconds)
     for warning in warnings:

@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gc
+import resource
 import math
 import os
 import signal
@@ -117,6 +119,21 @@ def _health_event(reason: str, now_ms: int, price: Decimal,
 
 # ───────────────────── 实时服务 ─────────────────────
 
+def _major_faults() -> int:
+    # Includes file-backed reads. This is not a count of swap-ins.
+    return resource.getrusage(resource.RUSAGE_SELF).ru_majflt
+
+
+def _thread_schedule():
+    """Linux reports CPU and runnable queue time in ns for this event loop."""
+    try:
+        with open("/proc/thread-self/schedstat", "rb") as stream:
+            cpu, wait, _ = stream.read(128).split()
+        return int(cpu), int(wait)
+    except (OSError, ValueError):
+        return None
+
+
 class RealtimeService:
     """在线/测试共用编排器（依赖注入，无内部硬编码业务参数）。"""
 
@@ -150,9 +167,30 @@ class RealtimeService:
         self._queue_audit_failed = False
         self._event_refs: Dict[str, tuple] = {}
         self._tick_count = 0
+        self._last_schedule = None
+        self._last_faults = 0
+        self._gc_start = None
+        self._gc_seconds = 0.0
+        self._gc_faults = 0
+        self._last_tick: Optional[tuple[int, float, float]] = None
+        self._delivery_task = None
+        self._running = False
+        self._lookback_ms = max(300, *cfg["features"]["windows_seconds"]) * MS_PER_SECOND
         self._sender = sender
         self._sleep = sleep
         self._now = now_ms
+
+    def _observe_gc(self, phase, info):
+        # No logging, I/O, explicit collections or threshold changes in callbacks.
+        if info["generation"] != 2:
+            return
+        if phase == "start":
+            self._gc_start = (time.monotonic(), _major_faults())
+        elif self._gc_start is not None:
+            start, faults = self._gc_start
+            self._gc_start = None
+            self._gc_seconds += time.monotonic() - start
+            self._gc_faults += _major_faults() - faults
 
     async def run(self) -> None:
         """进程主循环（启动前只校验 schema，不迁移）。"""
@@ -160,6 +198,8 @@ class RealtimeService:
         logger.info("schema 校验通过", db_path=self._cfg["storage"]["path"],
                     mode=self._cfg.get("mode"))
         feed_task = None
+        self._running = True
+        gc.callbacks.append(self._observe_gc)
         try:
             feed_task = await self._start_feed()
             logger.info("行情接入已启动", symbol=self._cfg.get("symbol"),
@@ -167,9 +207,19 @@ class RealtimeService:
             period = self._cfg["features"]["sample_seconds"]
             while True:
                 feed_task = await self._ensure_feed_task(feed_task)
+                started = time.monotonic()
                 await self.tick()
-                await self._sleep(period)
+                # Skip missed slots. Never manufacture observations after a stall.
+                await self._sleep(max(0, period - (time.monotonic() - started)))
         finally:
+            self._running = False
+            gc.callbacks.remove(self._observe_gc)
+            if self._delivery_task is not None:
+                self._delivery_task.cancel()
+                result, = await asyncio.gather(self._delivery_task, return_exceptions=True)
+                if isinstance(result, Exception):
+                    logger.error("网格投递退出异常", error=type(result).__name__)
+                self._delivery_task = None
             if feed_task is not None:
                 feed_task.cancel()
                 await asyncio.gather(feed_task, return_exceptions=True)
@@ -182,13 +232,43 @@ class RealtimeService:
         """单拍：drain 成交 → 处理 → 维护延迟。返回量化快照（测试用）。"""
         started = time.monotonic()
         now = self._now()
+        faults = _major_faults()
+        schedule = _thread_schedule()
+        if self._last_tick is not None:
+            last_wall, last_start, last_end = self._last_tick
+            gap = now - last_wall
+            elapsed = round((started - last_start) * MS_PER_SECOND)
+            if gap > 2000 or gap <= 0 or elapsed > 2000:
+                cpu_ms = queued_ms = None
+                if self._last_schedule is not None and schedule is not None:
+                    cpu, wait = (x-y for x, y in zip(schedule, self._last_schedule))
+                    if min(cpu, wait) >= 0:
+                        cpu_ms = round(cpu / 1_000_000)
+                        queued_ms = round(wait / 1_000_000)
+                # Keep wall timestamps for audit. Monotonic time only diagnoses delays.
+                logger.warning(
+                    "网格采样间隔异常", observed_at_ms=now, gap_ms=gap,
+                    elapsed_ms=elapsed, clock_delta_ms=gap - elapsed,
+                    thread_cpu_ms=cpu_ms, runnable_wait_ms=queued_ms,
+                    major_faults=faults - self._last_faults,
+                    full_gc_ms=round(self._gc_seconds * MS_PER_SECOND),
+                    full_gc_major_faults=self._gc_faults,
+                    previous_tick_ms=round((last_end - last_start) * MS_PER_SECOND),
+                    between_ticks_ms=round((started - last_end) * MS_PER_SECOND))
+        self._last_schedule = schedule
+        self._last_faults = faults
+        self._gc_seconds = 0.0
+        self._gc_faults = 0
         trades = self._drain_trades()
         await self.process(now, trades)
         self._latency.record(time.monotonic() - started)
-        return self._snapshot()
+        snapshot = self._snapshot()
+        self._last_tick = (now, started, time.monotonic())
+        return snapshot
 
     async def process(self, now_ms: int, trades: List[AggTrade]) -> None:
         """一拍全部业务（测试可直接驱动）。"""
+        started = time.monotonic()
         if self._queue_dropped_since_tick:
             self._samples.clear()
             logger.warning(
@@ -202,10 +282,13 @@ class RealtimeService:
         latest = _last_price(trades)
         events = self._sync_engine(snap, now_ms, latest)
         events += self._evaluate(now_ms, trades, snap, status)
+        evaluated = time.monotonic()
         self._run_maintenance(now_ms)
         reasons = self._reasons(status)
         events += self._health.update(reasons, now_ms, latest or Decimal(0))
+        maintained = time.monotonic()
         await self._record_and_send(events, now_ms, snap)
+        delivered = time.monotonic()
         try:
             self._audit().checkpoint(
                 now_ms, self._queue_recovery_until_ms,
@@ -218,6 +301,13 @@ class RealtimeService:
             self._storage_degraded = True
             self._queue_audit_failed = True
             logger.error("队列审计 checkpoint 写入失败", error=str(exc))
+        finished = time.monotonic()
+        if finished - started >= 1:
+            logger.warning("网格处理耗时超一秒", trades=len(trades),
+                           evaluate_ms=round((evaluated-started)*1000),
+                           maintenance_ms=round((maintained-evaluated)*1000),
+                           delivery_ms=round((delivered-maintained)*1000),
+                           checkpoint_ms=round((finished-delivered)*1000))
         self._tick_count += 1
 
     def _audit(self) -> QueueAudit:
@@ -299,6 +389,10 @@ class RealtimeService:
         last = next((t for t in reversed(trades)
                      if t.trade_time_ms <= mark), None)
         sample = self._build_sample(mark, last)
+        # References live six hours, feature anchors only need the inclusive
+        # lookback. Keep the last anchor for gap checks before evicting.
+        while self._samples and self._samples[0].sample_ms < mark - self._lookback_ms:
+            self._samples.popleft()
         self._samples.append(sample)
 
     def _build_sample(self, mark: int,
@@ -325,10 +419,21 @@ class RealtimeService:
                                snap: Optional[ReferenceSnapshot]) -> None:
         for event in events:
             await self._record_one(event, now_ms, snap)
-        render = self._render_latch
-        await self._delivery.pump(
-            self._sender, now_ms, render=render,
-            condition_holds=self._condition_holds)
+        # Persist synchronously. Only one pump may use the outbox, on this
+        # event loop. No synthetic heartbeat while the decision loop stalls.
+        if self._delivery_task is not None:
+            if not self._delivery_task.done():
+                return
+            done, self._delivery_task = self._delivery_task, None
+            done.result()
+        pump = self._delivery.pump(
+            self._sender, now_ms, render=self._render_latch,
+            condition_holds=self._condition_holds,
+            clock=self._now if self._running else None)
+        if self._running:
+            self._delivery_task = asyncio.create_task(pump)
+        else:
+            await pump
 
     async def _record_one(self, event, now_ms: int,
                           snap: Optional[ReferenceSnapshot]) -> None:
@@ -349,6 +454,9 @@ class RealtimeService:
         self._delivery.record(event, payload, now_ms, config_hash)
 
     def _condition_holds(self, event_id: str) -> bool:
+        if event_id not in self._event_refs:
+            # After restart, actionable advice needs a freshly confirmed state.
+            return False
         direction, episode_id, level = self._event_refs[event_id]
         if direction == "SYSTEM":
             return True

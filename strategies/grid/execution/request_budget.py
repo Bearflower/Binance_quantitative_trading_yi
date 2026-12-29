@@ -4,19 +4,48 @@ All-account ownership scans remain all-account. This caps this executor, not
 other processes on the same IP; server headers provide the shared-IP backstop.
 """
 import asyncio
+from copy import deepcopy
 import logging
 import time
 from email.utils import parsedate_to_datetime
 from contextvars import ContextVar
 from collections import deque
 import aiohttp
+from urllib.parse import urlencode
+from yarl import URL
 from shared.binance_api import BinanceClient, BinanceAPIError
+from shared import egress_budget
 from .read_recovery import ExchangeReadUnavailable, QuotaDeferred
 from contextlib import contextmanager
 from shared.api_retry_config import get_api_retry
 from shared.utils import retry_on_failure
 from shared.binance_api import _NON_RETRYABLE_ERROR_CODES
 from shared.readonly_client import ReadOnlyBinanceClient, ReadOnlyViolationError
+
+
+_GRID_GET = ContextVar('grid_get_transport', default=None)
+
+
+class _GridRequest(aiohttp.ClientRequest):
+    async def send(self, connection):
+        # TCP setup and socket queueing can consume the whole signature window.
+        # Re-sign only an admitted GET, never retry or modify an order submission.
+        if self.method == 'GET':
+            scope = _GRID_GET.get()
+            if scope is None or self.url.origin() != scope[0]:
+                raise ValueError('grid GET origin changed')
+            if scope[1]:
+                pairs = list(self.url.query.items())
+                params = dict(pairs)
+                if len(params) != len(pairs) or not {'timestamp', 'signature'} <= params.keys():
+                    raise ValueError('invalid signed grid GET')
+                scope[3]['sent'] = time.monotonic()
+                params.pop('signature')
+                params['timestamp'] = int(time.time()*1000)
+                params['signature'] = scope[2](params)
+                self.url = URL(str(self.url.with_query(None))+'?'+urlencode(params), encoded=True)
+                self.original_url = self.url
+        return await super().send(connection)
 
 
 _HTTP_STATUS = ContextVar('grid_request_http_status', default=None)
@@ -64,6 +93,7 @@ class RequestBudget:
         self.guard = asyncio.Lock()
         self.ip_pending = {}
         self.server_minute = None
+        self._server_second = None
 
     @property
     def cooldown_until(self):
@@ -165,11 +195,6 @@ class RequestBudget:
             if candidate>=0:used=candidate
         except (KeyError,ValueError,TypeError):pass
         if used is None:return  # A bad/missing observation cannot erase the last one.
-        issued=self.ip_pending.get(id(ticket),{}).get('issued',now)
-        if ticket is not None:self.ip_pending.pop(id(ticket),None)
-        for key,row in list(self.ip_pending.items()):
-            if row['completed'] is not None and row['completed']<=issued:
-                del self.ip_pending[key]
         delay=60
         minute=None
         try:
@@ -180,6 +205,24 @@ class RequestBudget:
         except (ValueError,TypeError,IndexError,OverflowError):pass
         if minute is not None and self.server_minute is not None and minute<self.server_minute:
             return  # A late response cannot rewind the authoritative window.
+        if minute is not None:
+            second = server_date.second
+            if (minute == self.server_minute and self._server_second is not None
+                    and second < self._server_second):
+                # The newer server clock owns the reset deadline. Never settle
+                # other outstanding requests using an older response.
+                if used > (self.last_ip_weight or 0):
+                    self.last_ip_weight = used
+                    if used >= self.ip_soft_limit:
+                        until = self.ip_reset_at if getattr(self, 'align_soft_cooldown_to_server_minute', False) else now + 60
+                        self.soft_cooldown_until = max(self.soft_cooldown_until, until)
+                return
+            self._server_second = second
+        issued=self.ip_pending.get(id(ticket),{}).get('issued',now)
+        if ticket is not None:self.ip_pending.pop(id(ticket),None)
+        for key,row in list(self.ip_pending.items()):
+            if row['completed'] is not None and row['completed']<=issued:
+                del self.ip_pending[key]
         same_window=(minute==self.server_minute if minute is not None else
                      self.ip_reset_at is not None and now<self.ip_reset_at)
         self.last_ip_weight=max(self.last_ip_weight or 0,used) if same_window else used
@@ -225,10 +268,14 @@ class GridBinanceClient(BinanceClient):
             async def observed(session, context, params):
                 _HTTP_STATUS.set(params.response.status)
                 self.request_budget.observe(params.response.status, params.response.headers,ticket=_IP_TICKET.get())
+            async def reject_read_redirect(session, context, params):
+                if params.method == 'GET':
+                    raise ValueError('grid GET redirect rejected')
+            trace.on_request_redirect.append(reject_read_redirect)
             trace.on_request_end.append(observed)
             self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30),
                 headers={'X-MBX-APIKEY': self._api_key, 'Content-Type': 'application/json'},
-                trace_configs=[trace])
+                trace_configs=[trace], request_class=_GridRequest)
 
     def _transport_budget_guard(self, method, endpoint, params):
         priority=None if getattr(self,'observer_read_only',False) else _PRIORITY.get()
@@ -269,7 +316,57 @@ class GridBinanceClient(BinanceClient):
         if isinstance(result,DeferredResult):raise result.error
         return result
 
+    def _egress_lane(self, name):
+        if _PRIORITY.get() in ('safety','committed','protection'):
+            return 'protection'
+        return super()._egress_lane(name)
+
+    async def _admit_egress(self, endpoint, params):
+        # Only join a read while the outbound gate is still being acquired.
+        # Remove it before any signature generation or transport, even on error.
+        scope = _GRID_GET.get()
+        ticket = scope[3].get("join") if scope else None
+        if ticket is not None and ticket[0] == getattr(self, "_read_generation", 0):
+            self._unsent_reads[endpoint] = ticket
+        try:
+            await super()._admit_egress(endpoint, params)
+        except egress_budget.Deferred as exc:
+            raise QuotaDeferred('shared_egress', endpoint=endpoint) from exc
+        finally:
+            if ticket is not None and self._unsent_reads.get(endpoint) is ticket:
+                self._unsent_reads.pop(endpoint)
+
     async def _request_once(self, method, endpoint, params=None, signed=True):
+        if method.upper() != 'GET':
+            self._read_generation = getattr(self, '_read_generation', 0) + 1
+            self._unsent_reads = {}
+        if (method != 'GET' or not signed or params or _PRIORITY.get() != 'normal'
+                or getattr(self, 'observer_read_only', False) or self.use_unified_account
+                or endpoint not in ('/fapi/v1/openOrders', '/fapi/v1/openAlgoOrders',
+                                    '/fapi/v3/account', '/fapi/v1/accountConfig')):
+            return await self._budgeted_attempt(method, endpoint, params, signed)
+        if not hasattr(self, '_unsent_reads'):
+            self._unsent_reads = {}
+        existing = self._unsent_reads.get(endpoint)
+        if existing is not None:
+            existing[2] = True
+            ok, result = await asyncio.shield(existing[1])
+            if ok:
+                return deepcopy(result)
+            if result is not None:
+                raise result
+            # Leader cancelled before sending. Apply full admission independently.
+        ready = asyncio.get_running_loop().create_future()
+        ticket = [getattr(self, '_read_generation', 0), ready, False]
+        try:
+            result = await self._budgeted_attempt(method, endpoint, params, signed, ticket)
+            ready.set_result((True, deepcopy(result) if ticket[2] else result))
+            return result
+        except BaseException as exc:
+            ready.set_result((False, exc if isinstance(exc,Exception) else None))
+            raise
+
+    async def _budgeted_attempt(self, method, endpoint, params, signed, join=None):
         observer=getattr(self,'observer_read_only',False)
         priority=None if observer else _PRIORITY.get()
         protected_write=(method.upper()=='DELETE' or (method.upper()=='POST' and
@@ -293,7 +390,20 @@ class GridBinanceClient(BinanceClient):
         status_token=_HTTP_STATUS.set(None)
         ip_token=_IP_TICKET.set(ticket)
         try:
-            result=await super()._request_once(method,endpoint,params,signed)
+            timing = {"join":join} if join else {}
+            scope = None
+            if method.upper() == 'GET':
+                base = self.base_url
+                if (not signed and self.use_unified_account and not endpoint.startswith('/papi/')
+                        and self._get_endpoint(endpoint) == endpoint):
+                    base = 'https://fapi.binance.com'
+                timing['start'] = time.monotonic()
+                scope = (URL(base).origin(), signed, self._generate_signature, timing)
+            token = _GRID_GET.set(scope)
+            try:
+                result=await super()._request_once(method,endpoint,params,signed)
+            finally:
+                _GRID_GET.reset(token)
             budget.complete(ticket)
             return result
         except QuotaDeferred:
@@ -305,9 +415,20 @@ class GridBinanceClient(BinanceClient):
             raise
         except Exception as exc:
             code=exc.code if isinstance(exc,BinanceAPIError) else None
+            if code == -1021 and 'sent' in timing:
+                logging.getLogger(__name__).warning(
+                    'grid signed GET -1021 before_send_ms=%d after_send_ms=%d',
+                    round(1000*(timing['sent']-timing['start'])),
+                    round(1000*(time.monotonic()-timing['sent'])))
             if code==-1003:
                 budget.hard_cooldown_until=max(budget.hard_cooldown_until,budget.clock()+60)
             status=getattr(exc,'status_code',None) or getattr(exc,'status',None) or _HTTP_STATUS.get()
+            if observer and method.upper() == 'GET' and status in (418, 429):
+                # The gateway can throttle without returning a Binance error
+                # code. Preserve longer Retry-After values from the HTTP hook.
+                headers = getattr(exc, 'headers', None) or {}
+                budget.observe(status, headers if hasattr(headers, 'items') else {})
+                raise GridObserverDeferred('observer HTTP quota exhausted') from None
             transient=(code in (-1003,-1001,-1007) or status in (418,429,500,502,503,504)
                        or isinstance(exc,(asyncio.TimeoutError,aiohttp.ClientConnectionError)))
             if method.upper()=='GET' and not observer and transient:

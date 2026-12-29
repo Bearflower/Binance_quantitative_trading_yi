@@ -21,7 +21,7 @@ import structlog
 from datetime import datetime, timedelta, timezone
 from typing import Set, Optional
 
-from shared.condition_orders import get_open_orders, ensure_table
+from shared.condition_orders import get_open_orders
 from shared.binance_api import BinanceClient, BinanceAPIError
 from shared.notification import NotificationClient
 
@@ -95,8 +95,26 @@ class OrphanCleanupJob:
             logger.warning("状态缺失告警发送失败", error=str(e))
 
     async def _ensure_table(self):
-        """确保 condition_orders 表存在"""
-        await ensure_table(self.db)
+        """周期任务只读核验结构。缺列、类型漂移或无效索引时不进入清理。"""
+        rows = await self.db.fetch_all("""
+            SELECT
+                (SELECT count(*) = 11 FROM pg_catalog.pg_attribute a
+                 JOIN (VALUES ('id','int4'), ('strategy_name','varchar'), ('account_id','text'),
+                              ('symbol','varchar'), ('algo_id','int8'), ('order_id','int8'),
+                              ('order_type','varchar'), ('tp_level','int2'), ('status','varchar'),
+                              ('created_at','timestamp'), ('updated_at','timestamp')) AS spec(col,typ)
+                   ON a.attname = spec.col AND a.atttypid = ('pg_catalog.' || spec.typ)::regtype
+                 WHERE a.attrelid = rel.oid AND a.attnum > 0 AND NOT a.attisdropped)
+                AND (SELECT count(*) = 2 FROM pg_catalog.pg_index i
+                     JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+                     WHERE i.indrelid = rel.oid AND i.indisvalid AND i.indisready AND i.indisunique
+                     AND idx.relname IN ('idx_co_scoped_algo', 'idx_co_scoped_order')) AS ready
+            FROM pg_catalog.pg_class rel
+            JOIN pg_catalog.pg_namespace ns ON ns.oid = rel.relnamespace
+            WHERE ns.nspname = 'btc_eth' AND rel.relname = 'condition_orders' AND rel.relkind='r'
+        """)
+        if len(rows) != 1 or rows[0]["ready"] is not True:
+            raise RuntimeError("条件单表结构未就绪，本轮保留全部保护单")
 
     async def _get_exchange_positions(self) -> Optional[Set[str]]:
         """
@@ -197,7 +215,7 @@ class OrphanCleanupJob:
             # 依据2：查 ENTRY 类型条件单（准备开仓，即使交易所暂无持仓也应保留）
             entry_rows = await self.db.fetch_all(
                 """
-                SELECT id FROM condition_orders
+                SELECT id FROM btc_eth.condition_orders
                 WHERE strategy_name = $1 AND symbol = $2 AND order_type = 'ENTRY' AND status = 'OPEN' AND account_id=$3
                 LIMIT 1
                 """,

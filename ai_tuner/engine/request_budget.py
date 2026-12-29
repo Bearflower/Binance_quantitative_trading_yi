@@ -1,14 +1,23 @@
 """AI-only request admission; no financial-data cache and no automatic replay.
 
 All clients in this event loop share per-host pacing and observed IP headroom.
-Other containers remain independent: this is not a distributed IP rate limiter.
+AI_GET_BUDGET_DB optionally adds a shared host clock for participating reads.
+This does not bound other clients or rate-limit write operations.
 Admission happens before the base client signs a request. Genuine exchange
 errors still propagate, and evidence freshness/coverage rules remain unchanged.
 """
 from __future__ import annotations
 
 import asyncio
+try:
+    from asyncio import timeout as queue_timeout
+except ImportError:  # Python 3.10
+    from async_timeout import timeout as queue_timeout
 import math
+import os
+from pathlib import Path
+import sqlite3
+from threading import Lock
 import time
 import weakref
 from contextlib import asynccontextmanager, contextmanager
@@ -19,7 +28,9 @@ from yarl import URL
 import aiohttp
 import structlog
 
-from shared import binance_api
+from ai_tuner.engine import process_budget
+from ai_tuner.monitor.observation_clock import TIME_URL
+from shared import binance_api, egress_budget
 from shared.binance_api import BinanceAPIError, BinanceClient
 from shared.readonly_client import ReadOnlyBinanceClient
 
@@ -39,8 +50,13 @@ logger = structlog.get_logger(__name__)
 # Operational headroom, not an investment/risk acceptance threshold. The incident
 # reported a 2400/min IP limit. Pause AI at 1800, leaving room for trading clients.
 SOFT_IP_WEIGHT = 1800
+# Two income reads plus account, identity and clock reads. This is a local
+# early yield only, never an entitlement to exchange capacity.
+AUXILIARY_HEADROOM = 100
 MAX_WAIT_SECONDS = 75.0
 _BUDGETS = weakref.WeakKeyDictionary()
+NATIVE_PRIORITY = -10
+ATTRIBUTION_PRIORITY = -5
 OBSERVATION_PRIORITY = 0
 DEFAULT_PRIORITY = 10
 BACKGROUND_PRIORITY = 20
@@ -74,16 +90,97 @@ def _remaining_timeout():
         0.0, min(MAX_WAIT_SECONDS, deadline - time.monotonic()))
 
 
+@contextmanager
+def attribution_priority(account, *, deadline):
+    from shared.live_portfolio import four_live
+    if account == 'default' and egress_budget.ENV in os.environ and four_live():
+        with egress_budget.main_attribution(deadline=deadline), request_priority(ATTRIBUTION_PRIORITY, deadline=deadline):
+            yield
+    else:
+        with request_priority(BACKGROUND_PRIORITY, deadline=deadline):
+            yield
+
+
+def global_cooldown_remaining():
+    # Current base waits inside _request_once, after dispatch. Check the same
+    # guard before taking the HTTP lock, without ever clearing or shortening it.
+    guard = getattr(binance_api, '_global_cooldown', None)
+    read = getattr(guard, '_remaining_seconds', None)
+    return max(0.0, read()) if callable(read) else 0.0
+
+
 def legacy_cooldown_remaining(url):
     """Honor the deployed transport guard too, when present in the base image."""
     guard = getattr(binance_api, 'binance_cooldown', None)
-    return guard.remaining(url) if guard is not None else 0.0
+    return max(global_cooldown_remaining(), guard.remaining(url) if guard is not None else 0.0)
+
+
+_STORE_ERRORS = (OSError, sqlite3.Error, ValueError, OverflowError)
+# A failed response-side publication must not replace the exchange error or
+# unblock reads to a different host from this process.
+_UNPUBLISHED = {}
+_PENDING_LOCK = Lock()
+
+
+def _check_published(path):
+    with _PENDING_LOCK:
+        if _UNPUBLISHED.get(path, 0) > time.monotonic():
+            raise BudgetYieldError(-1003, '共享冷却未落库，暂停采样')
+
+
+async def _reserve_shared(path):
+    _check_published(path)
+    try:
+        wait = await asyncio.to_thread(process_budget.reserve, path)
+        _check_published(path)
+        return wait
+    except _STORE_ERRORS as exc:
+        raise BudgetYieldError(-1003, '共享采样预算不可用') from exc
+
+
+_PUBLICATIONS = set()
+
+
+def _publish_shared(budget):
+    """Queue cooldown persistence without waiting on I/O in HTTP cleanup."""
+    path = budget.shared_path
+    if path is None:
+        return
+    now = time.monotonic()
+    until = max(budget.blocked_until, now + global_cooldown_remaining())
+    if until <= max(now, budget.reported_until):
+        return
+    budget.reported_until = until
+    with _PENDING_LOCK:
+        _UNPUBLISHED[path] = max(_UNPUBLISHED.get(path, 0), until)
+
+    def finished(future):
+        with _PENDING_LOCK:
+            _PUBLICATIONS.discard(future)
+            if not future.cancelled() and future.exception() is None:
+                if _UNPUBLISHED.get(path, 0) <= until:
+                    _UNPUBLISHED.pop(path, None)
+                return
+        logger.warning('共享采样冷却写入失败，本进程保留冷却')
+
+    try:
+        future = asyncio.get_running_loop().run_in_executor(None, process_budget.extend, path, until)
+    except RuntimeError:
+        logger.warning('共享采样冷却未提交，本进程保留冷却')
+        return
+    with _PENDING_LOCK:
+        _PUBLICATIONS.add(future)
+    future.add_done_callback(finished)
 
 
 class RequestBudget:
     def __init__(self, *, clock=time.monotonic, sleep=asyncio.sleep):
         self.lock = asyncio.Lock()
+        self.shared_path = (Path(os.environ['AI_GET_BUDGET_DB']) if 'AI_GET_BUDGET_DB' in os.environ
+                            and egress_budget.ENV not in os.environ else None)
         self.clock, self.sleep = clock, sleep
+        self.auxiliary_until = 0.0
+        self.reported_until = 0.0
         self.blocked_until = 0.0
         self.next_request = 0.0
         self._waiters = []
@@ -103,6 +200,8 @@ class RequestBudget:
                 pass
         try:
             weight = int(headers.get('X-MBX-USED-WEIGHT-1M', ''))
+            if weight >= SOFT_IP_WEIGHT - AUXILIARY_HEADROOM:
+                self.auxiliary_until = max(self.auxiliary_until, now + 61)
             if weight >= SOFT_IP_WEIGHT:
                 # A full minute from observation avoids reliance on client/server
                 # clock agreement or a stale Date header. Never clear a longer ban.
@@ -133,6 +232,26 @@ class RequestBudget:
         if self.clock() + wait >= deadline:
             raise BudgetYieldError(-1003, 'AI 请求预算等待超时；保留数据缺口，下次采样重试')
 
+    async def _queue_wait(self, operation, deadline):
+        # A stalled owner might never signal the next queued request.
+        self._check_deadline(deadline)
+        async with queue_timeout(max(0, deadline - self.clock())):
+            await operation()
+
+    @asynccontextmanager
+    async def _dispatch(self, deadline):
+        await self._queue_wait(self.lock.acquire, deadline)
+        try:
+            yield
+        finally:
+            self.lock.release()
+
+    def _check_auxiliary(self, priority):
+        if priority in (ATTRIBUTION_PRIORITY, OBSERVATION_PRIORITY, BACKGROUND_PRIORITY) and self.clock() < self.auxiliary_until:
+            from shared.live_portfolio import four_live
+            if four_live():
+                raise BudgetYieldError(-1003, '辅助读取让出主账户采样余量')
+
     @asynccontextmanager
     async def slot(self, url):
         """Priority/FIFO queue; hold the dispatch lock only during HTTP.
@@ -151,8 +270,13 @@ class RequestBudget:
         try:
             while True:
                 self._check_deadline(deadline)
+                self._check_auxiliary(entry[0])
                 if entry != min(self._waiters):
-                    await self._changed.wait()
+                    # A sleeping head cannot signal us until after cooldown.
+                    # Reject only if even immediate promotion would be too late.
+                    if scoped_deadline is not None:
+                        self._check_deadline(deadline, self._delay(url))
+                    await self._queue_wait(self._changed.wait, deadline)
                     continue
                 wait = self._delay(url)
                 if wait > 0:
@@ -163,13 +287,24 @@ class RequestBudget:
                         logged = True
                     await self.sleep(wait)
                     continue
-                async with self.lock:
+                async with self._dispatch(deadline):
                     # Another priority or response/cooldown may have arrived
                     # while the previous HTTP request owned the lock.
                     self._check_deadline(deadline)
                     if entry != min(self._waiters) or self._delay(url) > 0:
                         continue
+                    if self.shared_path is not None:
+                        wait = await _reserve_shared(self.shared_path)
+                        self._check_deadline(deadline, wait)
+                        if wait > 0:
+                            self.next_request = max(self.next_request, self.clock() + wait)
+                            continue
+                        # A cancelled or preempted read can waste a slot, never
+                        # dispatch a request in the background after cancellation.
+                        if entry != min(self._waiters) or self._delay(url) > 0:
+                            continue
                     self.next_request = self.clock() + .25
+                    self._check_auxiliary(entry[0])
                     yield
                     return
         finally:
@@ -179,6 +314,19 @@ class RequestBudget:
 
 
 class _BudgetedRequests:
+    _trade_lookup_exempt = False
+
+    def _egress_lane(self, name):
+        if name in ('order', 'algoOrder') and not isinstance(self, ReadOnlyBinanceClient):
+            return 'protection'
+        return 'background'
+
+    async def _admit_egress(self, endpoint, params):
+        try:
+            await super()._admit_egress(endpoint, params)
+        except egress_budget.Deferred as exc:
+            raise BudgetYieldError(-1003, '跨服务配额让路，保留缺口') from exc
+
     async def _request(self, method, endpoint, params=None, signed=True, **kwargs):
         operation = super()._request(method, endpoint, params, signed, **kwargs)
         if method.upper() != 'GET':
@@ -241,8 +389,15 @@ class _BudgetedRequests:
         context.started_monotonic = time.monotonic()
 
     async def _observe_response(self, session, context, params):
-        self.request_budget(str(params.url)).observe(
-            params.response.status, params.response.headers)
+        budget = self.request_budget(str(params.url))
+        budget.observe(params.response.status, params.response.headers)
+        if params.method == 'GET':
+            _publish_shared(budget)
+        scope = _GET_TRANSPORT_SCOPE.get()
+        if (scope and scope[2] is not None and params.method == 'GET'
+                and params.response.status == 200 and not params.response.history
+                and str(params.response.url) == TIME_URL):
+            scope[2].append(True)
         if params.method != 'GET' or params.response.status != 400:
             return
         try:
@@ -275,11 +430,27 @@ class _BudgetedRequests:
         async with budget.slot(url):
             # Preserve the original dispatch scope across redirects, even if Location
             # strips every query parameter; the key must never follow another origin.
-            token = _GET_TRANSPORT_SCOPE.set((URL(url).origin(), bool(signed)))
+            # Observe only an existing public read. Trace confirms the final URL
+            # and absence of redirects. No additional request or response read.
+            probe = (isinstance(self, ReadOnlyBinanceClient) and not self.testnet
+                     and not self.use_unified_account and method == 'GET'
+                     and signed is False and not params and url == TIME_URL)
+            direct = [] if probe else None
+            token = _GET_TRANSPORT_SCOPE.set((URL(url).origin(), bool(signed), direct))
             try:
-                return await super()._request_once(method, endpoint, params, signed)
+                if probe:
+                    sent, mono = time.time_ns()//1_000_000, time.monotonic_ns()//1_000_000
+                data = await super()._request_once(method, endpoint, params, signed)
+                if direct == [True] and isinstance(data, dict):
+                    received, end = time.time_ns()//1_000_000, time.monotonic_ns()//1_000_000
+                    stamp = data.get('serverTime')
+                    if type(stamp) is int and stamp > 0:
+                        self._classic_clock_probe = (sent, received, mono, end, stamp)
+                return data
             finally:
                 _GET_TRANSPORT_SCOPE.reset(token)
+                # Body-level -1003 may have extended the original header cooldown.
+                _publish_shared(budget)
 
 
 class BudgetedBinanceClient(_BudgetedRequests, BinanceClient):

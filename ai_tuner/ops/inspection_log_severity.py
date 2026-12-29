@@ -19,11 +19,25 @@ def severity(line: str) -> str:
         event = json.loads(line)
     except (ValueError, TypeError):
         event = None
+    # 执行流水按完整周期判定。即使顶层标为成功，也不能掩盖分页失败。
+    cycle = isinstance(event, dict) and "common_covered_until_ms" in event
+    if cycle:
+        attempts = event.get("attempts")
+        if (type(event["common_covered_until_ms"]) is not int
+                or not isinstance(attempts, list)
+                or any(not isinstance(row, dict) or "error_type" in row
+                       or row.get("complete", True) is not True or row.get("deferred", False) is not False
+                       or type(row.get("error_count", 0)) is not int or row.get("error_count", 0) != 0
+                       for row in [event, *attempts])
+                or event.get("complete") is not True):
+            return "error"
     level = event.get("level", event.get("levelname")) if isinstance(event, dict) else None
     if not isinstance(level, str):
         match = re.match(r"^(?:\d{4}-\d\d-\d\d(?:[T ][0-9:.+Z-]+)?\s+)?\[(debug|info|warning|warn|error|critical|fatal)\s*\]", line, re.I)
         if match is None:
             match = re.match(r"^(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL):", line)
+        if match is None:
+            match = re.match(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} (WARNING|ERROR|CRITICAL|FATAL) [\w.]+\s", line)
         level = match.group(1) if match else None
     if level:
         level = level.lower()
@@ -33,15 +47,7 @@ def severity(line: str) -> str:
             return "error"
         if level in {"info", "debug"}:
             return level
-    # execution_facts 采集器每 30 秒用 print(json.dumps(report)) 输出一行周期报告，
-    # 顶层键名包含 error_count / error_type，会被巡检 grep -i error 命中；
-    # 只有顶层 complete=true 且没有 error_type 的完整周期才是健康心跳，其余仍按 error 处理。
-    if (
-        isinstance(event, dict)
-        and "common_covered_until_ms" in event
-        and event.get("complete") is True
-        and "error_type" not in event
-    ):
+    if cycle:
         return "info"
     # 该采集器使用 logging 的裸消息渲染；只识别已核实的精确重试事件。
     if re.fullmatch(r"(?:XAUUSDT funding|Funding schedule) refresh unavailable for \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00: \w+", line):

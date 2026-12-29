@@ -7,6 +7,7 @@ without a replay manifest. Source and decision availability are never backdated.
 from __future__ import annotations
 
 import argparse
+from shared.hrs_equity_storage import equity_payload_sql
 import copy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -19,7 +20,7 @@ from contextlib import ExitStack
 import sqlite3
 import shutil
 
-from strategies.hrs.decision_capture import canonical_payload
+from strategies.hrs.decision_capture import canonical_payload, restore_public_payload, restore_inventory_payload, public_storage, PUBLIC_REF
 from strategies.hrs.equity_evidence import canonical as equity_canonical, order_key, order_owners, prove_positions, owned_fill_positions
 from strategies.hrs.risk_ledger import LedgerNotReady
 from strategies.hrs.equity_history_gap import GAP_RECEIPT_KINDS, EVENT_GAP_KIND, gap_receipt_active
@@ -1626,7 +1627,7 @@ async def _equity_source_closure(connection,query,args,account_id,forecast_cutof
         for row in await connection.fetch(query,*args):visit(row)
     while needed-set(graph):
         batch=sorted(needed-set(graph))[:16]
-        rows=await connection.fetch("""SELECT account_id,evidence_sha256,segment_id,as_of,available_at,payload
+        rows=await connection.fetch(f"""SELECT account_id,evidence_sha256,segment_id,as_of,available_at,{equity_payload_sql()}
             FROM trading.hrs_equity_evidence WHERE account_id=$1 AND evidence_sha256=ANY($2::text[])
             ORDER BY available_at,evidence_sha256""",account_id,batch)
         _require({row['evidence_sha256'] for row in rows}==set(batch),'history_gap_bounds_source_parent')
@@ -1646,6 +1647,53 @@ async def _equity_source_closure(connection,query,args,account_id,forecast_cutof
     return sorted(graph)
 
 
+def _restore_public_row(row, remaining=None):
+    body = row.pop('public_body', None)
+    ref = row.pop('public_body_sha256', None)
+    if ref is not None or body is not None:
+        _require(row['kind'] == 'public_market_response' and ref == row.get('payload_sha256')
+                 and isinstance(body, str) and hashlib.sha256(body.encode()).hexdigest() == ref
+                 and _decoded(row['payload']) == {PUBLIC_REF: 1}, 'invalid_public_reference')
+        _require(remaining is None or len(body.encode()) <= remaining, 'source_byte_limit')
+        original = json.loads(body)
+        _require(isinstance(original,dict) and not {PUBLIC_REF, '__hrs_public_bz2__'}.intersection(original)
+                 and canonical_payload(original)[0] == body, 'invalid_public_reference')
+        row['payload'] = body if isinstance(row['payload'], str) else original
+        return
+    if row['kind'] == 'funding_schedule_inventory':
+        restore = restore_inventory_payload
+    elif row['kind'] == 'public_market_response':
+        value = _decoded(row['payload'])
+        _require(not isinstance(value,dict) or PUBLIC_REF not in value, 'missing_public_body')
+        restore = restore_public_payload
+    else:
+        return
+    try:
+        row['payload'] = restore(row['payload'], row.get('payload_sha256'), remaining=remaining)
+    except OverflowError as exc:
+        raise DataBlocked(['source_byte_limit']) from exc
+    except (ValueError, RecursionError) as exc:
+        raise DataBlocked(['invalid_compact_public_evidence']) from exc
+
+
+def _bounded_decisions(rows, remaining):
+    # 按原 JSON 数组逐行计费，含方括号、逗号、元数据以及字符串二次转义。
+    remaining -= 2 + max(0, len(rows) - 1)
+    _require(remaining >= 0, 'source_byte_limit')
+    result = []
+    for row in rows:
+        overhead = 0
+        if row['kind'] in ('public_market_response', 'funding_schedule_inventory'):
+            metadata = {k:v for k,v in row.items() if k not in ('public_body','public_body_sha256')}
+            overhead = len(canonical_payload(dict(metadata, payload=None))[0].encode()) - len('null')
+        _restore_public_row(row, remaining - overhead)
+        encoded = canonical_payload(row)[0]
+        remaining -= len(encoded.encode())
+        _require(remaining >= 0, 'source_byte_limit')
+        result.append(json.loads(encoded))
+    return result, remaining
+
+
 async def read_evidence_sources(connection,account_id,*,window_start,as_of,end_policy=None,archive_root=None,raw_market_export=None,market_pairs=None,timezone_bindings=None):
     """Bounded extraction on an acquired SELECT-only connection, one snapshot.
 
@@ -1659,8 +1707,11 @@ async def read_evidence_sources(connection,account_id,*,window_start,as_of,end_p
     if end_policy is not None:
         end+=timedelta(seconds=_scan_delay(end_policy))
     limit=MAX_ROWS+1
-    specs=[('decision_evidence',"""SELECT evidence_id,run_id,kind,symbol,event_time,available_at,payload_sha256,payload
-        FROM hrs.hrs_decision_evidence WHERE run_id IN (
+    public_refs = public_storage() != 'legacy'
+    extra = (',public_body_sha256,(SELECT body FROM hrs.hrs_public_bodies b '
+             'WHERE b.payload_sha256=d.public_body_sha256) AS public_body' if public_refs else '')
+    specs=[('decision_evidence',f"""SELECT evidence_id,run_id,kind,symbol,event_time,available_at,payload_sha256,payload{extra}
+        FROM hrs.hrs_decision_evidence d WHERE run_id IN (
           SELECT run_id FROM hrs.hrs_decision_evidence WHERE kind='scan_start'
           AND event_time >= $1 AND event_time <= $2
           AND payload->'financial_context'->'entry_policy'->>'account_id'=$3)
@@ -1672,7 +1723,7 @@ async def read_evidence_sources(connection,account_id,*,window_start,as_of,end_p
           FROM trading.hrs_equity_reconciliation WHERE account_id=$1 AND as_of >= $2 AND available_at <= $3
           AND receipt->>'kind' IN ('automatic_constant_mark_gap_v1','automatic_event_mark_gap_v2') ORDER BY available_at,after_state_version LIMIT $4""",
           (account_id,start-timedelta(days=31),end+timedelta(seconds=120),limit)),
-        ('equity_evidence',"""SELECT account_id,evidence_sha256,segment_id,as_of,available_at,payload
+        ('equity_evidence',f"""SELECT account_id,evidence_sha256,segment_id,as_of,available_at,{equity_payload_sql()}
         FROM trading.hrs_equity_evidence WHERE account_id=$1 AND as_of >= $2 AND as_of <= $3
         ORDER BY available_at,evidence_sha256 LIMIT $4""",(account_id,start-timedelta(days=31),end,limit)),
         ('equity_checkpoints',"""SELECT segment_id,as_of,equity,units,nav,created_at FROM trading.hrs_risk_equity_checkpoints
@@ -1696,11 +1747,21 @@ async def read_evidence_sources(connection,account_id,*,window_start,as_of,end_p
             from .replay.hrs_evidence_archive import EvidenceArchiveWriter
             writer=cleanup.enter_context(EvidenceArchiveWriter(archive_root,source_metadata={}))
         async with connection.transaction(readonly=True,isolation='repeatable_read'):
+            # Retirement leaves a complete online execution chain, but only
+            # a subset of historical market and equity evidence. Never infer
+            # an empty market window from a compacted source.
+            partial = await connection.fetchval("""
+                SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class
+                  WHERE oid IN (to_regclass('hrs.hrs_decision_evidence'),
+                                to_regclass('trading.hrs_equity_evidence'))
+                    AND strpos(obj_description(oid,'pg_class'),'hrs-cold-v1:') > 0)
+                """)
+            _require(not partial, 'hrs_full_archive_required')
             receipt_table=await connection.fetchval("SELECT to_regclass('trading.hrs_equity_reconciliation')")
             for name,query,args in specs:
                 if name=='equity_reconciliations' and receipt_table is None:continue
                 if name=='equity_evidence':
-                    query='''SELECT account_id,evidence_sha256,segment_id,as_of,available_at,payload
+                    query=f'''SELECT account_id,evidence_sha256,segment_id,as_of,available_at,{equity_payload_sql()}
                         FROM trading.hrs_equity_evidence WHERE account_id=$1 AND
                         (evidence_sha256=ANY($2::text[]) OR as_of=ANY($3::timestamptz[])
                          OR (as_of >= $4 AND as_of <= $5)
@@ -1711,7 +1772,7 @@ async def read_evidence_sources(connection,account_id,*,window_start,as_of,end_p
                              SELECT e.evidence_sha256 FROM trading.hrs_equity_evidence e
                              WHERE e.account_id=$1 AND e.as_of>=boundary.at AND e.as_of<=boundary.deadline
                                AND e.available_at>=e.as_of AND e.available_at<=boundary.deadline
-                               AND e.payload->'capture'->'local'='{}'::jsonb
+                               AND e.payload->'capture'->'local'='{{}}'::jsonb
                                AND e.payload->'source_collection'->>'complete'='true'
                                AND e.payload->'source_collection'->'gaps'='[]'::jsonb
                                AND e.payload->'income_report'->>'id_match_and_coverage_complete'='true'
@@ -1729,7 +1790,7 @@ async def read_evidence_sources(connection,account_id,*,window_start,as_of,end_p
                     root_query=re.sub(r'\s+LIMIT\s+\$\d+\s*$','',query,flags=re.IGNORECASE) if writer is not None else query
                     root_args=args[:-1] if writer is not None else args
                     ancestors=await _equity_source_closure(connection,root_query,root_args,account_id,forecast_cutoffs,archived=writer is not None,receipt_inventory_available=receipt_table is not None,receipt_bindings=receipt_bindings)
-                    query='''SELECT account_id,evidence_sha256,segment_id,as_of,available_at,payload
+                    query=f'''SELECT account_id,evidence_sha256,segment_id,as_of,available_at,{equity_payload_sql()}
                         FROM trading.hrs_equity_evidence WHERE account_id=$1 AND evidence_sha256=ANY($2::text[])
                         ORDER BY available_at,evidence_sha256 LIMIT $3'''
                     args=(account_id,ancestors,limit)
@@ -1741,10 +1802,12 @@ async def read_evidence_sources(connection,account_id,*,window_start,as_of,end_p
                     writer.declare_source(name,dict(expected_count=inventory['expected_count'],query_scope=dict(sql=streamed_query,arguments=streamed_args),
                         account_id=account_id,window_start=_iso(inventory['first_event'] or start),window_end=_iso(inventory['last_event'] or end),
                         requested_window_start=_iso(start),requested_window_end=_iso(end)))
-                    async for source_row in connection.cursor(streamed_query,*streamed_args,prefetch=128):
+                    async for source_row in connection.cursor(streamed_query,*streamed_args,prefetch=4 if public_refs and name=='decision_evidence' else 128):
                         row=dict(source_row)
                         if name in ('decision_evidence','equity_evidence'):
                             row['payload']=_decoded(row['payload'])
+                        if name == 'decision_evidence':
+                            _restore_public_row(row)
                         writer.write_row(name,row)
                         if name=='decision_evidence':
                             _source_references(row,referenced,ledger_points,scanned,forecast_cutoffs,account_id,bridge_boundaries)
@@ -1753,14 +1816,32 @@ async def read_evidence_sources(connection,account_id,*,window_start,as_of,end_p
                         elif name=='equity_reconciliations':
                             retain_receipt(row)
                     continue
+                if public_refs and name=='decision_evidence':
+                    rows = []
+                    estimated += 2
+                    _require(estimated <= MAX_BYTES, 'source_byte_limit')
+                    async for item in connection.cursor(query, *args, prefetch=4):
+                        _require(len(rows) < MAX_ROWS, 'source_row_limit:'+name)
+                        row = dict(item)
+                        remaining = MAX_BYTES - estimated - int(bool(rows))
+                        batch, rest = _bounded_decisions([row], remaining + 2)
+                        estimated = MAX_BYTES - rest
+                        rows.extend(batch)
+                        _source_references(row,referenced,ledger_points,scanned,forecast_cutoffs,account_id,bridge_boundaries)
+                    result[name] = rows
+                    continue
                 rows=[dict(row) for row in await connection.fetch(query,*args)]
                 _require(len(rows)<=MAX_ROWS,'source_row_limit:'+name)
                 # The same canonical encoder used by the recorder preserves values
                 # and awareness while preventing credentials from entering an export.
-                encoded=canonical_payload(rows)[0]
-                estimated+=len(encoded.encode())
-                _require(estimated<=MAX_BYTES,'source_byte_limit')
-                result[name]=json.loads(encoded)
+                if name == 'decision_evidence':
+                    result[name], remaining = _bounded_decisions(rows, MAX_BYTES - estimated)
+                    estimated = MAX_BYTES - remaining
+                else:
+                    encoded=canonical_payload(rows)[0]
+                    estimated+=len(encoded.encode())
+                    _require(estimated<=MAX_BYTES,'source_byte_limit')
+                    result[name]=json.loads(encoded)
                 if name=='decision_evidence':
                     for row in rows:
                         _source_references(row,referenced,ledger_points,scanned,forecast_cutoffs,account_id,bridge_boundaries)

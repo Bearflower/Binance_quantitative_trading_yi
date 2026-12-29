@@ -7,10 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from enum import Enum
 from typing import ClassVar, List, Optional, Dict, Tuple
-import pandas as pd
 import structlog
-
-from shared.indicators import TechnicalIndicators
 
 
 logger = structlog.get_logger()
@@ -956,7 +953,9 @@ class GridCalculator:
         if not klines or len(klines) < atr_baseline_period:
             raise ValueError(f"K线数据不足，至少需要{atr_baseline_period}根K线，实际为 {len(klines) if klines else 0}")
 
-        # 转换为DataFrame
+        import pandas as pd
+        from shared.indicators import TechnicalIndicators
+
         df = pd.DataFrame(klines)
 
         # 计算ATR序列

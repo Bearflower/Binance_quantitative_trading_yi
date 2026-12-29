@@ -9,6 +9,56 @@ from typing import Dict, List, Optional
 
 
 @dataclass(frozen=True)
+class RegimeEvidence:
+    """把采集能力、窗口实测和查询故障分开，避免把不可达门槛当作样本不足。"""
+
+    required_count: int
+    source: Optional[str]
+    status: str
+    supported_labels: List[str] = field(default_factory=list)
+    observed_labels: List[str] = field(default_factory=list)
+    missing_rows: Optional[int] = None
+    excluded_rows: Optional[int] = None
+
+    @property
+    def gate_status(self) -> str:
+        if self.required_count == 0:
+            return "not_required"
+        if self.status == "unknown_source":
+            return "unknown_source"
+        if self.required_count > len(self.supported_labels):
+            return "unreachable"
+        if self.status == "query_failed":
+            return "query_failed"
+        return "met" if len(self.observed_labels) >= self.required_count else "insufficient"
+
+    def gaps(self) -> List[str]:
+        """不可达原因与当次查询缺口可以同时出现，供原审计命令逐条展示。"""
+        gaps = []
+        if self.gate_status == "unreachable":
+            reason = (
+                f"当前仅支持 {'/'.join(self.supported_labels)} 共 {len(self.supported_labels)} 类"
+                if self.supported_labels else "当前策略未采集市场状态标签"
+            )
+            gaps.append(
+                f"市场状态门槛不可达（要求 {self.required_count} 类，{reason}），"
+                "需先审定实验范围，继续积累现有信号无法达标"
+            )
+        if self.status == "unknown_source":
+            gaps.append("尚未核实该策略的市场状态标签来源")
+        elif self.status == "query_failed":
+            gaps.append("市场状态查询失败，无法核实窗口内的标签")
+        elif self.status == "empty":
+            gaps.append("有效信号中无当前模型可识别的市场状态")
+        if self.missing_rows or self.excluded_rows:
+            gaps.append(
+                f"有效信号中 {self.missing_rows} 条缺少市场状态，"
+                f"{self.excluded_rows} 条标签不属于当前模型，均不计入覆盖"
+            )
+        return gaps
+
+
+@dataclass(frozen=True)
 class CandidateReadiness:
     """单个候选策略的准备度指标"""
     strategy_id: str
@@ -47,6 +97,10 @@ class CandidateReadiness:
     # （datetime 一律 isoformat 字符串），ReadinessResult.to_dict → asdict 后可直接 json.dumps。
     # 键：symbol / interval / expected / actual / coverage / missing_ranges（ISO 字符串对）/ gap
     kline_symbols: List[Dict] = field(default_factory=list)
+
+    # 原报告构造调用允许省略，审计器始终填入门槛判定和对应的采集证据。
+    regime_status: str = ""
+    regime_evidence: Optional[RegimeEvidence] = None
 
     @property
     def eligible(self) -> bool:

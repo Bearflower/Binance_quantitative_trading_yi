@@ -231,13 +231,24 @@ class TradeFeed:
 
     async def _default_rest_fetch(self) -> List[AggTrade]:
         """在线 REST 最近成交（单次发送不内部退避；失败返回空行交给重连）。"""
+        from shared import egress_budget
+        try:
+            await egress_budget.admit(egress_budget.weight('trades'))
+        except egress_budget.Deferred:
+            return []
         params = {"symbol": self._symbol, "limit": _PAGE_LIMIT}
         session = aiohttp.ClientSession()
         try:
             async with session.get(rest_url(), params=params) as resp:
+                headers = getattr(resp, 'headers', {})
+                egress_budget.observe(resp.status, headers)
                 if resp.status != 200:
+                    if 400 <= resp.status < 500 and resp.status not in (418, 429):
+                        egress_budget.observe_market_body(resp.status, headers, await resp.text(errors='replace'))
                     return []
                 rows = await resp.json(content_type=None)
+                if egress_budget.observe_market_body(resp.status, headers, rows):
+                    return []
         finally:
             await session.close()
         return [t for t in (parse_rest_row(r) for r in rows) if t is not None]

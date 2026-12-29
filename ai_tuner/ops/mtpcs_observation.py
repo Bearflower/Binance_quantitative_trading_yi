@@ -206,6 +206,10 @@ def render(entries, shadow, errors, archive=None):
         lines.append(f"全量影子账 · {observation_period(window['start_utc'], window['cutoff_utc'])}")
         lines.append(f"采集 {shadow['hours']} 小时，缺 {shadow['missing_count']} 小时，"
                      f"不完整 {len(shadow['incomplete_hours_utc'])} 小时")
+        if shadow.get("first_missing_utc"):
+            lines.append("最早缺失 " + beijing(shadow["first_missing_utc"]) + "（北京时间），请核查该小时之前的闭合行情")
+        if shadow.get("replayed_hours"):
+            lines.append(f"历史回放 {shadow['replayed_hours']} 小时，未计入实时样本")
         for variant, name in STRATEGIES.items():
             items = [arm_line(row) for row in shadow["arms"] if row["variant"] == variant]
             lines.append(name + " · " + "｜".join(items))
@@ -285,7 +289,9 @@ def prepare(state_dir, ledger, *, persist):
     try:
         shadow = read_json([sys.executable, str(OPS / "mtpcs_shadow_summary.py"), str(ledger)], timeout=24)
         if shadow["missing_count"] or shadow["incomplete_hours_utc"]:
-            errors.append("影子数据有缺口")
+            errors.append("方向影子研究数据有缺口")
+        if shadow.get("replayed_hours"):
+            errors.append("方向影子研究账含历史回放")
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         errors.append(f"影子账（{type(exc).__name__}）")
     if any(row and row["state"] != "verified" for row in entries.values()):

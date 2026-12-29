@@ -82,11 +82,18 @@ class SignalReceiptWriter:
                       expected_leverage=service.settings.expected_leverage,
                       signal_state=decision['state'])
         try:
+            if getattr(service, '_planning_wait', None)==decision_id:
+                report['planning_deferred'] = True
+                raise RuntimeError('account receipt deferred for pending plan')
             recovery = getattr(service, 'read_recovery', None)
             if (not service.stream.ready or (recovery and recovery.active())
                     or state['state'] in ('LOCKED','EXITING')):
                 raise RuntimeError("account receipt deferred during execution recovery")
             budget = getattr(getattr(service.exchange, 'client', None), 'request_budget', None)
+            if (budget is not None and getattr(budget,'receipt_deferred_until',None) is not None
+                    and budget.clock()<budget.receipt_deferred_until):
+                report['receipt_deferred'] = True
+                raise RuntimeError('optional report awaiting budget')
             # Own snapshot is about100 weight; reserve500 for first audit and fill protection.
             if budget is not None and not budget.has_capacity(600):
                 raise RuntimeError("account receipt deferred for execution quota")
@@ -102,6 +109,9 @@ class SignalReceiptWriter:
         except Exception as exc:
             # Never substitute configured capital for missing account evidence.
             report['account_error'] = type(exc).__name__
+        if report.get('planning_deferred'):
+            # No network attempt was made. Refresh immediately once the plan can run.
+            self._last_attempt = 0
         report['updated_at_ms'] = int(time.time() * 1000)
         store.conn.execute('INSERT INTO schema_meta(key,value) VALUES(?,?) '
                            'ON CONFLICT(key) DO UPDATE SET value=excluded.value',

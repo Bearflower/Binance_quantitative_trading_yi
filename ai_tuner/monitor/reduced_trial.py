@@ -306,15 +306,46 @@ class _SnapshotDB:
         return await self.connection.fetch(query, *args)
 
 
+class TrialMemoryPressure(RuntimeError):
+    """Never construct a report from an incomplete cursor stream."""
+
+
+def _trial_headroom(stage):
+    from ai_tuner.monitor.history_process import _pressure
+    if _pressure(None, {'reserve_mib': 128}):
+        raise TrialMemoryPressure(stage)
+
+
+class _DailySnapshotDB(_SnapshotDB):
+    """Use the existing transaction. Keep every coverage row, including failures."""
+
+    async def fetch_report_cursors(self, query, *args):
+        from ai_tuner.allocation.activity_evidence import _CoverageRow, _share_text
+        rows, pool = [], {}
+        _trial_headroom('income_cursors')
+        async for record in self.connection.cursor(query, *args, prefetch=256):
+            if len(rows) >= 650000:
+                raise TrialMemoryPressure('income_cursor_limit')
+            row = dict(record)
+            if set(row) != set(_CoverageRow.__slots__):
+                raise ValueError('income cursor columns changed')
+            rows.append(_CoverageRow({k: _share_text(pool, v) for k, v in row.items()}))
+            if len(rows) % 512 == 0:
+                _trial_headroom('income_cursors')
+                await asyncio.sleep(0)
+        _trial_headroom('income_coverage')
+        return rows
+
+
 async def read_trial_income(db: Any, account: str, start_ms: int, end_ms: int,
-                            *, include_reviewed_overrides: bool = True) -> dict:
+                            *, include_reviewed_overrides: bool = True, compact_daily=False) -> dict:
     """Read canonical exchange-income facts under one immutable DB snapshot."""
     async with db.pool.acquire() as connection:
         async with income_account_lock(connection, account):
             async with connection.transaction(isolation="repeatable_read", readonly=True):
                 await require_income_integrity(connection, account)
                 return await read_monthly_economic_report(
-                    _SnapshotDB(connection), account, start_ms, end_ms,
+                    (_DailySnapshotDB if compact_daily else _SnapshotDB)(connection), account, start_ms, end_ms,
                     include_reviewed_overrides=include_reviewed_overrides,
                     include_derived_attribution=True,
                 )
@@ -443,6 +474,10 @@ async def collect_snapshot(db: Any, exchange: Any, account: str, strategy: str,
                     or not report["report_id"]):
                 raise ValueError("exchange income report identity mismatch")
             evidence["income"] = report
+        except TrialMemoryPressure:
+            # Let run_daily emit its existing failure alert. Never continue a
+            # memory-starved review with more evidence readers.
+            raise
         except Exception as exc:
             evidence["source_errors"].append("income:" + type(exc).__name__)
         activity_inputs = {}
@@ -678,7 +713,10 @@ class ReducedTrialEvaluator:
                  *, account: str = "default",
                  trial_starts: Mapping[str, datetime] | None = None,
                  cohort_ceilings: Mapping[str, Decimal] | None = None,
-                 account_risk_provider=None) -> None:
+                 account_risk_provider=None, strategies=TRIAL_STRATEGIES) -> None:
+        self.strategies = tuple(strategies)
+        if self.strategies not in (TRIAL_STRATEGIES, ('btc_eth_aggressive',)):
+            raise ValueError('invalid live trial scope')
         self.db = db
         self.exchange = exchange
         self.messenger = messenger
@@ -733,19 +771,36 @@ class ReducedTrialEvaluator:
         now = _utc(now or datetime.now(timezone.utc))
         start, end = daily_window(now) if period == "daily" else weekly_window(now)
         results = []
-        for strategy in TRIAL_STRATEGIES:
+        from functools import partial
+        from shared.live_portfolio import four_live
+        for strategy in self.strategies:
+            projected = (period == 'daily' and four_live() and self.account == 'default'
+                         and strategy == 'btc_eth_aggressive'
+                         and getattr(self.exchange, 'use_unified_account', True) is False)
+            reader = (partial(read_activity_evidence, daily_fill_projection=True)
+                      if projected else read_activity_evidence)
+            if projected:
+                _trial_headroom('daily_start')
             evidence = await collect_snapshot(self.db, self.exchange, self.account,
                                               strategy, start, end,
                                               trial_start=self.trial_starts.get(strategy),
-                                              activity_reader=read_activity_evidence,
+                                              income_reader=(partial(read_trial_income, compact_daily=True)
+                                                             if projected else read_trial_income),
+                                              activity_reader=reader,
                                               protective_exit_reader=read_protective_exits,
                                               ordinary_execution_reader=read_ordinary_executions,
                                               signal_execution_reader=read_signal_execution)
+            if projected:
+                _trial_headroom('daily_projection')
+            if projected and evidence.get("entry_activity") is not None:
+                evidence["entry_activity"] = dict(evidence["entry_activity"], cursor_projection="fills-v1")
             evidence["cohort_ceiling"] = self.cohort_ceilings.get(
                 strategy, evidence.get("cohort_ceiling")
             )
             if self.account_risk_provider is not None:
-                evidence["account_risk"] = self.account_risk_provider()
+                import inspect
+                risk = self.account_risk_provider()
+                evidence["account_risk"] = await risk if inspect.isawaitable(risk) else risk
             left = datetime.fromisoformat(evidence["window_start"])
             right = datetime.fromisoformat(evidence["window_end"])
             capital = await read_capital_evidence(

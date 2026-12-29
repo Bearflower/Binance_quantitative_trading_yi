@@ -1,5 +1,6 @@
 """Build complete PM account evidence for the pure risk guard."""
 
+from shared import evidence_tap as tap
 import json
 from .read_recovery import ExchangeReadUnavailable
 import os
@@ -123,6 +124,7 @@ class RiskTracker:
                     day, baseline, equity, result.next_peak_equity_usdt,
                     now_ms, verified=True, transfer_fingerprint=(continuity["manifest_sha256"] if continuity and day == continuity["day"] else "none"))
                 self._historical_peak = result.next_peak_equity_usdt
+                tap.grid_point(self.store,self.exchange,self.limits,evidence,result)
             return result
         except ExchangeReadUnavailable:
             raise

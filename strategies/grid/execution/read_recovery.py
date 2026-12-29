@@ -505,6 +505,12 @@ def protected_read_boundary(kind):
                             stream_down_since_ms=getattr(self.stream,'down_since_ms',None))
                     else:
                         q.defer(exc,visible=self.stream.ready or getattr(self.stream,'collecting',False) is True)
+                    self._idle_receipt = None
+                    previous = getattr(getattr(self, '_risk_result', None), 'status', None)
+                    self._soft_risk_wait = bool(
+                        not getattr(exc, 'uncertain_write', False) and not getattr(exc, 'hard_backoff', False)
+                        and (getattr(previous, 'value', None) == 'ALLOW'
+                             or getattr(self, '_soft_risk_wait', False)))
                     self._account_checked_at=None
                     self._risk_result=None
                     self._write_heartbeat(_now_ms())
@@ -518,6 +524,8 @@ def protected_read_boundary(kind):
                     recovery.defer(exc,event=args[0] if kind == "event" else None,
                         stream_ready=(self.stream.ready or getattr(self.stream, "collecting", False) is True),
                         stream_down_since_ms=getattr(self.stream,'down_since_ms',None))
+                    self._idle_receipt = None
+                    self._soft_risk_wait = False
                     self._account_checked_at = None
                     self._risk_result = None
                     self._write_heartbeat(_now_ms())

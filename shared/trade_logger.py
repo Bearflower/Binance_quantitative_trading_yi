@@ -129,7 +129,7 @@ class TradeLogger:
     # 增量添加 close_reason 列（标识平仓原因，用于看板统计止损次数）
     _ALTER_ADD_CLOSE_REASON_DDL = """
     ALTER TABLE trading.trade_records 
-        ADD COLUMN IF NOT EXISTS close_reason VARCHAR(20)
+        ADD COLUMN IF NOT EXISTS close_reason TEXT
     """
 
     # 增量添加 algo_id 列（条件单 algoId，PM 账户条件单返回 algoId 而非 orderId）

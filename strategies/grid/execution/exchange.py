@@ -1,6 +1,7 @@
 """One-way PM and classic USD-M adapter for the ETHUSDT order grid."""
 
 import asyncio
+from shared import evidence_tap as tap
 import logging
 import os
 import time
@@ -8,6 +9,7 @@ from decimal import Decimal
 from typing import Any, Dict
 
 from shared.binance_api import BinanceClient, BinanceAPIError
+from shared.order_submission_authorization import OrderIdentity, execute_once
 from shared.readonly_client import ReadOnlyViolationError
 from .contracts import ExecutionSettings, subaccount_pm
 from .planner import ExchangeFilters
@@ -105,16 +107,16 @@ class GridExchange:
 
     async def _post_once(self, path: str, params: Dict[str, str], client_id: str,
                          algo: bool = False) -> Dict[str, Any]:
-        try:
-            return await self.client._request_once("POST", path, params, signed=True)
-        except (ReadOnlyViolationError,QuotaDeferred):
-            raise  # Known-unsent scheduling must not become an ambiguous POST.
-        except Exception as exc:
-            if (isinstance(exc, BinanceAPIError) and exc.code == -2022
+        identity = OrderIdentity(params["symbol"], client_id, algo)
+
+        async def recover(exc):
+            if isinstance(exc, (ReadOnlyViolationError, QuotaDeferred)):
+                raise exc
+            if (isinstance(exc, BinanceAPIError) and exc.code in (-2022, '-2022')
                     and not algo and params.get("type") == "LIMIT"
                     and params.get("reduceOnly") == "true"):
                 raise ReduceOnlyOrderRejected(client_id) from exc
-            if (isinstance(exc, BinanceAPIError) and exc.code == -5022
+            if (isinstance(exc, BinanceAPIError) and exc.code in (-5022, '-5022')
                     and not algo and params.get('type') == 'LIMIT'
                     and params.get('timeInForce') == 'GTX'):
                 raise MakerOrderRejected(client_id) from exc
@@ -128,14 +130,15 @@ class GridExchange:
                 try:
                     found = (await self.query_stop(client_id) if algo
                              else await self.query_order(client_id))
-                    identity = "clientAlgoId" if algo else "clientOrderId"
-                    if (isinstance(found, dict) and found.get(identity) == client_id
-                            and "code" not in found):
-                        return found
+                    if found is not None:
+                        return identity.validate(found, recovered=True)
                 except Exception:
                     pass
                 await asyncio.sleep(0.2)
             raise UnknownOrderResultError("unresolved order result for %s" % client_id) from exc
+
+        return await execute_once(
+            lambda: self.client._request_once("POST", path, params, signed=True), recover, identity)
 
     async def place_limit(self, side: str, qty: Decimal, price: Decimal,
                           client_id: str, *, reduce_only: bool = False) -> Dict[str, Any]:
@@ -294,6 +297,8 @@ class GridExchange:
         price = Decimal(str(result["markPrice"]))
         if result.get("symbol") != "ETHUSDT" or not price.is_finite() or price <= 0:
             raise ValueError("invalid mark price")
+        tap.send('grid',getattr(self,'_evidence_id',None),'mark',
+                 dict(symbol='ETHUSDT',price=str(price),time=result.get('time')))
         return price
 
     async def income(self, start_ms: int, end_ms: int):
@@ -309,6 +314,7 @@ class GridExchange:
                                              "endTime": end_ms, "limit": 1000})
         if not isinstance(result, list) or len(result) >= 1000:
             raise ValueError("income page incomplete")
+        tap.interval('grid',getattr(self,'_evidence_id',None),'income',start_ms,end_ms,result)
         return result
 
     async def order_trades(self, order_id: int, start_ms: int, end_ms: int):
@@ -341,6 +347,8 @@ class GridExchange:
             if any(not isinstance(row, dict) or not isinstance(row.get("orderId"), int)
                    for row in result):
                 raise ValueError("malformed PM order history response")
+            tap.interval('grid',getattr(self,'_evidence_id',None),
+                         'trades' if endpoint==self.trades_path else 'orders',window_start,window_end,result,'ETHUSDT')
             matches.extend(result)
             window_start = window_end + 1
         return matches
@@ -374,18 +382,38 @@ class GridExchange:
             raise AccountModeError("PM account cannot trade")
         return result
 
-    def can_start_batch(self, order_count, *, planning=True):
+    def can_start_batch(self, order_count, *, planning=True, fast_start=False):
         budget = getattr(self.client, 'request_budget', None)
         # Admission is checked before planning, fresh account verification and
         # any exchange writes. Pending decisions remain pending while throttled.
-        # Include fixed preflight, final audit, first maintenance and a200
-        # protection reserve even for small grids. Large grids retain the
-        # previous conservative admission floor.
+        # Include preflight, final audit, first maintenance and a 200
+        # protection reserve. Unmeasured paths keep the conservative floor.
         required = (max(300 + 60 * order_count, 770 + 12 * order_count)
                     if planning else max(220 + 52 * order_count, 700 + 12 * order_count))
+        if type(self) is ClassicGridExchange and order_count == 13 and fast_start:
+            # Classic stream-fenced startup, transport weights through first maintenance.
+            # Planning 52 + reconciliation 85. Commit 525 + maintenance 136.
+            # A full 200 is reserved in BOTH checks. Never credit future expirations.
+            required = 525 + 136 + 200 + (137 if planning else 0)
+            # Optional post-start receipt costs 95 (config/account, position,
+            # two account-wide order reads). Only omit when the writer will
+            # independently reserve 600 before it reads. No credit on expiry.
+            import asyncio
+            proof = getattr(budget,'risk_tick',None)
+            if (os.getenv('GRID_DEFER_OPTIONAL_READS')=='1'
+                    and proof and proof[0] is asyncio.current_task() and not budget.can_plan(required)):
+                # All debits stay charged. Keep 55 of the optional 95 in reserve.
+                mandatory = required - 40
+                if budget.can_plan(mandatory) and all(
+                        any(t is seen for seen in budget.used) for t in proof[1]):
+                    budget.receipt_deferred_until = budget.clock()+60
+                    return True
         return budget is None or budget.can_plan(required)
 
     async def verify_account(self, leverage: int) -> ExchangeFilters:
+        return await self._verify_filters(leverage, balance_follows=False)
+
+    async def _verify_filters(self, leverage: int, *, balance_follows: bool) -> ExchangeFilters:
         self._one_way_checked_at = None
         mode = await self.client._request("GET", self.mode_path)
         if not isinstance(mode, dict) or mode.get("dualSidePosition") is not False:
@@ -403,7 +431,8 @@ class GridExchange:
             raise AccountModeError("crossed margin required")
         if int(config.get("leverage", 0)) != leverage:
             raise AccountModeError("leverage mismatch")
-        await self.account_info()
+        if not balance_follows:
+            await self.account_info()
         await self.position()
         info = await self.client._request("GET", "/fapi/v1/exchangeInfo", signed=False)
         budget=getattr(self.client,'request_budget',None)
@@ -428,6 +457,12 @@ class GridExchange:
 
 
 class ClassicGridExchange(GridExchange):
+    async def verify_start(self, leverage, *, planning):
+        # No cache: balance is fetched LAST in each independent verification.
+        filters = await self._verify_filters(leverage, balance_follows=True)
+        price = await self.ticker_price() if planning else None
+        return filters, price, await self.account_info()
+
     pm = False
     history_path = "/fapi/v1/allOrders"
     order_path = "/fapi/v1/order"
@@ -452,6 +487,7 @@ class ClassicGridExchange(GridExchange):
                 or config.get("multiAssetsMargin") is not False
                 or config.get("dualSidePosition") is not False):
             raise AccountModeError("classic one-way, single-asset trading account required")
+        start=tap.stamp()
         account = await self.client._request("GET", "/fapi/v3/account")
         if not isinstance(account, dict):
             raise AccountModeError("invalid classic account response")
@@ -468,6 +504,7 @@ class ClassicGridExchange(GridExchange):
                 if not value.is_finite() or value < 0:
                     raise AccountModeError("invalid classic margin balances")
                 result[target] = value
+        tap.account('grid',getattr(self,'_evidence_id',None),account,start,'grid_get')
         return result
 
     async def journal_identity(self) -> str:
@@ -478,4 +515,5 @@ class ClassicGridExchange(GridExchange):
         alias = wallets[0].get("accountAlias") if len(wallets) == 1 else None
         if not isinstance(alias, str) or not alias.strip():
             raise AccountModeError("missing USDT account alias")
+        self._evidence_id=tap.grid_id("classic:"+alias)
         return "classic:" + alias
