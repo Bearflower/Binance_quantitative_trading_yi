@@ -90,8 +90,8 @@ async def income(conn, start, end):
 JANUARY = {
     "period": "2027-01",
     "account": "default",
-    "revision": 7,
-    "history": "07972484daa1735d862e45ff4123b228d80021e79ff97a92d69d80a00e2aaba9",
+    "revision": 8,
+    "history": "3cc7ce0f98023a68a4abaa45dfb2ce79b67a46366e6463c2cb10388f657e027a",
     "policies": {
         "btc_eth": "760fb74821b80a86fa2c18baa4791dd37e306599898b7d37d02747668114d2cb",
         "btc_eth_aggressive": "dbba42b47cd8ec241360dc8109c4d8099ce84a572b43b6595a67129dbc68f0bb",
@@ -100,7 +100,7 @@ JANUARY = {
     "approved": "2026-12-27",
     "retired_in_pool": "52.36"
 }
-JANUARY_PIN = 'ee18fd336b019271e009c67f31c03681c591cbb7bc180c02279d2552f19c0126'
+JANUARY_PIN = 'fea6f138f2d5be5d0759d1412c4b6a868d780ba97d6732b76b3e8b5b5542420a'
 
 
 def january_permitted(policy, period, proofs):

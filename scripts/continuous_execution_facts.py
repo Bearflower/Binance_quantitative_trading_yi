@@ -44,15 +44,16 @@ _COMPACT_TEMP_TABLE = 'pg_tmp_cursor_compact'
 # valid 条件与生产 dry-run 验证口径一致：经典来源 + 页完整 + 请求成功 + 覆盖到切点以后。
 _COMPACT_VALID_SQL = f'''CREATE TEMP TABLE {_COMPACT_TEMP_TABLE} ON COMMIT DROP AS
     SELECT source, account_id, income_type, symbol, window_start_ms,
-           covered_until_ms, page_complete, request_status
+           window_end_ms, last_event_id, covered_until_ms, returned_count,
+           page_complete, request_status, error_detail, retry_count, id
         FROM trading.execution_fact_cursor
         WHERE account_id = $1
           AND source = ANY($2::text[])
           AND page_complete IS TRUE
           AND request_status = 'ok'
           AND covered_until_ms >= $3'''
-# 按 (source,account_id,income_type,symbol) 排序；当 window_start_ms 越过前一行
-# running max(covered_until_ms) 才开新区间（LAG 对比上一行结束位置）。
+# 按 (source,account_id,income_type,symbol) 排序；当 window_start_ms 越过前面所有行的
+# running max(covered_until_ms) 才开新区间（PostgreSQL 不允许窗口函数嵌套，分两层）。
 _COMPACT_INTERVAL_SQL = f'''SELECT source, account_id, income_type, symbol,
         MIN(window_start_ms)::bigint AS window_start_ms,
         MAX(covered_until_ms)::bigint AS covered_until_ms,
@@ -66,24 +67,24 @@ _COMPACT_INTERVAL_SQL = f'''SELECT source, account_id, income_type, symbol,
         now() AS last_fetched_at,
         1::int AS schema_version
     FROM (
-        SELECT t.source, t.account_id, t.income_type, t.symbol, t.window_start_ms,
-               t.covered_until_ms, c2.window_end_ms, c2.last_event_id,
-               c2.returned_count, c2.retry_count, c2.id,
-               SUM(CASE WHEN t.window_start_ms >
-                    MAX(t.covered_until_ms) OVER (
-                        PARTITION BY t.source, t.account_id, t.income_type, t.symbol
-                        ORDER BY t.window_start_ms, t.id
-                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
-                        THEN 1 ELSE 0 END) OVER (
-                        PARTITION BY t.source, t.account_id, t.income_type, t.symbol
-                        ORDER BY t.window_start_ms, t.id
-                        ROWS UNBOUNDED PRECEDING) AS grp
+        SELECT source, account_id, income_type, symbol, window_start_ms,
+               covered_until_ms, window_end_ms, last_event_id, returned_count,
+               retry_count, id,
+               SUM(ng) OVER (
+                   PARTITION BY source, account_id, income_type, symbol
+                   ORDER BY window_start_ms, id ROWS UNBOUNDED PRECEDING) AS grp
+        FROM (
+            SELECT t.source, t.account_id, t.income_type, t.symbol,
+                   t.window_start_ms, t.covered_until_ms, t.window_end_ms,
+                   t.last_event_id, t.returned_count, t.retry_count, t.id,
+                   CASE WHEN t.window_start_ms >
+                        MAX(t.covered_until_ms) OVER (
+                            PARTITION BY t.source, t.account_id, t.income_type, t.symbol
+                            ORDER BY t.window_start_ms, t.id
+                            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+                        THEN 1 ELSE 0 END AS ng
             FROM {_COMPACT_TEMP_TABLE} t
-            JOIN trading.execution_fact_cursor c2
-                ON c2.source = t.source AND c2.account_id = t.account_id
-               AND c2.income_type IS NOT DISTINCT FROM t.income_type
-               AND c2.symbol IS NOT DISTINCT FROM t.symbol
-               AND c2.window_start_ms = t.window_start_ms
+        ) marked
     ) grouped
     GROUP BY source, account_id, income_type, symbol, grp'''
 # 先删该 account 的全部 valid 经典行，再插回合并行；与临时表同事务原子生效。
@@ -103,12 +104,9 @@ _COMPACT_INSERT_SQL = f'''INSERT INTO trading.execution_fact_cursor
         FROM ({_COMPACT_INTERVAL_SQL}) compacted'''
 # dry-run 预览：不建临时表、不 DELETE/INSERT，仅统计将被合并的 valid 行与区间数。
 _COMPACT_PREVIEW_SQL = f'''SELECT COUNT(*) AS valid_rows,
-        COUNT(*) FILTER (WHERE rn = 1) AS intervals
+        COUNT(*) FILTER (WHERE prev_end IS NULL OR window_start_ms > prev_end) AS intervals
     FROM (
-        SELECT ROW_NUMBER() OVER (
-                   PARTITION BY source, account_id, income_type, symbol
-                   ORDER BY window_start_ms, id) AS rn,
-               window_start_ms,
+        SELECT window_start_ms,
                MAX(covered_until_ms) OVER (
                    PARTITION BY source, account_id, income_type, symbol
                    ORDER BY window_start_ms, id
