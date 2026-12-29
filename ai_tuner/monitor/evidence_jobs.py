@@ -292,10 +292,12 @@ class EvidenceJobs:
                                     attribution = await reconcile_classic_attribution(
                                         self.db, self.pm, acceptance=self._classic_policy, read_deadline=read_deadline)
                         except (asyncio.TimeoutError, TimeoutError) as exc:
-                            if not scope.expired():
+                            expired = scope.expired
+                            if not (expired() if callable(expired) else expired):
                                 raise
                             raise AttributionReadTimeout('whole_attribution') from exc
-                        if scope.expired() or time.monotonic() >= read_deadline:
+                        expired = scope.expired
+                        if (expired() if callable(expired) else expired) or time.monotonic() >= read_deadline:
                             raise AttributionReadTimeout('whole_attribution')
                     except ReplayPressure:
                         reason='classic_attribution_memory_pressure'
