@@ -1,0 +1,71 @@
+name: Verify and build isolated AI Tuner ownership replay
+on:
+  push:
+    branches: [codex/ai-tuner-replay-20261213]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt -r ai_tuner/requirements.txt
+      - run: |
+          python -m pytest -q ai_tuner/tests/test_{evidence_jobs,classic_account_risk,risk_incidents,request_budget,observation_wiring,risk_evidence_observation_report}.py \
+            tests/test_accounting/test_{classic_attribution,collector_recovery,reconcile_income_attribution}.py tests/test_allocation_remediation/test_activity_evidence.py \
+            tests/test_scripts/test_audit_classic_sampling_gaps.py
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REPO: ghcr.io/bearflower/trading-ai-tuner
+      BASE: ghcr.io/bearflower/trading-ai-tuner@sha256:bfb1cbfe16dbfcaf18c5518bbdc0d0223fc3cd9306fd06d6d633763ee85a3c26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check deployed source, build bounded overlay and verify runtime imports
+        run: |
+          set -euo pipefail
+          docker pull "$BASE"
+          docker run --rm --network none --entrypoint grep "$BASE" -Fx GIT_SHA=44ce81a7b612a43a6d3bd8cf941082ed753fb381 /app/VERSION
+          docker run -i --rm --network none --entrypoint sha256sum "$BASE" -c - <<'BEFORE'
+          71508aabfec493c3b9dda5bda199ed64e106ecd105b24cf02af2d650c6824dfa  /app/ai_tuner/monitor/evidence_jobs.py
+          605a26d27ddc3d0e5cc052edf3b73fadb1eb208026181239066f26d141e222a2  /app/ai_tuner/monitor/risk_incidents.py
+          90d7afc90a8e3bad31d43aedfb2a78bdd5a9b7e6dd951efa4cb54256872291a9  /app/shared/accounting/classic_attribution.py
+          b95c04e020973a53eae689b20e9c505a4fb6f2c5e7a504e50a76049b428f47e1  /app/scripts/reconcile_income_attribution.py
+          BEFORE
+          echo 'cf1287f4c1b99831d951cc032e1561639d1029f4d56ad1e142929b72cc318f5c  scripts/reconcile_income_attribution.py' > expected
+          sha256sum -c expected
+          deploy_id=$(printf '%08X' "$((GITHUB_RUN_NUMBER * 256 + GITHUB_RUN_ATTEMPT))")
+          mkdir layer
+          cp --parents scripts/reconcile_income_attribution.py layer/
+          printf 'DEPLOY_TIME=%s\nGIT_COMMIT=%.7s ownership replay\nGIT_SHA=%s\nDEPLOY_ID=%s\n' \
+            "$(date -u '+%F %T')" "$GITHUB_SHA" "$GITHUB_SHA" "$deploy_id" > layer/VERSION
+          printf 'FROM %s\nCOPY --chown=1000:1000 scripts/reconcile_income_attribution.py /app/scripts/reconcile_income_attribution.py\nCOPY --chown=1000:1000 VERSION /app/VERSION\n' "$BASE" > layer/Dockerfile
+          image="$REPO:replay-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker build --network none --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" layer
+          docker run --rm --network none --entrypoint python "$image" -B -c '
+          import ai_tuner.main, ai_tuner.snapshots.cli, ai_tuner.funding_schedule.cli
+          from shared.accounting.classic_attribution import AttributionReadTimeout
+          from ai_tuner.monitor.evidence_jobs import CLASSIC_ATTRIBUTION_READ_SECONDS
+          assert CLASSIC_ATTRIBUTION_READ_SECONDS == 36'
+          docker run --rm -i --network none --entrypoint sha256sum "$image" -c - < expected
+          docker push "$image"
+          echo "RELEASE_IMAGE=$image"
+          echo "RELEASE_ID=$deploy_id"

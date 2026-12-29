@@ -1,0 +1,73 @@
+name: Verify and build isolated AI Tuner cooldown handling
+on:
+  push:
+    branches: [codex/ai-tuner-cooldown-20261213]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt -r ai_tuner/requirements.txt
+      - run: |
+          python -m pytest -q ai_tuner/tests/test_{evidence_jobs,classic_account_risk,risk_incidents,request_budget,observation_wiring,risk_evidence_observation_report}.py \
+            tests/test_accounting/test_{classic_attribution,collector_recovery,reconcile_income_attribution}.py tests/test_allocation_remediation/test_activity_evidence.py \
+            tests/test_scripts/test_audit_classic_sampling_gaps.py
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REPO: ghcr.io/bearflower/trading-ai-tuner
+      BASE: ghcr.io/bearflower/trading-ai-tuner@sha256:a65bdef571bf1949a460e9c83e083ec898965d31feef3ca8bd5065622dc86cae
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check deployed source, build bounded overlay and verify runtime imports
+        run: |
+          set -euo pipefail
+          docker pull "$BASE"
+          docker run --rm --network none --entrypoint grep "$BASE" -Fx GIT_SHA=a2f007f15a75af5142c7ba683b8413506fe7b54d /app/VERSION
+          docker run -i --rm --network none --entrypoint sha256sum "$BASE" -c - <<'BEFORE'
+          71508aabfec493c3b9dda5bda199ed64e106ecd105b24cf02af2d650c6824dfa  /app/ai_tuner/monitor/evidence_jobs.py
+          605a26d27ddc3d0e5cc052edf3b73fadb1eb208026181239066f26d141e222a2  /app/ai_tuner/monitor/risk_incidents.py
+          90d7afc90a8e3bad31d43aedfb2a78bdd5a9b7e6dd951efa4cb54256872291a9  /app/shared/accounting/classic_attribution.py
+          cf1287f4c1b99831d951cc032e1561639d1029f4d56ad1e142929b72cc318f5c  /app/scripts/reconcile_income_attribution.py
+          5bf257b66b4243913271690de9df9581427c6993e4c6f45c073c4bfa3b2e08f0  /app/ai_tuner/engine/request_budget.py
+          BEFORE
+          echo '493067d918eb2134aaf5e30d6bb00f32083a393d6c95a94cef2b216c88d17738  ai_tuner/monitor/evidence_jobs.py' > expected
+          echo '580e9611711aaa6914afa15a6f28219e5f79e30f7ed75397f11b7487c752ae14  ai_tuner/engine/request_budget.py' >> expected
+          sha256sum -c expected
+          deploy_id=$(printf '%08X' "$((GITHUB_RUN_NUMBER * 256 + GITHUB_RUN_ATTEMPT))")
+          mkdir layer
+          cp --parents ai_tuner/monitor/evidence_jobs.py ai_tuner/engine/request_budget.py layer/
+          printf 'DEPLOY_TIME=%s\nGIT_COMMIT=%.7s cooldown scope\nGIT_SHA=%s\nDEPLOY_ID=%s\n' \
+            "$(date -u '+%F %T')" "$GITHUB_SHA" "$GITHUB_SHA" "$deploy_id" > layer/VERSION
+          printf 'FROM %s\nCOPY --chown=1000:1000 ai_tuner/ /app/ai_tuner/\nCOPY --chown=1000:1000 VERSION /app/VERSION\n' "$BASE" > layer/Dockerfile
+          image="$REPO:cooldown-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker build --network none --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$image" layer
+          docker run --rm --network none --entrypoint python "$image" -B -c '
+          import ai_tuner.main, ai_tuner.snapshots.cli, ai_tuner.funding_schedule.cli
+          from shared.accounting.classic_attribution import AttributionReadTimeout
+          from ai_tuner.monitor.evidence_jobs import CLASSIC_ATTRIBUTION_READ_SECONDS
+          assert CLASSIC_ATTRIBUTION_READ_SECONDS == 36'
+          docker run --rm -i --network none --entrypoint sha256sum "$image" -c - < expected
+          docker push "$image"
+          echo "RELEASE_IMAGE=$image"
+          echo "RELEASE_ID=$deploy_id"
