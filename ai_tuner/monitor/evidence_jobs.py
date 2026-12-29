@@ -291,7 +291,7 @@ class EvidenceJobs:
                                     await egress_budget.check_attribution_start(read_deadline)
                                     attribution = await reconcile_classic_attribution(
                                         self.db, self.pm, acceptance=self._classic_policy, read_deadline=read_deadline)
-                        except TimeoutError as exc:
+                        except (asyncio.TimeoutError, TimeoutError) as exc:
                             if not scope.expired():
                                 raise
                             raise AttributionReadTimeout('whole_attribution') from exc
