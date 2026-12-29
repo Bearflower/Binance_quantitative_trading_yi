@@ -45,7 +45,8 @@ def test_compose_no_resurrection():
     assert set(source['services'])-set(services) == set(ops.RETIRED_SERVICES)
     for name in ops.REQUIRED:
         assert 'TRADING_PORTFOLIO=four-v1' in services[name]['environment']
-    assert services['grid-executor']['profiles'] == ['grid-executor']
+    # 网格处于非交易留守状态，候选清单不得误启用执行器。
+    assert services['grid-executor']['profiles'] == ['maintenance-disabled-97']
     assert services['ai-tuner']['logging'] == {'driver':'journald'}
     assert './strategies/hrs:/app/strategies/hrs:ro' in services['ai-tuner']['volumes']
     assert not any('consumer_receipts/hrs' in v for v in services['ai-tuner']['volumes'])

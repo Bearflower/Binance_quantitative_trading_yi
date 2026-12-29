@@ -15,8 +15,8 @@ import pytest
 from shared import egress_budget as quota
 
 
-# 测试文件位于 check22/field127/src/tests/，trace 在 check22/field126/trace.jsonl。
-TRACE = Path(__file__).resolve().parents[3] / "field126" / "trace.jsonl"
+# 原始 trace 由 field126 生成，作为离线测试夹具随仓库保存。
+TRACE = Path(__file__).resolve().parent / "fixtures" / "field126_trace.jsonl"
 
 
 def _make_db(tmp_path, monkeypatch, limit=100, reserve=20):

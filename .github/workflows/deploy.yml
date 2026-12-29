@@ -544,9 +544,12 @@ jobs:
           source /tmp/ci_retry.sh
           DEPLOY_ID=$(printf '%08X' $(( (${{ github.run_number }} << 8) | ${{ github.run_attempt }} )))
           DEST="/root/trading_system/.deploy_tmp/inputs-$DEPLOY_ID"
-          retry_connect ssh 43.156.242.184 "set -e; umask 077; test ! -L /root/trading_system/.deploy_tmp; mkdir -p /root/trading_system/.deploy_tmp; chmod 700 /root/trading_system/.deploy_tmp; mkdir -m 700 '$DEST' && mkdir -p '$DEST/scripts'"
+          retry_connect ssh 43.156.242.184 "set -e; umask 077; test ! -L /root/trading_system/.deploy_tmp; mkdir -p /root/trading_system/.deploy_tmp; chmod 700 /root/trading_system/.deploy_tmp; mkdir -m 700 '$DEST' && mkdir -p '$DEST/scripts' '$DEST/deployment/grid-custody' '$DEST/deployment/systemd' '$DEST/deployment/sampler-id17'"
           retry_connect scp docker-compose.yml docker-compose.logging.yml "43.156.242.184:$DEST/"
           retry_connect scp scripts/archive_container_logs.sh scripts/cleanup_compose_created.py scripts/capture_deploy_receipt.py scripts/capture_xau_runtime.py "43.156.242.184:$DEST/scripts/"
+          retry_connect scp deployment/grid-custody/issue_gate.py deployment/grid-custody/restore-custody.sh "43.156.242.184:$DEST/deployment/grid-custody/"
+          retry_connect scp deployment/systemd/grid-custody-restore.service deployment/systemd/grid-custody-restore.env "43.156.242.184:$DEST/deployment/systemd/"
+          retry_connect scp deployment/sampler-id17/idlaunch.py "43.156.242.184:$DEST/deployment/sampler-id17/"
 
       - name: 同步账户切换迁移及权限契约
         run: |

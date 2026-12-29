@@ -55,6 +55,10 @@ services:
       - DATABASE_NAME=trading_platform
       - DATABASE_USER=trading_user
       - EXECUTION_FACTS_DB_WRITE=true
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
+    volumes:
+      - ./data/egress123:/app/data/egress
     command: ["python", "-m", "scripts.continuous_execution_facts"]
     networks:
       - trading-network
@@ -83,6 +87,10 @@ services:
       - DATABASE_PORT=5432
       - DATABASE_NAME=trading_platform
       - DATABASE_USER=trading_user
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
+    volumes:
+      - ./data/egress123:/app/data/egress
     command:
       - /bin/sh
       - -c
@@ -118,8 +126,8 @@ services:
     image: ghcr.io/bearflower/trading-hrs:latest
     container_name: trading_system-hrs-acceptance
     command: ["python", "-m", "strategies.hrs.acceptance_report", "--interval", "900"]
-    restart: unless-stopped
-    profiles: [hrs-acceptance]
+    restart: "no"
+    profiles: ["retired"]
     env_file: [.secrets/hrs-acceptance.env]
     environment:
       - HRS_EQUITY_STORAGE=${HRS_EQUITY_STORAGE:-legacy}
@@ -146,7 +154,9 @@ services:
   hrs-strategy:
     image: ghcr.io/bearflower/trading-hrs:latest
     container_name: trading_system-hrs
-    restart: unless-stopped
+    restart: "no"
+    # 四策略切换后 HRS 退役；由部署脚本清理历史容器并保持禁用。
+    profiles: ["retired"]
     env_file:
       - .env
       - .secrets/ai_tuner_snapshot.env
@@ -215,8 +225,11 @@ services:
     environment:
       - STRATEGY_NAME=btc_eth
       - TRADE_ACCOUNT_ID=${TRADE_ACCOUNT_ID:-default}
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
       - DATABASE_URL=postgresql://trading_user:${DATABASE_PASSWORD:-trading_password_2024}@postgres:5432/trading_platform?schema=btc_eth
     volumes:
+      - ./data/egress123:/app/data/egress
       - ./logs/btc_eth:/app/logs
       - ./strategies/btc_eth/tuning_overrides:/app/strategies/btc_eth/tuning_overrides:ro
       - ./data/btc_eth:/app/data
@@ -251,8 +264,11 @@ services:
     environment:
       - STRATEGY_NAME=btc_eth_aggressive
       - TRADE_ACCOUNT_ID=${TRADE_ACCOUNT_ID:-default}
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
       - DATABASE_URL=postgresql://trading_user:${DATABASE_PASSWORD:-trading_password_2024}@postgres:5432/trading_platform?schema=btc_eth_aggressive
     volumes:
+      - ./data/egress123:/app/data/egress
       - ./logs/btc_eth_aggressive:/app/logs
       - ./strategies/btc_eth_aggressive/tuning_overrides:/app/strategies/btc_eth_aggressive/tuning_overrides:ro
       - ./data/btc_eth_aggressive:/app/data
@@ -308,8 +324,11 @@ services:
       - REAL_ORDERING_ENABLED=false
       - CAPITAL_STRATEGY_ID=
       - CIRCUIT_BREAKER_POOL=
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
       - DATABASE_URL=postgresql://trading_user:${DATABASE_PASSWORD:-trading_password_2024}@postgres:5432/trading_platform?schema=research
     volumes:
+      - ./data/egress123:/app/data/egress
       - ./logs/mtcps_xau_shadow:/app/logs
       - ./data/mtcps_xau_shadow:/app/data
     networks:
@@ -351,8 +370,11 @@ services:
       - REAL_ORDERING_ENABLED=false
       - CAPITAL_STRATEGY_ID=
       - CIRCUIT_BREAKER_POOL=
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
       - DATABASE_URL=postgresql://trading_user:${DATABASE_PASSWORD:-trading_password_2024}@postgres:5432/trading_platform?schema=research
     volumes:
+      - ./data/egress123:/app/data/egress
       - ./logs/mtcps_xau_calibrated_shadow:/app/logs
       - ./data/mtcps_xau_calibrated_shadow:/app/data
     networks:
@@ -386,8 +408,11 @@ services:
     environment:
       - STRATEGY_NAME=new_coin
       - TRADE_ACCOUNT_ID=${TRADE_ACCOUNT_ID:-default}
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
       - DATABASE_URL=postgresql://trading_user:${DATABASE_PASSWORD:-trading_password_2024}@postgres:5432/trading_platform?schema=new_coin
     volumes:
+      - ./data/egress123:/app/data/egress
       - ./logs/new_coin:/app/logs
       - ./strategies/new_coin/tuning_overrides:/app/strategies/new_coin/tuning_overrides:ro
       - ./data/new_coin:/app/data
@@ -425,8 +450,11 @@ services:
       - STRATEGY_NAME=grid
       - TRADE_ACCOUNT_ID=${TRADE_ACCOUNT_ID:-default}
       - GRID_EXECUTION_HANDOFF_DB=${GRID_EXECUTION_DB:-/app/data/grid_execution.sqlite3}
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
       - DATABASE_URL=postgresql://trading_user:${DATABASE_PASSWORD:-trading_password_2024}@postgres:5432/trading_platform?schema=grid
     volumes:
+      - ./data/egress123:/app/data/egress
       - ./logs/grid:/app/logs
       - ./strategies/grid/tuning_overrides:/app/strategies/grid/tuning_overrides:ro
       - "./data/grid:/app/data:ro"
@@ -465,7 +493,10 @@ services:
     environment:
       - STRATEGY_NAME=grid
       - TZ=Asia/Shanghai
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
     volumes:
+      - ./data/egress123:/app/data/egress
       - ./logs/grid:/app/logs
       - "./data/grid:/app/data:ro"
     networks:
@@ -513,8 +544,11 @@ services:
       - GRID_EXECUTION_LOCK=/app/data/grid_execution.lock
       - GRID_EXECUTION_HEARTBEAT=/app/data/grid_execution_heartbeat.json
       - GRID_ACCOUNT_ID=${GRID_ACCOUNT_ID:-grid_pm_ethusdt_01}
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
       - TZ=Asia/Shanghai
     volumes:
+      - ./data/egress123:/app/data/egress
       - "./data/grid:/app/data:ro"
       - ./logs/grid:/app/logs
     networks:
@@ -629,7 +663,10 @@ services:
     environment:
       - AGGTRADE_BASE_DIR=/app
       - TZ=Asia/Shanghai
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
     volumes:
+      - ./data/egress123:/app/data/egress
       - aggtrade-data:/app/data
     networks:
       - trading-network
@@ -676,9 +713,16 @@ services:
       - BINANCE_CLASSIC_CUTOVER_MS=${BINANCE_CLASSIC_CUTOVER_MS:-}
       - BINANCE_API_KEY=${BINANCE_API_KEY}
       - BINANCE_API_SECRET=${BINANCE_API_SECRET}
+      - TRADING_PORTFOLIO=four-v1
+      - AI_RISK_OWNER=worker
+      - BINANCE_TESTNET=false
+      - THREE_STRATEGY_PUBLICATION=three_strategy_v1
+      - JANUARY_SETTLEMENT_PIN=c3088a1076285202984ded6f23905f7fc4f811b79e2ba4b6746f7c7b8e69fbe8
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
       - KLINE_SERVICE_URL=${KLINE_SERVICE_URL}
       - DIGEST_OUTBOX_DIR=/app/logs/digest/outbox
     volumes:
+      - ./data/egress123:/app/data/egress
       - ./strategies:/app/strategies:rw
       - ./logs/ai_tuner:/app/logs
       - ./logs/hrs:/app/consumer_receipts/hrs:ro
@@ -714,10 +758,66 @@ services:
           cpus: '0.1'
           memory: 256M
 
+  # ============================================
+  # 主账户风险独立采样器（只读身份，唯一采样者）
+  # 通过 idlaunch 从只读挂载读取观察者凭据，容器环境不出现 BINANCE_API_KEY/SECRET。
+  # ============================================
+  main-risk-sampler:
+    image: ghcr.io/bearflower/trading-ai-tuner:latest
+    container_name: main-risk-sampler
+    restart: unless-stopped
+    user: "0:0"
+    command: ["python", "/opt/sampler-id17/idlaunch.py", "-m", "ai_tuner.monitor.sampler"]
+    environment:
+      - TZ=Asia/Shanghai
+      - TRADE_ACCOUNT_ID=default
+      - AI_RISK_OWNER=worker
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_TESTNET=false
+      - BINANCE_ACCOUNT_MODE=${BINANCE_ACCOUNT_MODE:-classic}
+      - BINANCE_USE_PM=${BINANCE_USE_PM:-false}
+      - USE_UNIFIED_ACCOUNT=${USE_UNIFIED_ACCOUNT:-false}
+      - BINANCE_CLASSIC_CUTOVER_MS=${BINANCE_CLASSIC_CUTOVER_MS:?required}
+      - SAMPLER_EXPECTED_UID_SHA256=84233b39ff2a954c317969484a2aade2920deeab4567c82ca21c751f4601d0d3
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
+      - DB_HOST=${DB_HOST}
+      - DB_PORT=${DB_PORT:-5432}
+      - DB_NAME=${DB_NAME}
+      - DB_USER=${DB_USER}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - KLINE_SERVICE_URL=${KLINE_SERVICE_URL}
+      - DIGEST_OUTBOX_DIR=/app/logs/digest/outbox
+      - FEISHU_WEBHOOK_TUNER=${FEISHU_WEBHOOK_TUNER}
+    volumes:
+      - ./deployment/sampler-id17/idlaunch.py:/opt/sampler-id17/idlaunch.py:ro
+      - /etc/main-observer111:/run/sampler-observer:ro
+      - ./data/egress123:/app/data/egress
+      - ./logs/ai_tuner:/app/logs
+      - ./strategies:/app/strategies:ro
+    networks:
+      - trading-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-m", "ai_tuner.monitor.sampler", "health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    mem_limit: 512m
+    memswap_limit: 512m
+
   ai-tuner-snapshot:
     image: ghcr.io/bearflower/trading-ai-tuner:latest
     container_name: ai-tuner-snapshot
-    restart: unless-stopped
+    restart: "no"
+    profiles: ["retired"]
     command: ["python3", "-m", "ai_tuner.snapshots.cli", "daemon"]
     env_file:
       - .secrets/ai_tuner_snapshot.env
@@ -771,8 +871,11 @@ services:
       - DB_HOST=${DB_HOST}
       - DB_PORT=${DB_PORT:-5432}
       - DB_NAME=${DB_NAME}
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
       - FEISHU_WEBHOOK_TUNER=${FEISHU_WEBHOOK_TUNER}
     volumes:
+      - ./data/egress123:/app/data/egress
       - ./logs/ai_tuner_funding_schedule:/app/logs
     networks:
       - trading-network
@@ -810,9 +913,12 @@ services:
       - SYMBOLS=${SYMBOLS:-BTCUSDT,ETHUSDT,BNBUSDT}
       - COLLECT_INTERVALS=${COLLECT_INTERVALS:-15m,1h,4h,1d}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
     ports:
       - "8765:8000"
     volumes:
+      - ./data/egress123:/app/data/egress
       - ./logs/kline:/app/logs
     networks:
       - trading-network

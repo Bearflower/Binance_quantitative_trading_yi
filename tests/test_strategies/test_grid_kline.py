@@ -106,8 +106,22 @@ def _make_tf_data(
     klines_1h: List[Dict],
     klines_4h: List[Dict],
 ) -> Dict[str, List[Dict]]:
-    """构建多时间框架数据字典"""
-    return {"15m": klines_15m, "1h": klines_1h, "4h": klines_4h}
+    """构建多时间框架数据字典（各周期使用连续的时间戳间隔）。"""
+    def refit(bars: List[Dict], step_ms: int) -> List[Dict]:
+        base = bars[0]["open_time"] if bars else 0
+        result = []
+        for i, bar in enumerate(bars):
+            item = dict(bar)
+            item["open_time"] = base + i * step_ms
+            item["close_time"] = base + (i + 1) * step_ms
+            result.append(item)
+        return result
+
+    return {
+        "15m": refit(klines_15m, 15 * 60 * 1000),
+        "1h": refit(klines_1h, 60 * 60 * 1000),
+        "4h": refit(klines_4h, 4 * 60 * 60 * 1000),
+    }
 
 
 # ========== Fixtures ==========

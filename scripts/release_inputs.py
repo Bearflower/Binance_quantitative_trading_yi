@@ -11,7 +11,12 @@ from contextlib import closing
 
 COMMON = ('docker-compose.yml','docker-compose.logging.yml',
           'scripts/archive_container_logs.sh','scripts/cleanup_compose_created.py',
-          'scripts/capture_deploy_receipt.py','scripts/capture_xau_runtime.py')
+          'scripts/capture_deploy_receipt.py','scripts/capture_xau_runtime.py',
+          'deployment/grid-custody/issue_gate.py',
+          'deployment/grid-custody/restore-custody.sh',
+          'deployment/systemd/grid-custody-restore.service',
+          'deployment/systemd/grid-custody-restore.env',
+          'deployment/sampler-id17/idlaunch.py')
 # 仅用于核对旧版安装日志并回收已结束的暂存目录。
 LEGACY_TIMERS = ('ai_tuner/ops/hrs_observation.py','ai_tuner/ops/log_retention_check.py')
 SQL_DIR = 'database/postgres/init-scripts'

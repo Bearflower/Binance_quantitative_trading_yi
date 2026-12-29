@@ -86,7 +86,7 @@ check_staged_classic_writers() {
   [[ "$cutoff" =~ ^[1-9][0-9]*$ ]] || return 1
   CLASSIC_ROLLOUT_DONE=".deploy_tmp/classic-rollout-${cutoff}.complete"
   if [ -f "$CLASSIC_ROLLOUT_DONE" ]; then return 0; fi
-  for service in trading_system-btc_eth trading_system-btc_eth_aggressive trading_system-hrs trading_system-new_coin trading_system-grid ai-tuner; do
+  for service in trading_system-btc_eth trading_system-btc_eth_aggressive trading_system-new_coin ai-tuner; do
     actual=$(docker exec "$service" printenv BINANCE_ACCOUNT_MODE BINANCE_CLASSIC_CUTOVER_MS) || return 1
     [ "$actual" = "$(printf 'classic\n%s' "$cutoff")" ] || return 1
   done
@@ -601,6 +601,35 @@ else
 fi
 export HRS_RELEASE_SHA="$HRS_IMAGE_REV"
 
+# 四策略切换：HRS 主策略、HRS 验收观察与旧快照守护均已退役，部署前按标签核实并移除。
+retire_retired_service() {
+  local service="$1" container="$2" info project label_service
+  if ! docker ps -a --format '{{.Names}}' | grep -Fxq "$container"; then
+    return 0
+  fi
+  info=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}' "$container") || {
+    echo "❌ 无法读取退役容器标签: $container"
+    exit 1
+  }
+  IFS='|' read -r project label_service <<< "$info"
+  if [ "$project" != "trading_system" ] || [ "$label_service" != "$service" ]; then
+    echo "❌ 退役容器归属不符，拒绝删除: $container project=$project service=$label_service"
+    exit 1
+  fi
+  echo "🛑 退役服务: $service ($container)"
+  docker stop "$container" >/dev/null 2>&1 || true
+  docker rm -f "$container" >/dev/null || {
+    echo "❌ 退役容器删除失败: $container"
+    exit 1
+  }
+}
+for retired_spec in \
+  "hrs-strategy:trading_system-hrs" \
+  "hrs-acceptance-reporter:trading_system-hrs-acceptance" \
+  "ai-tuner-snapshot:ai-tuner-snapshot"; do
+  retire_retired_service "${retired_spec%%:*}" "${retired_spec#*:}"
+done
+
 # 同名外部容器不能自动删除。先核对完整 ID，任何清单读取失败都在停服前退出。
 PROJECT_IDS=$(docker compose ps -a -q) || exit 1
 ALL_CONTAINERS=$(docker ps -a --no-trunc --format '{{.ID}} {{.Names}}') || exit 1
@@ -684,9 +713,6 @@ GRID_EXTRA_HEALTH=""
 if grep -Eq '^GRID_EXECUTOR_DEPLOY_ENABLED=(true|1)$' .env; then
   GRID_COMPOSE_PROFILE=(--profile grid-executor)
   GRID_EXTRA_HEALTH="trading_system-grid-executor"
-fi
-if [ "$CUTOVER_ENABLED" = 1 ]; then
-  GRID_COMPOSE_PROFILE+=(--profile hrs-acceptance)
 fi
 if [ "$FUNDING_DEPLOY_ACTION" = "keep" ]; then
   # Keep the database container stable too. A floating postgres:15-alpine
@@ -981,7 +1007,6 @@ if [ "$DEPLOY_MODE" = "full" ] && [ -f scripts/capture_deploy_receipt.py ]; then
 fi
 
 activate_full_services
-docker compose restart ai-tuner-snapshot >/dev/null
 # Only now may the profiled service start. --no-deps avoids touching postgres.
 if [ "$FUNDING_DEPLOY_ACTION" = "rotate" ]; then
   docker compose --profile funding-schedule up -d --no-deps ai-tuner-funding-schedule
@@ -1011,11 +1036,11 @@ ALL_CONTAINERS_HEALTHY=0
 for i in $(seq 1 60); do
   ALL_CONTAINERS_HEALTHY=1
   for container in \
-    trading_system-postgres trading_system-hrs trading_system-btc_eth \
+    trading_system-postgres trading_system-btc_eth \
     trading_system-btc_eth_aggressive trading_system-mtcps-xau-shadow \
     trading_system-mtcps-xau-calibrated-shadow \
-    trading_system-new_coin $GRID_HEALTH_CONTAINERS \
-    trading_system-aggtrade-collector ai-tuner ai-tuner-snapshot ai-tuner-funding-schedule \
+    trading_system-new_coin main-risk-sampler $GRID_HEALTH_CONTAINERS \
+    trading_system-aggtrade-collector ai-tuner ai-tuner-funding-schedule \
     trading_system-kline trading_system-kline-monitor data-backend dashboard-api \
     $GRID_EXTRA_HEALTH; do
     state=$(docker inspect -f '{{.State.Status}}' "$container" 2>/dev/null || echo missing)
@@ -1034,6 +1059,56 @@ if [ "$ALL_CONTAINERS_HEALTHY" -ne 1 ]; then
 fi
 ROLE_MIGRATION_APPLIED=0
 trap - ERR
+
+# 安装并启用网格留守开机恢复服务：只安装/启用，不在本次部署内触发恢复动作。
+install_grid_custody_restore() {
+  local unit_src="deployment/systemd/grid-custody-restore.service"
+  local env_src="deployment/systemd/grid-custody-restore.env"
+  test -f "$unit_src" && test -f "$env_src"
+  test -x deployment/grid-custody/restore-custody.sh
+  python3 -m py_compile deployment/grid-custody/issue_gate.py
+  sh -n deployment/grid-custody/restore-custody.sh
+  install -m 0600 "$env_src" /etc/grid-custody-restore.env
+  install -m 0644 "$unit_src" /etc/systemd/system/grid-custody-restore.service
+  python3 - <<'PY_GRID_ENV'
+import json
+from pathlib import Path
+pre = json.loads(Path('/root/trading_system/data/grid/.field122/pre.json').read_text())
+env = {}
+for line in Path('/etc/grid-custody-restore.env').read_text().splitlines():
+    line = line.strip()
+    if line and not line.startswith('#') and '=' in line:
+        key, value = line.split('=', 1)
+        env[key] = value
+need = ['GRID_CUSTODY_DB_PATH', 'GRID_CUSTODY_STATE_DIR', 'GRID_CUSTODY_RUN_DIR',
+        'GRID_CUSTODY_LOCK_PATH', 'GRID_CUSTODY_HOLDER_UID', 'GRID_CUSTODY_SCHEMA_VERSION',
+        'GRID_CUSTODY_MIN_SNAPSHOT_GAP_MS', 'GRID_CUSTODY_FLAT_GAP_SECONDS',
+        'GRID_CUSTODY_HEARTBEAT_TIMEOUT_SECONDS', 'MAIN_OBSERVER_CREDENTIALS',
+        'GRID_CUSTODY_HOLDER_CONTAINER', 'GRID_CUSTODY_WATCH_CONTAINER',
+        'GRID_CUSTODY_FAPI_BASE_URL', 'PYTHON']
+missing = [key for key in need if not env.get(key)]
+if missing:
+    raise SystemExit('grid restore env missing: ' + ','.join(missing))
+if env['GRID_CUSTODY_DB_PATH'] != pre.get('db'):
+    raise SystemExit('grid restore db path drift: ' + str(pre.get('db')))
+for key in ('GRID_CUSTODY_DB_PATH', 'GRID_CUSTODY_LOCK_PATH', 'MAIN_OBSERVER_CREDENTIALS'):
+    if not Path(env[key]).is_file():
+        raise SystemExit('grid restore missing file: ' + key)
+if not Path(env['GRID_CUSTODY_STATE_DIR']).is_dir():
+    raise SystemExit('grid restore state dir missing')
+PY_GRID_ENV
+  systemctl daemon-reload
+  systemctl enable grid-custody-restore.service >/dev/null
+  ENABLED=$(systemctl is-enabled grid-custody-restore.service 2>/dev/null || true)
+  if [ "$ENABLED" != "enabled" ]; then
+    echo "❌ grid-custody-restore.service 未能启用: $ENABLED"
+    false
+  fi
+  echo "✅ 网格留守开机恢复服务已安装并启用"
+}
+if [ "$DEPLOY_MODE" = "full" ]; then
+  install_grid_custody_restore
+fi
 
 # CI 部署回执 after：健康检查通过后校验 XAU 影子容器重建并写 activation.json
 if [ "$DEPLOY_MODE" = "full" ] && [ -f scripts/capture_deploy_receipt.py ]; then

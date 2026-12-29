@@ -115,7 +115,7 @@ def test_acl_failure_stops_exact_collector_and_postflight_rejects_change():
     assert "身份或健康变化" in changed.stdout
 
 
-@pytest.mark.parametrize("unready,returncode", [("", 0), ("trading_system-hrs", 1),
+@pytest.mark.parametrize("unready,returncode", [("", 0), ("trading_system-btc_eth", 1),
                                                 ("trading_system-grid-executor", 1)])
 def test_first_classic_full_requires_staged_writers(tmp_path, unready, returncode):
     check = RUNTIME.split("check_staged_classic_writers() {", 1)[1].split("\n}\n", 1)[0]

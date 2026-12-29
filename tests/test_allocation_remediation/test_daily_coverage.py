@@ -76,7 +76,9 @@ async def test_gap_and_cutover(monkeypatch,reset):
 
 @pytest.mark.asyncio
 async def test_postgres_live_mutations(reset):
-    url=os.environ['ENTRY_ACTIVITY_TEST_DSN']
+    url=os.environ.get('ENTRY_ACTIVITY_TEST_DSN')
+    if not url:
+        pytest.skip('ENTRY_ACTIVITY_TEST_DSN 未配置，跳过本机 PostgreSQL 实测')
     assert urlsplit(url).hostname=='127.0.0.1' and urlsplit(url).path=='/entry_activity_tests'
     c=await asyncpg.connect(url)
     class Reader:

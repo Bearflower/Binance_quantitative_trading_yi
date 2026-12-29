@@ -51,6 +51,7 @@ async def test_four_lanes_cannot_borrow_native_or_cross_cooldown(tmp_path, monke
     path = tmp_path/'egress.db'
     q.initialize_four(path)
     monkeypatch.setenv(q.ENV,str(path))
+    (tmp_path/'attribution.slot').touch()
     q._update(path, 0, False, report=1400)
     with pytest.raises(q.Deferred):
         await q.admit(1)
@@ -76,6 +77,7 @@ async def test_non_main_and_cancelled_attribution_do_not_get_priority(tmp_path,m
     path = tmp_path/'egress.db'
     q.initialize_four(path)
     monkeypatch.setenv(q.ENV,str(path))
+    (tmp_path/'attribution.slot').touch()
     q._update(path, 0, False, report=1400)
     with b.attribution_priority('grid',deadline=b.time.monotonic()+36), pytest.raises(q.Deferred):
         await q.admit(1)
@@ -92,6 +94,7 @@ async def test_classic_algo_read_13_symbols_four_windows_cannot_borrow_native(mo
     monkeypatch.setattr(q,'_clock_id',lambda:'linux')
     monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
     monkeypatch.setenv(q.ENV,str(path))
+    (tmp_path/'attribution.slot').touch()
     q.initialize_four(path)
     client = ReadOnlyBinanceClient('a','b',use_unified_account=False)
     pm = ReadOnlyBinanceClient('a','b',use_unified_account=True)
@@ -122,6 +125,7 @@ async def test_real_job_scopes_only_main_attribution(tmp_path, monkeypatch):
     q.initialize_four(path)
     monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
     monkeypatch.setenv(q.ENV,str(path))
+    (tmp_path/'attribution.slot').touch()
     q._update(path, 0, False, report=1400)
     monkeypatch.setattr(jobs,'read_history_acceptance',AsyncMock(return_value=SimpleNamespace(receipt_sha256='proof')))
     async def reconcile(*args,**kwargs):
@@ -149,6 +153,7 @@ async def test_window_preflight_no_debit_and_lane_rollover(monkeypatch, tmp_path
     q.initialize_four(path)
     monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
     monkeypatch.setenv(q.ENV,str(path))
+    (tmp_path/'attribution.slot').touch()
     await q.admit(600)
     with pytest.raises(q.Deferred):
         await q.admit(1)
@@ -216,6 +221,7 @@ async def test_four_boundary_wait_revalidates_without_holding_slot(tmp_path,monk
     monkeypatch.setattr(q,'_now',lambda:now[0])
     path=tmp_path/'boundary.db'
     monkeypatch.setenv(q.ENV,str(path))
+    (tmp_path/'attribution.slot').touch()
     q.initialize_four(path)
     now[0]=1000.999
     q._update(path,1547,True)
@@ -264,6 +270,7 @@ async def test_start_estimate_cannot_hide_ban_or_storage_failure(tmp_path,monkey
     monkeypatch.setattr(q,'_clock_id',lambda:'linux')
     path=tmp_path/'four.db'
     monkeypatch.setenv(q.ENV,str(path))
+    (tmp_path/'attribution.slot').touch()
     with q.main_attribution():
         with pytest.raises(q.Deferred):
             await q.check_attribution_start(q.time.monotonic()+36)
@@ -296,6 +303,7 @@ async def test_batched_preflight_retains_all_symbols_and_stops_before_partial_re
     path=tmp_path/'budget.db'
     q.initialize_four(path)
     monkeypatch.setenv(q.ENV,str(path))
+    (tmp_path/'attribution.slot').touch()
     q._update(path,1500,True)
     with q.main_attribution():
         assert await q.plan_attribution_window(13,4)==4
@@ -324,6 +332,7 @@ async def test_two_consecutive_expiring_buckets_still_check_positions(monkeypatc
     path=tmp_path/'budget.db'
     q.initialize_four(path)
     monkeypatch.setenv(q.ENV,str(path))
+    (tmp_path/'attribution.slot').touch()
     now[0]=1000.5
     q._update(path,90,True)
     now[0]=1001.0
@@ -350,6 +359,7 @@ async def test_ban_mid_batch_stops_all_later_links(monkeypatch,tmp_path):
     path=tmp_path/'budget.db'
     q.initialize_four(path)
     monkeypatch.setenv(q.ENV,str(path))
+    (tmp_path/'attribution.slot').touch()
     seen=[]
     async def first(client,symbols,*args):
         seen.extend(symbols)
@@ -457,6 +467,7 @@ async def test_queued_admission_rechecks_after_wait(tmp_path,monkeypatch,mode):
     path=tmp_path/'queue.db'
     q.initialize_four(path)
     monkeypatch.setenv(q.ENV,str(path))
+    (tmp_path/'attribution.slot').touch()
     ready=Event()
     original=q._serialized_admit
     def queued(*args):
@@ -551,6 +562,7 @@ async def test_four_staggered_rollover(tmp_path, monkeypatch, case):
     monkeypatch.setattr(q, '_now', lambda: now[0])
     path = tmp_path/'staggered.db'
     monkeypatch.setenv(q.ENV, str(path))
+    (tmp_path/'attribution.slot').touch()
     q.initialize_four(path)
     q._update(path, 100, True)
     now[0] = 1004.5

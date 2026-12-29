@@ -30,6 +30,10 @@ EGRESS_SERVICES = (
 )
 
 
+PRODUCTION_EGRESS_ENV = 'BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db'
+PRODUCTION_EGRESS_MOUNT = './data/egress123:/app/data/egress'
+
+
 def bind_egress(services):
     target = '/run/trading-budget'
     variable = 'BINANCE_EGRESS_BUDGET_DB'
@@ -37,8 +41,16 @@ def bind_egress(services):
         service = services[name]
         env = service['environment']
         mounts = service.setdefault('volumes', [])
-        if (any(x.split('=', 1)[0] in (variable, 'AI_GET_BUDGET_DB') for x in env)
-                or any(target in str(v) for v in mounts)):
+        existing = [x for x in env if x.split('=', 1)[0] in (variable, 'AI_GET_BUDGET_DB')]
+        if existing:
+            # 生产清单已绑定 ./data/egress123；生成独立共享目录候选时迁移该绑定。
+            if existing != [PRODUCTION_EGRESS_ENV]:
+                raise ValueError('ambiguous shared budget binding: ' + name)
+            if mounts.count(PRODUCTION_EGRESS_MOUNT) != 1:
+                raise ValueError('ambiguous shared budget binding: ' + name)
+            env.remove(PRODUCTION_EGRESS_ENV)
+            mounts.remove(PRODUCTION_EGRESS_MOUNT)
+        if any(target in str(v) for v in mounts):
             raise ValueError('ambiguous shared budget binding: ' + name)
         env.append(f'{variable}={target}/egress.db')
         mounts.append(dict(type='bind', source='/var/lib/trading-egress', target=target,
@@ -58,9 +70,13 @@ def candidate(original, *, shared_egress=False):
         if name == 'postgres':
             continue
         env = service.setdefault('environment', [])
-        if not isinstance(env, list) or any(item.split('=')[0] == VARIABLE for item in env):
+        if not isinstance(env, list):
             raise ValueError('unexpected portfolio binding: '+name)
-        env.append(f'{VARIABLE}={PROFILE}')
+        bound = [item for item in env if item.split('=')[0] == VARIABLE]
+        if len(bound) > 1 or (bound and bound[0] != f'{VARIABLE}={PROFILE}'):
+            raise ValueError('unexpected portfolio binding: '+name)
+        if not bound:
+            env.append(f'{VARIABLE}={PROFILE}')
         if name in ('btc-eth-strategy','btc-eth-aggressive-strategy','new-coin-strategy'):
             if any(item.split('=')[0]=='BINANCE_CLASSIC_CUTOVER_MS' for item in env):
                 raise ValueError('ambiguous classic cutover binding')
