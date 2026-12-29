@@ -17,7 +17,7 @@ import zipfile
 HOST = Path("/root/trading_system")
 # 12 月 13 日复核宿主前任。下方只读依赖单独核对，不用仓库旧版覆盖。
 AI_SOURCES = {
-    "btc_xau_inspection": "e5d27f5e33bee04209b02a4ef1827eb7183ab72a9a58eebba92da4e76faf1e52",
+    "btc_xau_inspection": "4f7626047ba067e05ca3c2d5893123a88de456bda30594fc0c35beaa3a4b11cd",
     "daily_digest": "704294a93814cecc2daac0903f771c45f686477ae44faf33da31651ae1e5c6e4",
     "digest_outbox": "372e0d90a76a66f96649b8c900b4edfa6b615f62e636385be37b4cfe26392cd9",
     "hrs_acceptance": "24e96d7bef760fd778b8a033ba022e484101852c64b42d45f31789cfe7facd4c",
