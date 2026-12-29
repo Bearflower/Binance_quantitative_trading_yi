@@ -190,3 +190,23 @@ def test_latest_reported_not_oldest_across_minute(tmp_path, monkeypatch):
     assert cost_new == 40 and rep_new == 20
     assert cost_old == 10
 
+
+
+def test_stale_reported_from_previous_minute_uses_report_bucket(tmp_path, monkeypatch):
+    """跨分钟边界最新 R 仍来自上一分钟时，按 R 自身分钟桶扣本地扣费，不重复加总。
+
+    旧实现按 now 的分钟桶求 L_le：s_R 在上一桶时 L_le=0，导致
+    estimate = 滚动本地 + 上一分钟 R（双计），整系统在每分钟开头误让路。
+    """
+    path = _make_db(tmp_path, monkeypatch, limit=1200, reserve=100)
+    monkeypatch.setattr(quota, "_now", lambda: 1265.0)
+    monkeypatch.setattr(quota.time, "time", lambda: 1265.0)
+    monkeypatch.setattr(quota.time, "monotonic", lambda: 1265.0)
+    rows = [(sec, 90, 0) for sec in range(1240, 1250)]
+    rows += [(1250, 10, 1007), (1262, 10, 0)]
+    _seed(path, rows)
+    # 正确：L_le=900（上一分钟桶内本地扣费），estimate=920+107=1027，+30=1057<=1100
+    quota._update(path, 30, False)
+    with sqlite3.connect(path) as c:
+        cost = c.execute("SELECT cost FROM usage WHERE second=1265").fetchone()[0]
+    assert cost == 30

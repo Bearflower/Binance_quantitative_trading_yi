@@ -294,9 +294,15 @@ def _update(path, cost, priority, report=0, until=0, *, check_only=False):
         # 测试 mock _now() 只改变 second 所在的单调轴，不应被误判为墙钟跳变。
         off = time.time() - time.monotonic()
         if _LAST_OFF is None or abs(off - _LAST_OFF) <= 1.0:
-            minute_start = ((now + off) // 60) * 60 - off - 1  # 保守再减 1 秒
+            # R 是交易所固定分钟桶内的已用权重快照；必须按 s_R 所在的分钟桶
+            # 扣减同桶本地扣费，不能按 now 的分钟桶扣减。跨分钟边界时最新回报
+            # 往往仍来自上一分钟（s_R < 当前分钟起点），若按当前分钟扣会得到
+            # L_le=0，把上一分钟的 R 与本地上分钟扣费重复相加，触发整系统
+            # 本地误让路（直到新请求刷新回报，形成死锁）。按 s_R 桶扣减既避免
+            # 重复累计，又保持 estimate >= max(A, R) 的安全下界。
+            report_bucket = ((s_R + off) // 60) * 60 - off - 1 if s_R else now
             L_le = sum(used for second, used, reported in rows
-                       if s_R > second >= minute_start)
+                       if s_R > second >= report_bucket)
             estimate = local + max(0, R - L_le)
         else:
             # wall clock 跳变 >1s：回退旧公式，不得下调安全性

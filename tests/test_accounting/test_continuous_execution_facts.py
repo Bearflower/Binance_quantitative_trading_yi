@@ -512,3 +512,142 @@ async def test_cursor_before_classic_cutover_uses_original_mode_rules():
                cursor('COMMISSION', left=1000, right=1200)])
     stream = ('COMMISSION', None, 500)
     assert await m._frontiers(db, 'default', 500, 5000, [stream]) == {stream: 1200}
+
+
+# ── 经典游标压缩（compact_classic_cursors）单测 ──────────────────────
+
+class FakeTransaction:
+    """模拟 asyncpg 事务：记录 start/commit/rollback 调用。"""
+    def __init__(self, conn):
+        self.conn = conn
+    async def start(self):
+        self.conn.calls.append(('tx.start', None))
+    async def commit(self):
+        self.conn.calls.append(('tx.commit', None))
+    async def rollback(self):
+        self.conn.calls.append(('tx.rollback', None))
+
+
+class FakeConn:
+    """记录 execute/fetchval/fetchrow 的 SQL 文本与参数。"""
+    def __init__(self):
+        self.calls = []
+
+    def transaction(self):
+        return FakeTransaction(self)
+
+    async def execute(self, sql, *args):
+        self.calls.append(('execute', sql, args))
+        if 'INSERT INTO' in sql:
+            return 'INSERT 0 17'
+        return 'OK'
+
+    async def fetchval(self, sql, *args):
+        self.calls.append(('fetchval', sql, args))
+        return 17
+
+    async def fetchrow(self, sql, *args):
+        self.calls.append(('fetchrow', sql, args))
+        return dict(valid_rows=1033656, intervals=17)
+
+
+class FakePool:
+    def __init__(self, conn):
+        self.conn = conn
+    @asynccontextmanager
+    async def acquire(self):
+        yield self.conn
+
+
+def _db_with_pool():
+    conn = FakeConn()
+    return SimpleNamespace(pool=FakePool(conn)), conn
+
+
+@pytest.mark.asyncio
+async def test_compact_skips_fake_db_without_pool():
+    m = module()
+    # 无 pool 的 fake DB：collect_cycle 走原逻辑，compact 安全返回不抛错。
+    db = DB([])
+    assert m._has_real_pool(db) is False
+    result = await m.compact_classic_cursors(db, 'default', cutover_ms=1000)
+    assert result == dict(applied=False, account_id='default', skipped='no_real_pool')
+
+
+@pytest.mark.asyncio
+async def test_compact_dry_run_only_previews_and_never_writes():
+    m = module()
+    db, conn = _db_with_pool()
+    result = await m.compact_classic_cursors(db, 'default', cutover_ms=1000, apply=False)
+    assert result['applied'] is False
+    assert result['valid_rows'] == 1033656 and result['intervals'] == 17
+    kinds = [c[0] for c in conn.calls]
+    assert kinds == ['fetchrow']  # 只有预览 SELECT，无 DDL/DML/事务
+    sql = conn.calls[0][1]
+    assert 'page_complete IS TRUE' in sql and "request_status = 'ok'" in sql
+    assert 'covered_until_ms >= $3' in sql
+
+
+@pytest.mark.asyncio
+async def test_compact_apply_runs_transaction_create_delete_insert():
+    m = module()
+    db, conn = _db_with_pool()
+    result = await m.compact_classic_cursors(db, 'default', cutover_ms=1000, apply=True)
+    assert result['applied'] is True and result['intervals'] == 17
+    kinds = [c[0] for c in conn.calls]
+    # 顺序：建临时表 → 统计区间 → DELETE → INSERT → 提交
+    assert kinds == ['tx.start', 'execute', 'fetchval', 'execute',
+                     'execute', 'tx.commit']
+    create_sql = conn.calls[1][1]
+    assert 'CREATE TEMP TABLE' in create_sql and 'ON COMMIT DROP' in create_sql
+    assert 'page_complete IS TRUE' in create_sql and "request_status = 'ok'" in create_sql
+    delete_sql = conn.calls[3][1]
+    assert delete_sql.startswith('DELETE FROM')
+    insert_sql = conn.calls[4][1]
+    assert insert_sql.startswith('INSERT INTO')
+    # 参数绑定：account + 两个经典来源 + cutover
+    args = conn.calls[1][2]
+    assert args[0] == 'default' and args[2] == 1000
+    assert set(args[1]) == {'fapi/userTrades', 'fapi/income'}
+
+
+@pytest.mark.asyncio
+async def test_compact_exception_rolls_back_and_is_swallowed_in_collect_tick(monkeypatch):
+    m = module()
+
+    class BrokenConn(FakeConn):
+        async def execute(self, sql, *args):
+            if 'CREATE TEMP TABLE' in sql:
+                raise OSError('compaction blew up')
+            return await super().execute(sql, *args)
+
+    conn = BrokenConn()
+    db = SimpleNamespace(pool=FakePool(conn))
+    # 直接在 collect_tick 外调用：异常向上抛（便于断言 rollback 路径）。
+    with pytest.raises(OSError, match='compaction blew up'):
+        await m.compact_classic_cursors(db, 'default', cutover_ms=1000, apply=True)
+    kinds = [c[0] for c in conn.calls]
+    assert 'tx.commit' not in kinds and 'tx.rollback' in kinds
+
+    # collect_tick 内 compaction 异常被吞成 warning，不影响 collect_cycle 结果。
+    swallowed = []
+
+    @asynccontextmanager
+    async def lock(_db, account, *, wait_seconds):
+        yield
+
+    async def cycle(exporter, _db, **kwargs):
+        return {'complete': True, 'attempts': []}
+
+    async def broken_compact(_db, account, **kwargs):
+        swallowed.append(True)
+        raise OSError('compaction blew up')
+
+    monkeypatch.setattr(m, 'collector_writer_lock', lock)
+    monkeypatch.setattr(m, 'collect_cycle', cycle)
+    monkeypatch.setattr(m, 'compact_classic_cursors', broken_compact)
+    args = SimpleNamespace(interval_seconds=30, cycle_seconds=25, stream_seconds=8,
+                           overlap_ms=60000, max_window_ms=604799999)
+    report = await m.collect_tick(db, SimpleNamespace(account_id='default'),
+                                  args, 1000, 0, {})
+    assert swallowed == [True] and report['complete'] is True

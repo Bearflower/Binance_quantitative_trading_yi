@@ -32,6 +32,94 @@ from shared.binance_account_mode import verify_trading_mode
 _CURSOR_SQL = '''SELECT source,account_id,income_type,symbol,window_start_ms,
     covered_until_ms,page_complete,request_status FROM trading.execution_fact_cursor
     WHERE account_id=$1 AND covered_until_ms >= $2'''
+
+# ── 经典游标压缩（compaction）静态 SQL 常量 ──────────────────────
+# 背景：continuous collector 每轮为每个滑动窗口插入新行，经典有效行无限累积
+# （生产已达 ~103 万行 / 17 stream）；归因与 frontier 折叠每轮全量读行，
+# 导致 DB 阶段数秒级、execution-facts 周期 23s、归因 36s 超时。
+# 方案：按 (source,account_id,income_type,symbol) 把「有效经典连续区间」
+# 等价合并为区间行——覆盖区间语义不变（保留每个真实间隔），非经典/无效行不动。
+# 临时表 pg_tmp_cursor_compact 用 ON COMMIT DROP，仅当前连接（writer lease 会话）可见。
+_COMPACT_TEMP_TABLE = 'pg_tmp_cursor_compact'
+# valid 条件与生产 dry-run 验证口径一致：经典来源 + 页完整 + 请求成功 + 覆盖到切点以后。
+_COMPACT_VALID_SQL = f'''CREATE TEMP TABLE {_COMPACT_TEMP_TABLE} ON COMMIT DROP AS
+    SELECT source, account_id, income_type, symbol, window_start_ms,
+           covered_until_ms, page_complete, request_status
+        FROM trading.execution_fact_cursor
+        WHERE account_id = $1
+          AND source = ANY($2::text[])
+          AND page_complete IS TRUE
+          AND request_status = 'ok'
+          AND covered_until_ms >= $3'''
+# 按 (source,account_id,income_type,symbol) 排序；当 window_start_ms 越过前一行
+# running max(covered_until_ms) 才开新区间（LAG 对比上一行结束位置）。
+_COMPACT_INTERVAL_SQL = f'''SELECT source, account_id, income_type, symbol,
+        MIN(window_start_ms)::bigint AS window_start_ms,
+        MAX(covered_until_ms)::bigint AS covered_until_ms,
+        TRUE AS page_complete,
+        'ok' AS request_status,
+        MAX(window_end_ms)::bigint AS window_end_ms,
+        (ARRAY_AGG(last_event_id ORDER BY window_start_ms DESC, id DESC))[1] AS last_event_id,
+        SUM(returned_count)::bigint AS returned_count,
+        NULL::text AS error_detail,
+        MAX(retry_count)::int AS retry_count,
+        now() AS last_fetched_at,
+        1::int AS schema_version
+    FROM (
+        SELECT t.source, t.account_id, t.income_type, t.symbol, t.window_start_ms,
+               t.covered_until_ms, c2.window_end_ms, c2.last_event_id,
+               c2.returned_count, c2.retry_count, c2.id,
+               SUM(CASE WHEN t.window_start_ms >
+                    MAX(t.covered_until_ms) OVER (
+                        PARTITION BY t.source, t.account_id, t.income_type, t.symbol
+                        ORDER BY t.window_start_ms, t.id
+                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+                        THEN 1 ELSE 0 END) OVER (
+                        PARTITION BY t.source, t.account_id, t.income_type, t.symbol
+                        ORDER BY t.window_start_ms, t.id
+                        ROWS UNBOUNDED PRECEDING) AS grp
+            FROM {_COMPACT_TEMP_TABLE} t
+            JOIN trading.execution_fact_cursor c2
+                ON c2.source = t.source AND c2.account_id = t.account_id
+               AND c2.income_type IS NOT DISTINCT FROM t.income_type
+               AND c2.symbol IS NOT DISTINCT FROM t.symbol
+               AND c2.window_start_ms = t.window_start_ms
+    ) grouped
+    GROUP BY source, account_id, income_type, symbol, grp'''
+# 先删该 account 的全部 valid 经典行，再插回合并行；与临时表同事务原子生效。
+_COMPACT_DELETE_SQL = f'''DELETE FROM trading.execution_fact_cursor c
+    USING {_COMPACT_TEMP_TABLE} t
+    WHERE c.source = t.source AND c.account_id = t.account_id
+      AND c.income_type IS NOT DISTINCT FROM t.income_type
+      AND c.symbol IS NOT DISTINCT FROM t.symbol
+      AND c.window_start_ms = t.window_start_ms'''
+_COMPACT_INSERT_SQL = f'''INSERT INTO trading.execution_fact_cursor
+    (source, account_id, income_type, symbol, window_start_ms, window_end_ms,
+     last_event_id, covered_until_ms, returned_count, page_complete,
+     request_status, error_detail, retry_count, last_fetched_at, schema_version)
+    SELECT source, account_id, income_type, symbol, window_start_ms, window_end_ms,
+           last_event_id, covered_until_ms, returned_count, page_complete,
+           request_status, error_detail, retry_count, last_fetched_at, schema_version
+        FROM ({_COMPACT_INTERVAL_SQL}) compacted'''
+# dry-run 预览：不建临时表、不 DELETE/INSERT，仅统计将被合并的 valid 行与区间数。
+_COMPACT_PREVIEW_SQL = f'''SELECT COUNT(*) AS valid_rows,
+        COUNT(*) FILTER (WHERE rn = 1) AS intervals
+    FROM (
+        SELECT ROW_NUMBER() OVER (
+                   PARTITION BY source, account_id, income_type, symbol
+                   ORDER BY window_start_ms, id) AS rn,
+               window_start_ms,
+               MAX(covered_until_ms) OVER (
+                   PARTITION BY source, account_id, income_type, symbol
+                   ORDER BY window_start_ms, id
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prev_end
+            FROM trading.execution_fact_cursor
+            WHERE account_id = $1
+              AND source = ANY($2::text[])
+              AND page_complete IS TRUE
+              AND request_status = 'ok'
+              AND covered_until_ms >= $3
+    ) ordered'''
 _INCOME_SYMBOL_SQL = """SELECT DISTINCT symbol FROM trading.execution_fact_income
     WHERE account_id=$1 AND event_time_utc >= $2 AND event_time_utc <= $3"""
 _FILL_SYMBOL_SQL = """SELECT DISTINCT symbol FROM trading.execution_fact_fill
@@ -224,6 +312,62 @@ def collection_failure(account, exc, now_ms, path, streak):
     return report
 
 
+def _has_real_pool(db):
+    """仅当 db 持有真实 asyncpg pool（acquire 可用）才执行 compaction。
+
+    测试 fake DB / 只读壳 / 无 pool 场景直接安全返回 False，不抛错。
+    """
+    pool = getattr(db, 'pool', None)
+    acquire = getattr(pool, 'acquire', None)
+    return callable(acquire)
+
+
+async def compact_classic_cursors(db, account_id, *, cutover_ms=None,
+                                  sources=None, apply=True, logger=None):
+    """合并该 account 的有效经典游标连续区间，阻止游标表无限增长。
+
+    - db 无真实 asyncpg pool 能力（如测试 fake）时直接安全返回，不抛错。
+    - 单个事务内：建 valid 临时表（ON COMMIT DROP，仅当前连接可见）→
+      DELETE 该 account 全部 valid 经典行 → INSERT 合并区间行；
+      非经典 / 无效行原样保留，覆盖区间语义不变。
+    - apply=False 时只跑 dry-run 预览统计（valid 行数 / 区间数），绝不写库。
+    - cutover_ms 缺省取 account_cutover_ms(account_id)（valid 条件下界）。
+    返回 dict：applied / account_id / valid_rows / intervals / source。
+    """
+    if not _has_real_pool(db):
+        return dict(applied=False, account_id=account_id, skipped='no_real_pool')
+    sources = sources or [FILL_SOURCES[1], INCOME_SOURCES[1]]
+    if cutover_ms is None:
+        cutover_ms = account_cutover_ms(account_id)
+    if cutover_ms is None:
+        return dict(applied=False, account_id=account_id, skipped='no_cutover')
+    log = logger.warning if logger is not None else (lambda msg: None)
+    pool = db.pool
+    if not apply:
+        # 只读预览：单条 SELECT 出 valid 行与合并区间数，绝不写库。
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(_COMPACT_PREVIEW_SQL, account_id, sources, cutover_ms)
+        return dict(applied=False, account_id=account_id,
+                    valid_rows=int(row['valid_rows']), intervals=int(row['intervals']))
+    async with pool.acquire() as conn:
+        tx = conn.transaction()
+        await tx.start()
+        try:
+            await conn.execute(_COMPACT_VALID_SQL, account_id, sources, cutover_ms)
+            intervals = await conn.fetchval(
+                f'SELECT COUNT(*) FROM ({_COMPACT_INTERVAL_SQL}) compacted')
+            await conn.execute(_COMPACT_DELETE_SQL)
+            inserted = await conn.execute(_COMPACT_INSERT_SQL)
+            await tx.commit()
+        except BaseException:
+            await tx.rollback()
+            raise
+    log(f'compact_classic_cursors applied account={account_id} intervals={intervals} '
+        f'inserted={inserted}')
+    return dict(applied=True, account_id=account_id, intervals=intervals,
+                inserted=inserted)
+
+
 async def collect_tick(db, exporter, args, cutover, rotation, limits):
     """Wait at most one monthly writer pass. Never reserve API weight while waiting."""
     from shared.egress_budget import continuous_facts
@@ -240,6 +384,16 @@ async def collect_tick(db, exporter, args, cutover, rotation, limits):
                 overlap_ms=args.overlap_ms, max_window_ms=args.max_window_ms, rotation=rotation,
                 cycle_seconds=args.cycle_seconds, stream_seconds=args.stream_seconds,
                 window_limits=limits), timeout=args.cycle_seconds)
+        # 同一 writer lease 会话内、collect_cycle 成功后做经典游标压缩：
+        # 与正在运行的采集同连接同锁，不交错；compaction 异常只记 warning，
+        # 绝不掩盖本轮 report / health。
+        try:
+            await compact_classic_cursors(db, account, cutover_ms=cutover)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning(
+                'compact_classic_cursors_failed account=%s error=%s', account,
+                type(exc).__name__)
     report['writer_wait_ms'] = waited
     return report
 
