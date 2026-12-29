@@ -2305,6 +2305,17 @@
           "function_owner": "trading_migration_admin"
         }
       ]
+    },
+    {
+      "schema": "trading",
+      "name": "monthly_settlement_receipt",
+      "kind": "table",
+      "owner": "trading_migration_admin",
+      "grants": {
+        "trading_user": "append"
+      },
+      "required": false,
+      "optional_reason": "AI Tuner 月度结算回执表（由主机月度事实任务按需建表）；对象存在时仍完整检查权限。"
     }
   ],
   "bootstrap_identity": {
