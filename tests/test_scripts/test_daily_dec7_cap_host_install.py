@@ -25,7 +25,7 @@ def fixture(tmp_path):
     old.mkdir(); bundle.mkdir(); state.mkdir()
     for path in SCRIPTS:
         for folder, content in ((old, 'OLD = True\n'), (bundle, 'NEW = True\n')):
-            target = folder/path; target.parent.mkdir(exist_ok=True); target.write_text(content)
+            target = folder/path; target.parent.mkdir(exist_ok=True); target.write_text(content); target.chmod(0o644)
     contract = old/'strategies/hrs/entry_protocol_contract.py'
     contract.parent.mkdir(parents=True); contract.write_text('PRODUCTION_EXCLUSIVE = True\n')
     contract.chmod(0o640)

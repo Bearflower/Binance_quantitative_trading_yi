@@ -1,0 +1,151 @@
+--- a/links15.py
++++ b/links15.py
+@@ -107,20 +107,24 @@
+ 
+ 
+ def read(root, k, start, end):
++    return dict(iter_days(root, k, start, end))
++
++
++def iter_days(root, k, start, end):
+     f = root / FILE
+     if not f.exists():
+-        return {}
+-    result = {}
++        return
+     with closing(sqlite3.connect(f.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+-        for day, sha, body in db.execute(
++        # 在一次查询中取得一致的原始报文，释放读锁后再逐日解码。
++        rows = db.execute(
+             "SELECT day,sha,body FROM days WHERE shop=? AND day BETWEEN ? AND ? ORDER BY day",
+             (k, start.isoformat(), end.isoformat()),
+-        ):
+-            p = json.loads(body)
+-            require(digest(p) == sha and p["store"] == k and p["day"] == day)
+-            validate(p, {k})
+-            result[day] = p
+-    return result
++        ).fetchall()
++    for day, sha, body in rows:
++        p = json.loads(body)
++        require(digest(p) == sha and p["store"] == k and p["day"] == day)
++        validate(p, {k})
++        yield day, p
+ 
+ 
+ def money(v):
+@@ -129,7 +133,21 @@
+ 
+ def overlay(root, k, q, e, t, now):
+     end = min(q.end, now.astimezone(ZONE).date() - timedelta(days=1))
+-    days = read(root, k, q.start, end)
++    days = {}
++    sums = defaultdict(lambda: [0, 0, Decimal(0), Decimal(0), 0])
++    groups = defaultdict(dict)
++    places = defaultdict(dict)
++    for day, p in iter_days(root, k, q.start, end):
++        require(day not in days)
++        days[day] = money(p["home"][2])
++        for g in p["groups"]:
++            for item, v in g["items"].items():
++                row = [v[0], v[1], money(v[2]), money(v[3]), v[4]]
++                sums[item] = [x + y for x, y in zip(sums[item], row, strict=True)]
++                if g["kind"] == "mpd":
++                    groups[item][g["id"]] = g["name"]
++                elif any(v):
++                    places[item][g["kind"]] = True
+     if q.end < START:
+         return e, t
+     historic = []
+@@ -165,18 +183,6 @@
+             expected_days=expected,
+             reasons=["商品日报部分成功，未覆盖整个区间"],
+         )
+-    sums = defaultdict(lambda: [0, 0, Decimal(0), Decimal(0), 0])
+-    groups = defaultdict(dict)
+-    places = defaultdict(dict)
+-    for p in days.values():
+-        for g in p["groups"]:
+-            for item, v in g["items"].items():
+-                row = [v[0], v[1], money(v[2]), money(v[3]), v[4]]
+-                sums[item] = [x + y for x, y in zip(sums[item], row, strict=True)]
+-                if g["kind"] == "mpd":
+-                    groups[item][g["id"]] = g["name"]
+-                elif any(v):
+-                    places[item][g["kind"]] = True
+     for row, observed, meta in historic:
+         for r in row["items"]:
+             item = r["item_id"]
+@@ -202,7 +208,7 @@
+         dict(item_id=i, spend_thb=v[2], gmv_thb=v[3], conversions=v[4], status="known")
+         for i, v in sums.items()
+     ]
+-    amount = sum(money(p["home"][2]) for p in days.values()) + sum(
++    amount = sum(days.values()) + sum(
+         Decimal(row["total_spend_thb"]) for row, _, _ in historic
+     )
+     spend = dict(
+@@ -281,7 +287,7 @@
+ def fragments(root,k,q):
+     from html import escape
+     if not (root/PART).exists() or q.sku or q.category not in ("","all"):return ""
+-    done=read(root,k,q.start,q.end)
++    done={day for day, _ in iter_days(root,k,q.start,q.end)}
+     rows=defaultdict(lambda:[0]*5)
+     covered=expected=0
+     with closing(sqlite3.connect((root/PART).resolve().as_uri()+"?mode=ro",uri=True)) as db:
+--- a/service.py
++++ b/service.py
+@@ -41,14 +41,41 @@
+  return fragments(root,k,replace(q,start=max(start,q.start)))
+ live.fragments=partial
+ 
++from concurrent.futures import Future
++from threading import Lock
++_guard=Lock()
++_pending=None
++
++def snapshot(path):
++ # 只合并同时在途、输入完全相同的公开报表。完成即移除，不缓存后续请求。
++ global _pending
++ with _guard:
++  owner=_pending is None
++  if owner:_pending=Future()
++  pending=_pending
++ if owner:
++  try:
++   reports=render()
++  except BaseException as exc:
++   with _guard:_pending=None
++   pending.set_exception(exc)
++   raise
++  else:
++   with _guard:_pending=None
++   pending.set_result(reports)
++ return pending.result()[path]
++
+ def render():
+  facts=read('facts.json');raw=read('rawTotals.json');seasons=read('seasons.json')
+  for k,d in facts.items():
+   latest=datetime.now(live.ZONE).date()-timedelta(days=1)
+-  for day,p in live.read(V,k,start,latest).items():
++  blocked=False
++  for day,p in live.iter_days(V,k,start,latest):
++   if blocked:continue
+    if day!=str(date.fromisoformat(d['health']['bounds'][1])+timedelta(days=1)):
+     d['health']['gaps']=[str(date.fromisoformat(d['health']['bounds'][1])+timedelta(days=1))]
+-    break
++    blocked=True
++    continue
+    rows=[];season=seasons[k];ids=set().union(*(e['links'] for e in season['events'].values()))
+    ads=season['ads'][day]={}
+    for g in p['groups']:
+@@ -81,7 +108,7 @@
+     if k not in stores or not date(2026,11,1)<=date.fromisoformat(a)<=date.fromisoformat(b)<datetime.now(live.ZONE).date():raise ValueError
+    except (KeyError,ValueError):return self.send_error(400)
+    data=profit(k,a,b)
+-  else:data=render()[url.path]
++  else:data=snapshot(url.path)
+   payload=json.dumps(data,default=float,allow_nan=False,ensure_ascii=False).encode()
+  elif url.path in ('/store-analysis','/business','/campaigns','/analysis','/reviews'):return old(self)
+  else:return self.send_error(404)

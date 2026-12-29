@@ -700,6 +700,23 @@ def publish_or_send(webhook, report, *, status, summary):
     send_report(webhook, report)
 
 
+def shadow_age_issue(shadow, now):
+    """晨检只认至少覆盖昨日 10:05 的快照，不改变资金审批和月度计算。"""
+    if not shadow:
+        return "未读到 AI Tuner 月度影子核验证据"
+    try:
+        value = datetime.fromisoformat(shadow["as_of"])
+        if value.tzinfo is None or value > now:
+            raise ValueError("无时区或晚于核验时刻")
+        stamp = value.astimezone(BEIJING)
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return "AI Tuner 月度影子核验时间无效"
+    last = (now.astimezone(BEIJING)-timedelta(days=1)).replace(hour=10, minute=5, second=0, microsecond=0)
+    if stamp < last:
+        return f"AI Tuner 月度影子核验过期，最后生成于 {stamp:%Y-%m-%d %H:%M} 北京时间"
+    return None
+
+
 def run_daily(args):
     now = datetime.now(BEIJING)
     state = json.loads(args.state.read_text()) if args.state.exists() else {}
@@ -712,6 +729,8 @@ def run_daily(args):
         now, reconciliations, journal_has_entries=hrs_journal
     )
     shadow = read_shadow()
+    shadow_issue = shadow_age_issue(shadow, now)
+    # 保留历史受阻记录与既有分配写入的核对，仅在本期状态中拒绝过期预览。
     inputs = {"since": since.isoformat(), "samples": samples, "shadow": shadow,
               "allocation_hash": state.get("allocation_hash")}
     result = subprocess.run(
@@ -732,10 +751,13 @@ def run_daily(args):
              data["monthly"] or "月度分配记录无变化。"]
     if shadow:
         shadow_signature = digest({k: v for k, v in shadow.items() if k != "as_of"})
+        if shadow_issue:
+            lines.append("以下仅为历史影子结果，不代表本期状态。")
         lines.extend(allocation_shadow_lines(shadow))
     else:
         shadow_signature = None
-        issues.append("未读到 AI Tuner 月度影子核验证据")
+    if shadow_issue:
+        issues.append(shadow_issue)
     evidence_now = datetime.now(BEIJING)
     entry_status = entry_gate_status(data.get("equity_gate"), evidence_now)
     lines.extend(hrs_entry_gate_lines(data.get("equity_gate"), evidence_now))
@@ -754,7 +776,7 @@ def run_daily(args):
     new_samples = [sample for sample in data["samples"] if digest(sample) not in previous_samples]
     lines.extend(new_samples[:8] or ["未发现新增指定场景候选。"])
     lines.insert(1, report_conclusion(
-        len(issues), len(new_samples), data["monthly"], shadow.get("status") if shadow else None,
+        len(issues), len(new_samples), data["monthly"], shadow.get("status") if not shadow_issue else None,
         entry_status
     ))
     report = "\n".join(lines)

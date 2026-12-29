@@ -19,7 +19,6 @@ except ImportError:
 
 ROOT = Path("/root/trading_system")
 STORE = ROOT / "research/hrs-mode-observer/observations/receipts.sqlite"
-OBSERVER = "trading_system-hrs-research-observer"
 
 
 def output(args, timeout=20, *, input_text=None):
@@ -353,13 +352,17 @@ def canonical_modes(metadata, canonical, now):
 
 
 # Read only scan identities. Outcomes and holdout returns are outside this query.
-SCAN_PROBE = """
+SCAN_PROBE = report_process_security_code() + """
 import asyncio, datetime as dt, json, os, sys
 import asyncpg
 async def main():
+    if os.environ.get('TRADE_ACCOUNT_ID', 'default') != 'default':
+        raise ValueError('unexpected report account')
     db = await asyncpg.connect(os.environ['DATABASE_URL'], timeout=5, command_timeout=5)
     try:
         async with db.transaction(readonly=True, isolation='repeatable_read'):
+            if await db.fetchval('SELECT current_user') != 'hrs_acceptance_reader':
+                raise ValueError('unexpected report role')
             rows = {}
             for date in sys.argv[1:]:
                 start = dt.datetime.fromisoformat(date + 'T00:00:00+08:00')
@@ -376,17 +379,44 @@ asyncio.run(main())
 """
 
 
+def _scan_runtime():
+    live = inspect_instance(LIVE_STRATEGY_RUNTIME)
+    image = live['Image']
+    images = json.loads(output(['docker', 'image', 'inspect', image]))
+    if not live['State']['Running'] or len(images) != 1 or images[0]['Id'] != image:
+        raise ValueError('首扫描镜像身份不符')
+    reader = inspect_instance(REPORT_RUNTIME)
+    verify_report_runtime(reader, report_image_environment(images[0]['Config']['Env']), image)
+    return reader['Id'], reader['State']['StartedAt'], image, live['Id'], live['State']['StartedAt']
+
+
+def _read_boundary_scans(dates):
+    before = _scan_runtime()
+    actual = output(['docker', 'exec', before[0], '/usr/bin/sha256sum', REPORT_PYTHON])
+    if actual.split() != [REPORT_PYTHON_SHA256, REPORT_PYTHON]:
+        raise ValueError('首扫描解释器不符')
+    rows = json.loads(output(['docker', 'exec', '--user', '65532:65532', before[0],
+                              REPORT_PYTHON, '-I', '-B', '-c', SCAN_PROBE, *dates], timeout=30))
+    if _scan_runtime() != before or not isinstance(rows, dict) or set(rows) != set(dates):
+        raise ValueError('首扫描查询期间容器身份或窗口变化')
+    return rows
+
+
 def boundary_scans(now):
     day = now.astimezone(digest_outbox.TZ).date().isoformat()
     dates = [d for d in ("2026-11-24", "2026-12-01", "2027-01-01", "2027-02-01") if d <= day]
     if not dates:
         return "P1 固定边界 · 首个研究窗口尚未开始。", []
-    rows = json.loads(output(["docker", "exec", OBSERVER, "python", "-c", SCAN_PROBE, *dates], timeout=30))
+    rows = _read_boundary_scans(dates)
     values, warnings = [], []
     for date in dates:
-        if rows[date]:
+        if rows[date] is not None:
             stamp, run_id = rows[date]
-            clock = dt.datetime.fromisoformat(stamp).astimezone(digest_outbox.TZ)
+            ts = dt.datetime.fromisoformat(stamp)
+            start = dt.datetime.fromisoformat(date + "T00:00:00+08:00")
+            if not ts.tzinfo or not start <= ts <= min(now, start + dt.timedelta(hours=1)) or not run_id:
+                raise ValueError('固定首扫描时间或身份不符')
+            clock = ts.astimezone(digest_outbox.TZ)
             values.append(f"{date} {clock:%H:%M:%S}（{run_id}）")
         else:
             warnings.append(f"{date} 容差内缺首扫描")

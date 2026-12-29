@@ -182,13 +182,13 @@ def test_event_recovery_requires_fresh_capture_and_resolved_history():
     for at in [180000,240000]:
         state,events=advance_events(state,dict(base,status='VERIFIED'),at)
         assert events==[]
-    state,events=advance_events(state,dict(status='VERIFIED'),300000);assert events==[]
-    state,events=advance_events(state,dict(status='VERIFIED'),360000)
+    state,events=advance_events(state,fresh(300000),300000);assert events==[]
+    state,events=advance_events(state,fresh(360000),360000)
     assert len(events)==1 and events[0]['kind']=='recovery'
-    state,again=advance_events(state,dict(status='VERIFIED'),420000)
+    state,again=advance_events(state,fresh(420000),420000)
     assert again[0]['incident_id']==events[0]['incident_id']
     state=delivered_event(state,again[0],420000)
-    state,events=advance_events(state,dict(status='VERIFIED'),480000);assert events==[]
+    state,events=advance_events(state,fresh(480000),480000);assert events==[]
 
 
 def test_v1_delivered_gap_migrates_without_duplicate_fault():
@@ -313,7 +313,7 @@ def lifecycle_step(state, summary, stamp, version, acknowledge=True):
 
 
 def fresh(stamp,account='default'):
-    return dict(status='VERIFIED',as_of_ms=stamp,account_id=account)
+    return dict(status='VERIFIED',as_of_ms=stamp,account_id=account,budget_id='budget')
 
 
 def active_transient(version):
@@ -390,8 +390,9 @@ def test_undelivered_transient_fault_never_emits_recovery(version):
     for at in (0,60000,120000):state,events=lifecycle_step(state,gap(),at,version,False)
     assert events==['fault']
     for at in range(180000,1200001,60000):
-        state,events=lifecycle_step(state,fresh(at),at,version)
-        assert events==[]
+        state,events=lifecycle_step(state,fresh(at),at,version,False)
+        # v2 持续补发未确认的原故障，任何版本都不能凭空恢复。
+        assert events == ([] if version == 1 else ['fault'])
 
 
 @pytest.mark.parametrize('version',[1,2])

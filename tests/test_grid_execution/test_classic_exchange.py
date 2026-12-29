@@ -47,7 +47,7 @@ async def test_classic_rest_order_lifecycle(exchange):
     writes = exchange.client._request_once
     reads = exchange.client._request
     reads.side_effect = [{}, {}, [], [], {}, {"algoStatus": "NEW", "clientAlgoId": "sl"}]
-    writes.side_effect = [{}, {}, {}, {"code": "200", "clientAlgoId": "sl"}]
+    writes.side_effect = [{"orderId": 1}, {"orderId": 2}, {"algoId": 3}, {"code": "200", "clientAlgoId": "sl"}]
     await exchange.place_limit("BUY", Decimal("0.1"), Decimal(2000), "limit")
     await exchange.close_position("SELL", Decimal("0.1"), "close")
     await exchange.place_stop("SELL", Decimal(1800), "sl")

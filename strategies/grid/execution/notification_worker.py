@@ -219,6 +219,27 @@ class NotificationWorker:
         return delivered
 
 
+async def poll_notifications(worker, heartbeat, sleep=asyncio.sleep):
+    deferred = 0
+    while True:
+        try:
+            await worker.run_once()
+            write_heartbeat(heartbeat, "ok")
+            if deferred:
+                logger.info("grid notification resumed after %d deferred cycles", deferred)
+            deferred = 0
+        except GridObserverDeferred:
+            # 60 秒整会反复落在同一分钟限额窗口末尾。只延后，不缩短交易所退避。
+            deferred += 1
+            logger.info("grid notification deferred cycles=%d retry_seconds=67", deferred)
+            await sleep(67)
+            continue
+        except Exception:
+            write_heartbeat(heartbeat, "error")
+            logger.exception("grid notification cycle failed")
+        await sleep(5)
+
+
 async def main():
     env = dict(os.environ, GRID_EXECUTION_MODE="live")
     if not env.get("FEISHU_WEBHOOK_GRID"):
@@ -234,17 +255,7 @@ async def main():
         identity = await exchange.journal_identity()
         verify_execution_identity(execution_path, identity)
         bind_notices(worker.notices, identity)
-        while True:
-            try:
-                await worker.run_once()
-                write_heartbeat(heartbeat, "ok")
-            except GridObserverDeferred as exc:
-                logger.info("grid notification fetch deferred: %s", exc)
-                await asyncio.sleep(55)
-            except Exception:
-                write_heartbeat(heartbeat, "error")
-                logger.exception("grid notification cycle failed")
-            await asyncio.sleep(5)
+        await poll_notifications(worker, heartbeat)
     finally:
         worker.close()
         await exchange.close()

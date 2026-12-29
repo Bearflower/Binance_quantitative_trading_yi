@@ -114,9 +114,12 @@ async def read_monthly_economic_report(
     owners = [dict(row) for row in await db.fetch_all(
         _OWNER_SQL, account_id, order_ids, symbols,
     )]
-    cursors = [dict(row) for row in await db.fetch_all(
-        _CURSOR_SQL, account_id, start_ms, end_ms,
-    )]
+    if callable(getattr(type(db), 'fetch_report_cursors', None)):
+        cursors = await db.fetch_report_cursors(_CURSOR_SQL, account_id, start_ms, end_ms)
+    else:
+        cursors = [dict(row) for row in await db.fetch_all(
+            _CURSOR_SQL, account_id, start_ms, end_ms,
+        )]
     overrides = []
     if include_reviewed_overrides:
         tran_ids = sorted({int(row["tran_id"]) for row in incomes})

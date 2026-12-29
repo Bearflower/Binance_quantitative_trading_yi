@@ -53,3 +53,13 @@ def test_boundary_retry_is_warning_but_unknown_or_final_failures_remain_errors(l
 ])
 def test_execution_facts_complete_cycle_is_info_only_when_healthy(line, expected):
     assert severity(line) == expected
+
+
+@pytest.mark.parametrize("attempts", [
+    [{"error_count":1}], [{"error_type":"TimeoutError"}], [{"complete":False}],
+    [{"error_count":False}], None, [None],
+])
+def test_contradictory_execution_facts_report_is_not_healthy(attempts):
+    import json
+    assert severity(json.dumps(dict(complete=True, common_covered_until_ms=123,
+                                    attempts=attempts))) == "error"

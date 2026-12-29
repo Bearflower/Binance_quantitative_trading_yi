@@ -336,3 +336,17 @@ class TestR8QuantityTruncatesToZero:
         assert order is None, "quantity 截断为 0 时应拒开"
         assert "精度截断" in reason, f"拒开原因应包含精度截断，实际 '{reason}'"
         assert exe._release_claim_quietly.await_count >= 1, "拒开必须释放 claim"
+
+
+@pytest.mark.asyncio
+async def test_unknown_submission_does_not_release_existing_claim():
+    from shared.binance_api import UnknownOrderResultError
+    exe = make_minimal_executor({})
+    exe._resolve_open_margin_budget.return_value = Decimal('1'), ''
+    exe._place_short_order.side_effect = UnknownOrderResultError(
+        'POST','/fapi/v1/order',symbol='TESTUSDT',client_order_id='pending-test')
+    order, reason = await exe.execute_short(symbol='TESTUSDT',score_result={'total_score':8.5},
+                                            current_price=100.0)
+    assert order is None and '待核对' in reason
+    exe._place_short_order.assert_awaited_once()
+    exe._release_claim_quietly.assert_not_awaited()

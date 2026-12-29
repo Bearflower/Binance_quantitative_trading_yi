@@ -12,8 +12,11 @@ import pytest
 from ai_tuner.allocation.allocation_calculator import AllocationEntry,AllocationResult
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('approval',['approved','revoked','automatic_false','stale_risk','not_due'])
+@pytest.mark.parametrize('approval',['approved','revoked','automatic_false','stale_risk','not_due','retired'])
 async def test_production_disabled_legacy_config_uses_only_approved_classic_monthly_route(monkeypatch,approval):
+    if approval=='retired':
+        monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+        monkeypatch.setenv('BINANCE_ACCOUNT_MODE','classic')
     from ai_tuner import main
     import ai_tuner.allocation.monthly_job as monthly
     class Clock(datetime):
@@ -59,6 +62,18 @@ async def test_production_disabled_legacy_config_uses_only_approved_classic_mont
         await app.initialize()
         assert app.config['capital_allocation']['enabled'] is False
         assert app.config['capital_allocation']['mode']=='shadow_only'
+        if approval=='retired':
+            assert app.monthly_job is None and app.daily_refresher is None
+            assert app.scheduler.get_job('daily_allocation_refresh') is None
+            assert app._find_strategy_cfg('hrs') is None
+            assert app.config['reduced_trial']['strategies']==['btc_eth_aggressive']
+            assert set(app.config['capital_allocation']['participating_strategies'])=={'btc_eth','btc_eth_aggressive','new_coin'}
+            assert app.evidence_jobs is jobs
+            await app.scheduler.get_job('monthly_allocation').func()
+            jobs.sample_risk.assert_not_awaited()
+            publish.assert_not_awaited()
+            return
+        assert app.scheduler.get_job('daily_allocation_refresh') is not None
         assert isinstance(app.monthly_job,monthly.MonthlyAllocationJob)
         assert app.monthly_job.account_risk_provider is jobs.sample_risk
         scheduled=app.scheduler.get_job('monthly_allocation')
@@ -93,3 +108,37 @@ async def test_legacy_disabled_flag_still_blocks_without_classic_authority(monke
     assert await job.run_monthly_allocation() is None
     job._get_actual_balance.assert_not_awaited()
     job.config_updater.update_all.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('month,day,due', [(12,1,False),(1,1,True),(1,3,True),(1,4,False),(2,1,False)])
+async def test_monthly_retirement_window_never_calls_publisher(monkeypatch,month,day,due):
+    from ai_tuner import main
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return cls(2026 if month==12 else 2027,month,day,1,30,tzinfo=timezone.utc).astimezone(tz)
+    monkeypatch.setattr(main,'datetime',Clock)
+    app=SimpleNamespace(evidence_jobs=SimpleNamespace(run_allocation_shadow=AsyncMock()),
+                        monthly_job=SimpleNamespace(run_monthly_allocation=AsyncMock()))
+    await main.StratTuneAI._scheduled_allocation(app)
+    app.monthly_job.run_monthly_allocation.assert_not_awaited()
+    if due:
+        app.evidence_jobs.run_allocation_shadow.assert_awaited_once_with(now=Clock.now(main.CST))
+    else:
+        app.evidence_jobs.run_allocation_shadow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode',[None,'pm'])
+async def test_four_tuner_requires_classic_before_io(monkeypatch, mode):
+    from ai_tuner import main
+    for name in ('BINANCE_ACCOUNT_MODE','BINANCE_USE_PM','USE_UNIFIED_ACCOUNT'):
+        monkeypatch.delenv(name,raising=False)
+    if mode:
+        monkeypatch.setenv('BINANCE_ACCOUNT_MODE',mode)
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    monkeypatch.setattr(main,'DatabaseManager',lambda **kw:pytest.fail('unexpected DB access'))
+    with pytest.raises(ValueError,match='classic'):
+        await main.StratTuneAI().initialize()

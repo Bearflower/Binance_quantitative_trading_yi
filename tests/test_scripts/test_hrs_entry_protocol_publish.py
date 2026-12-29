@@ -55,14 +55,28 @@ class DB:
         self.calls.append(('copy', sql))
         # 观察快照：只有 capture_boundary facts，且没有 boots/transports 分支
         is_observation = "entry_protocol_boot_claim" not in sql and "transports" not in sql
-        yield '__meta__', {'observed_at': self.now}
+        events = self.runtime.get('events', [])
+        meta = dict(observed_at=self.now)
+        if is_observation:
+            latest = {}
+            other = []
+            for event in events:
+                if event['kind'] != 'observed':
+                    other.append(event)
+                else:
+                    key = (event['slot_id'], event['generation'])
+                    if key not in latest or (event['event_time'], event['id']) > (latest[key]['event_time'], latest[key]['id']):
+                        latest[key] = event
+            meta.update(event_count=len(events), non_observed=len(other), observed_groups=len(latest))
+            events = other + list(latest.values())
+        yield '__meta__', meta
         if is_observation:
             facts_pool = [f for f in self.facts if f['kind'] == 'capture_boundary' and f['account_id'] == 'default']
             for f in facts_pool:
                 yield 'facts', copy.deepcopy(f)
             for row in self.runtime.get('admissions', []):
                 yield 'admissions', copy.deepcopy(row)
-            for row in self.runtime.get('events', []):
+            for row in events:
                 yield 'events', copy.deepcopy(row)
         else:
             facts_pool = self.facts
@@ -72,7 +86,7 @@ class DB:
                 yield 'admissions', copy.deepcopy(row)
             for row in self.runtime.get('boots', []):
                 yield 'boots', copy.deepcopy(row)
-            for row in self.runtime.get('events', []):
+            for row in events:
                 yield 'events', copy.deepcopy(row)
             for row in self.runtime.get('transports', []):
                 yield 'transports', copy.deepcopy(row)
@@ -288,6 +302,17 @@ def test_deleted_runtime_without_terminal_stop_is_still_denied():
     assert any("E'missing'" in sql for kind,sql in db.calls if kind=='execute')
 
 
+def test_continuity_gap_is_transient_and_next_observation_recovers():
+    """一次 continuity_gap 不应永久阻断；gap 事件时间参与 last_seen 计算。"""
+    m=module();f,r,d=stopped_predecessor_fixture();db=DB(f,r)
+    a=r['admissions'][-1]
+    r['events'].append(dict(account_id='default',slot_id=a['slot_id'],generation=a['generation'],
+        kind='continuity_gap',event_time=db.now,observed_at=db.now,event_key='e'*64,
+        payload=dict(container_id=a['container_id'],runtime_metadata=d,end_ms=m._ms(db.now),start_ms=m._ms(a['admitted_at']))))
+    assert m._observe(db,Host([d]),dict(runtime=r,observed_at=db.now),f[0],'default',120000) is None
+    assert any("E'observed'" in sql for kind,sql in db.calls if kind=='execute')
+
+
 # --- 受控删除证据例外：publish 侧认可 deleted_predecessors ---
 
 
@@ -494,10 +519,10 @@ def test_observation_fence_does_not_load_unrelated_intents_or_certificate_prefix
     assert "kind='capture_boundary'" in observation[0]
     for unused in ("'intent'","'legacy_intent'","'intent_state'","'protocol_window'",'entry_protocol_boot_claim','entry_protocol_transport_receipt'):
         assert unused not in observation[0]
-    # Observation still receives ALL immutable lifecycle rows, not a latest-row
-    # summary that could hide a forged stop or later contrary live evidence.
+    # 停机与间断原行全部保留，存活按事件时刻取每代最新一条，原始总数仍受围栏保护。
     assert 'entry_protocol_runtime_event' in observation[0]
-    assert 'LIMIT' not in observation[0] and 'DISTINCT' not in observation[0]
+    assert 'LIMIT' not in observation[0] and "kind <> 'observed'" in observation[0]
+    assert 'DISTINCT ON (slot_id,generation)' in observation[0] and 'event_time DESC,id DESC' in observation[0]
     # 输入快照：5 类 facts 白名单 + boots + transports
     snapshot=[sql for sql in copies if "TO STDOUT" in sql and 'entry_protocol_boot_claim' in sql]
     assert len(snapshot)==1
@@ -1092,3 +1117,74 @@ def test_profile_rearm_cross_version_predecessor_with_same_epoch_passes():
     second['payload']['profile_hash'] = profile_digest(second['payload'])
     result = m._profile([cross_pred, second], 'default', 10)
     assert result['id'] == 10
+
+
+def test_release_observation_before_full_snapshot_and_block_on_limit(monkeypatch):
+    import weakref
+    m = module()
+    f, r, d = fixture()
+    db = DB(f, r)
+    original = m._observation_snapshot
+    refs = []
+    class Rows(list):
+        pass
+    def observation(*args):
+        first = original(*args)
+        first['facts'] = Rows(first['facts'])
+        refs.append(weakref.ref(first['facts']))
+        return first
+    def full(*args):
+        assert refs[0]() is None
+        raise m.CopyLimitError('copy rows limit exceeded')
+    monkeypatch.setattr(m, '_observation_snapshot', observation)
+    monkeypatch.setattr(m, '_snapshot', full)
+    assert run(m, db, d) == dict(status='BLOCKED_DATA', reason='snapshot_input_limit_exceeded')
+    assert not any(k == 'execute' and "'protocol_window'" in sql for k, sql in db.calls)
+
+
+@pytest.mark.parametrize('change',[dict(healthy=False),dict(guard_files={}),dict(running=False)])
+def test_bad_gap_remains_negative_through_first_good_observation(monkeypatch,change):
+    m=module()
+    facts,runtime,desc=fixture()
+    db=DB(facts,runtime)
+    def record(session,account,a,kind,now,*,start_ms=None,runtime=None):
+        payload=dict(container_id=a['container_id'],runtime_metadata=runtime)
+        if start_ms is not None:
+            payload.update(start_ms=start_ms,end_ms=m._ms(now))
+        events=session.runtime['events']
+        events.append(dict(events[0],id=len(events)+1,kind=kind,event_time=now,observed_at=now,
+                           payload=payload,event_key=f'{len(events)+1:064x}'))
+    monkeypatch.setattr(m,'_event',record)
+    for minute in (4,5,6):
+        db.now=f'2026-01-01T00:0{minute}:00+00:00'
+        probe=dict(desc,observed_at=db.now)
+        if minute==4:
+            probe.update(change)
+        m._observe(db,Host([probe]),dict(runtime=runtime,observed_at=db.now),facts[0],'default',120000)
+    db.now='2026-01-01T00:07:00+00:00'
+    def publish(start,end):
+        return m.publish(db,Host([desc]),account_id='default',start_ms=start,end_ms=end,
+                         clock=lambda:datetime.fromisoformat(db.now))
+    # 失败点后一毫秒至首次恢复前一毫秒，不能得到显式窗口证书。
+    assert publish(1767225840001,1767225899999)['status']=='BLOCKED_DATA'
+    assert [e['kind'] for e in runtime['events'][1:4]]==['continuity_gap','continuity_gap','observed']
+    assert runtime['events'][2]['payload']['end_ms']==1767225900000
+    db.now='2026-01-01T00:08:00+00:00'
+    assert publish(1767225900001,1767225959999)['status']=='PUBLISHED'
+
+
+@pytest.mark.parametrize('drift',['missing','duplicate','negative','boolean','observed','gap','same_id'])
+def test_compact_observation_rejects_missing_or_duplicated_inputs(drift):
+    m=module()
+    meta=dict(observed_at='2026-01-01T00:00:00Z',event_count=100,non_observed=1,observed_groups=1)
+    if drift=='missing':del meta['event_count']
+    if drift=='boolean':meta['observed_groups']=True
+    if drift=='negative':meta['event_count']=-1
+    class Source:
+        def copy_json_stream(self,sql):
+            yield '__meta__',meta
+            if drift=='duplicate':yield '__meta__',meta
+            if drift!='observed':yield 'events',dict(id=1,account_id='default',kind='observed',slot_id='a',generation=1)
+            if drift!='gap':yield 'events',dict(id=1 if drift=='same_id' else 2,account_id='default',kind='continuity_gap')
+    with pytest.raises(m.HostAdapterError):
+        m._observation_snapshot(Source(),'default')

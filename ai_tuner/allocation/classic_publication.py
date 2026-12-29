@@ -108,6 +108,9 @@ async def publish_classic_allocation(db, result, policy, risk, reserve_ratio, pn
     ``now`` is only an isolated-test clock. Production callers use the database
     clock inside the lock, so queued writers cannot publish on stale timestamps.
     """
+    from shared.live_portfolio import four_live
+    if four_live():
+        raise ValueError('four_strategy_allocation_approval_required')
     async with db.pool.acquire() as conn:
         async with conn.transaction(isolation='read_committed'):
             await conn.execute("SET LOCAL lock_timeout='5s'")

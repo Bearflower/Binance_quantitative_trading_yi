@@ -39,6 +39,7 @@ from decimal import Decimal
 import hashlib
 import json
 import os
+from shared.hrs_equity_storage import equity_payload_sql, storage_mode, write_equity
 from pathlib import Path
 import uuid
 from time import monotonic
@@ -637,8 +638,8 @@ class HrsEquityService:
 
     async def _last_pm_evidence(self, cutover):
         boundary = datetime.fromtimestamp(cutover / 1000, timezone.utc)
-        row = await self.db.fetch_one("""
-            SELECT e.evidence_sha256, e.payload FROM trading.hrs_equity_evidence e
+        row = await self.db.fetch_one(f"""
+            SELECT e.evidence_sha256, {equity_payload_sql('e')} FROM trading.hrs_equity_evidence e
             JOIN trading.hrs_equity_segment s USING(account_id,segment_id)
             WHERE e.account_id=$1 AND e.as_of<$2 AND e.available_at<$2
                 AND e.payload->'result' ? 'ledger_version'
@@ -1019,7 +1020,7 @@ class HrsEquityService:
                 ledger=ledger_from_dict(json.loads(stored['ledger_state']) if isinstance(stored['ledger_state'],str) else stored['ledger_state'])
                 if snapshot['captured_at']-ledger.inception>=timedelta(days=30):return
                 points=await effective_checkpoints(connection,self.account,ledger.segment_id)
-                parent=await connection.fetchrow("""SELECT evidence_sha256,as_of,available_at,payload FROM trading.hrs_equity_evidence
+                parent=await connection.fetchrow(f"""SELECT evidence_sha256,as_of,available_at,{equity_payload_sql()} FROM trading.hrs_equity_evidence
                     WHERE account_id=$1 AND segment_id=$2 AND as_of=$3 AND payload->'result'->>'ledger_version'=$4
                     ORDER BY available_at DESC LIMIT 1""",self.account,ledger.segment_id,ledger.as_of,str(stored['version']))
                 if parent is None:raise EvidenceBlocked('history_gap_automatic_parent_missing')
@@ -1067,7 +1068,7 @@ class HrsEquityService:
         right=snapshot['captured_at']
         if right-left<=timedelta(seconds=120):
             return
-        parent=await self.db.fetch_one("""SELECT evidence_sha256,available_at,payload FROM trading.hrs_equity_evidence
+        parent=await self.db.fetch_one(f"""SELECT evidence_sha256,available_at,{equity_payload_sql()} FROM trading.hrs_equity_evidence
             WHERE account_id=$1 AND segment_id=$2 AND as_of=$3 AND payload->'result'->>'ledger_version'=$4
             ORDER BY available_at DESC LIMIT 1""",self.account,stored['segment_id'],left,str(stored['version']))
         if parent is None:
@@ -1383,10 +1384,14 @@ class HrsEquityService:
             saved=dict(evidence,capture=dict(evidence['capture'],funding_publication={key:value for key,value in publication.items() if key!='forecasts'}))
         encoded, digest = canonical(saved)
         as_of, available = evidence['as_of'], evidence['available_at']
-        await connection.execute('''INSERT INTO trading.hrs_equity_evidence
-            (account_id,evidence_sha256,segment_id,as_of,available_at,payload) VALUES($1,$2,$3,$4,$5,$6::jsonb)
-            ON CONFLICT(account_id,evidence_sha256) DO NOTHING''', self.account, digest,
-            evidence.get('segment_id'), as_of, available, encoded)
+        if storage_mode() == 'write':
+            await write_equity(connection, self.account, digest, evidence.get('segment_id'),
+                               as_of, available, encoded, canonical)
+        else:
+            await connection.execute('''INSERT INTO trading.hrs_equity_evidence
+                (account_id,evidence_sha256,segment_id,as_of,available_at,payload) VALUES($1,$2,$3,$4,$5,$6::jsonb)
+                ON CONFLICT(account_id,evidence_sha256) DO NOTHING''', self.account, digest,
+                evidence.get('segment_id'), as_of, available, encoded)
         expiry = as_of + timedelta(seconds=120) if result['ready'] else as_of
         if waiver_expiry is not None:
             expiry = min(expiry, waiver_expiry)
@@ -1458,7 +1463,7 @@ class HrsEquityService:
             WHERE account_id=$1 AND segment_id=$2 AND receipt->>'repair_id'=$3)""",
             self.account,state.segment_id,repair_id):
             return None
-        raw = await connection.fetchval("""SELECT payload FROM trading.hrs_equity_evidence
+        raw = await connection.fetchval(f"""SELECT {equity_payload_sql()} FROM trading.hrs_equity_evidence
             WHERE account_id=$1 AND segment_id=$2 AND evidence_sha256=$3""",
             self.account,state.segment_id,plan['archive_sha256'])
         if raw is None:
@@ -1528,7 +1533,7 @@ class HrsEquityService:
             raise EvidenceBlocked('history_gap_automatic_profile')
         if plan.get('parent_ledger_version')!=stored.version:
             raise EvidenceBlocked('history_gap_automatic_parent_changed')
-        parent=await connection.fetchrow('SELECT payload FROM trading.hrs_equity_evidence WHERE account_id=$1 AND evidence_sha256=$2',self.account,plan['parent_evidence_sha256'])
+        parent=await connection.fetchrow(f'SELECT {equity_payload_sql()} FROM trading.hrs_equity_evidence WHERE account_id=$1 AND evidence_sha256=$2',self.account,plan['parent_evidence_sha256'])
         payload=json.loads(parent['payload']) if parent is not None and isinstance(parent['payload'],str) else (parent['payload'] if parent else None)
         if payload is None or canonical(payload)[1]!=plan['parent_evidence_sha256']:
             raise EvidenceBlocked('history_gap_automatic_parent_invalid')
@@ -1709,7 +1714,7 @@ class HrsEquityService:
                 or plan.get('account')!=self.account or plan.get('segment')!=state.segment_id
                 or len(plan.get('gaps',()))!=1):
             raise EvidenceBlocked('current_nav_history_incomplete')
-        parent=await connection.fetchrow('''SELECT payload FROM trading.hrs_equity_evidence
+        parent=await connection.fetchrow(f'''SELECT {equity_payload_sql()} FROM trading.hrs_equity_evidence
             WHERE account_id=$1 AND segment_id=$2 AND evidence_sha256=$3''',
             self.account,state.segment_id,plan['parent_evidence_sha256'])
         payload=json.loads(parent['payload']) if parent is not None and isinstance(parent['payload'],str) else (parent['payload'] if parent else None)
@@ -1760,7 +1765,7 @@ class HrsEquityService:
         if not exists:
             return await self._saved_gap_latches(connection,prior,state,samples,evidence)
         cutoff=datetime.fromtimestamp(account_cutover_ms(self.account)/1000,timezone.utc)
-        archived=await connection.fetchrow("""SELECT evidence_sha256,payload FROM trading.hrs_equity_evidence
+        archived=await connection.fetchrow(f"""SELECT evidence_sha256,{equity_payload_sql()} FROM trading.hrs_equity_evidence
             WHERE account_id=$1 AND segment_id=$2 AND as_of<$3 AND available_at<$3
             AND payload->'result' ? 'ledger_version' ORDER BY as_of DESC,available_at DESC LIMIT 1""",
             self.account,state.segment_id,cutoff)
@@ -1909,7 +1914,7 @@ class HrsEquityService:
                     raise EvidenceBlocked('reconciliation_allocation_changes_unsettled')
                 captures=[]
                 forecast_refs=[]
-                query='SELECT as_of,evidence_sha256,payload FROM trading.hrs_equity_evidence WHERE account_id=$1 AND segment_id=$2 AND as_of<=$3 ORDER BY available_at DESC'
+                query=f'SELECT as_of,evidence_sha256,{equity_payload_sql()} FROM trading.hrs_equity_evidence WHERE account_id=$1 AND segment_id=$2 AND as_of<=$3 ORDER BY available_at DESC'
                 async for archived in connection.cursor(query,self.account,segment,as_of,prefetch=10):
                     payload=json.loads(archived['payload']) if isinstance(archived['payload'],str) else archived['payload']
                     if canonical(payload)[1]!=archived['evidence_sha256']:
@@ -2064,10 +2069,11 @@ class HrsEquityService:
                     start_ms=int(acceptance.classic_flat_at.timestamp()*1000)
                     snapshot['current_path_from']=acceptance.classic_flat_at
                 # 账本起点 start_ms 不变；API 采集起点 collection_start：
-                # - 经典账户（cutover 非 None）：收敛到近期新鲜窗口，窗口前依赖游标覆盖证明
-                # - PM 账户（无 cutover）：保持全量从 start_ms 开始，且下游守卫用 collection_start=None 跳过
+                # - 已切换的经典账户只重读近期窗口，更早区间依赖独立采集器的游标证明。
+                # - PM 即使已预设切点也要完整采集期初前成交，否则切换后无法重放。
+                #   _collect 和 _opening_fill_prefixes 仍把 PM 查询上界限制在切点前。
                 cutover = account_cutover_ms(self.account)
-                if cutover is not None:
+                if cutover is not None and getattr(self.api, 'use_unified_account', True) is False:
                     # 经典账户：收敛到新鲜窗口 + 传非 None 给下游（启用覆盖守卫）
                     collection_start = max(start_ms, end_ms - self.fresh_window_ms)
                     _downstream_collection_start = collection_start

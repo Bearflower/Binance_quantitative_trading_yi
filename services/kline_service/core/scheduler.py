@@ -8,6 +8,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from shared.utils.logger import get_logger
 from .collector import KlineCollector
+from . import hourly_gap
 from .registry import registry
 from .table_name_guard import read_non_negative_int
 
@@ -118,7 +119,8 @@ class TaskScheduler:
             try:
                 logger.info(f"定时任务：采集 {symbol} {interval}")
                 stored = await self.collector.collect_recent(
-                    symbol, interval, minutes
+                    symbol, interval, minutes,
+                    **({"repair_hour": True} if hourly_gap.eligible(symbol, interval, minutes) else {})
                 )
                 logger.info(f"定时任务完成：存储 {stored} 条数据")
             except Exception as e:

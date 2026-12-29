@@ -1,0 +1,901 @@
+diff --git a/ai_tuner/allocation/activity_evidence.py b/ai_tuner/allocation/activity_evidence.py
+index a04116f1..60cedcb0 100644
+--- a/ai_tuner/allocation/activity_evidence.py
++++ b/ai_tuner/allocation/activity_evidence.py
+@@ -24,9 +24,12 @@ import asyncio
+ from datetime import datetime, timezone
+ from decimal import Decimal, InvalidOperation
+ import hashlib
++import logging
++import threading
+ import re
+ import json
+ import uuid
++import zlib
+ 
+ from shared.accounting.account_cutover import FILL_SOURCES, account_cutover_ms, coverage_watermark
+ from shared.readonly_client import ReadOnlyBinanceClient
+@@ -107,7 +110,68 @@ def _valid_order(row):
+     return raw
+ 
+ 
++_CURSOR_BLOCK_BYTES = 256 * 1024
++
++
++class _CoverageRow:
++    """Only fields queried by coverage_watermark, retaining missing-key semantics."""
++    __slots__ = ('account_id', 'income_type', 'symbol', 'page_complete', 'request_status',
++                 'covered_until_ms', 'window_start_ms', 'source')
++
++    def __init__(self, row):
++        for key in self.__slots__:
++            if key in row:
++                setattr(self, key, row[key])
++
++    def get(self, key, default=None):
++        return getattr(self, key, default)
++
++    def __getitem__(self, key):
++        try:
++            return getattr(self, key)
++        except AttributeError:
++            raise KeyError(key) from None
++
++
++class _ActivityCursors:
++    """Group coverage inputs separately from the complete, ordered digest bytes."""
++
++    def __init__(self):
++        self.by_symbol = defaultdict(list)
++        self._blocks = []
++        self._pending = bytearray()
++
++    def append(self, row, encoded):
++        if self.by_symbol:
++            self._write(b',')
++        self.by_symbol[row.get('symbol')].append(_CoverageRow(row))
++        self._write(encoded)
++
++    def _write(self, data):
++        view = memoryview(data)
++        while view:
++            count = min(len(view), _CURSOR_BLOCK_BYTES - len(self._pending))
++            self._pending.extend(view[:count])
++            view = view[count:]
++            if len(self._pending) == _CURSOR_BLOCK_BYTES:
++                self.flush()
++
++    def flush(self):
++        if self._pending:
++            self._blocks.append(zlib.compress(self._pending, 1))
++            self._pending.clear()
++
++    def update_digest(self, digest):
++        digest.update(b'[')
++        for block in self._blocks:
++            digest.update(zlib.decompress(block))
++        digest.update(self._pending)
++        digest.update(b']')
++
++
+ def _covered(cursors, account, symbol, start, end):
++    if isinstance(cursors, _ActivityCursors):
++        cursors = cursors.by_symbol.get(symbol, ())
+     return coverage_watermark(cursors, account, start, end, FILL_SOURCES, None, symbol) >= end
+ 
+ 
+@@ -277,7 +341,10 @@ def project_activity_evidence(reservations, observations, fills, cursors, facts,
+         return {sid: dict(account_id=account_id, start_ms=start_ms, end_ms=end_ms,
+                           owned_entry_fills=None, verified_filled_entry_orders=None, coverage_complete=False,
+                           source_id='entry-activity:unavailable', reasons=reasons[sid]) for sid in ids}
+-    reservations, observations, fills, cursors, facts = map(list, (reservations, observations, fills, cursors, facts))
++    reservations, observations, fills = map(list, (reservations, observations, fills))
++    if not isinstance(cursors, _ActivityCursors):
++        cursors = list(cursors)
++    facts = list(facts)
+     # 每个币种只解析一次与当前证明窗口有关的空仓凭据。
+     flat_by_symbol = defaultdict(list)
+     for fact in facts:
+@@ -526,7 +593,9 @@ def project_activity_evidence(reservations, observations, fills, cursors, facts,
+     for index, item in enumerate(inputs):
+         if index:
+             evidence_digest.update(b',')
+-        if isinstance(item, list):
++        if isinstance(item, _ActivityCursors):
++            item.update_digest(evidence_digest)
++        elif isinstance(item, list):
+             evidence_digest.update(b'[')
+             for position, row in enumerate(item):
+                 if position:
+@@ -658,23 +727,48 @@ async def collect_entry_activity(db, exchange, account_id, *, max_requests=100):
+     source = SOURCE if exchange.use_unified_account else CLASSIC_SOURCE
+     fingerprint = hashlib.sha256(exchange._api_key.encode()).hexdigest()
+     reservations = [dict(r) for r in await db.fetch_all(_RESERVATIONS, account_id)]
+-    prior = [dict(r) for r in await db.fetch_all(_OBSERVATIONS, account_id)]
+-    facts = [dict(r) for r in await db.fetch_all(_COLLECTOR_INTENTS, account_id)]
++
++    async def consume_rows(query, consume):
++        # 仅使用类型显式提供的接口，避免动态代理伪造能力。读取失败直接中断。
++        if callable(getattr(type(db), 'consume_readonly', None)):
++            await db.consume_readonly(query, account_id, consume=consume)
++        else:
++            for row in await db.fetch_all(query, account_id):
++                consume(dict(row))
++
++    last_observed = {}
++    latest_by_client = {}
++    first_identity = {}
++    conflicts = set()
++
++    def observe(old):
++        client_id = old['client_order_id']
++        observed_ms = _ms(old['observed_at'])
++        last_observed[client_id] = max(last_observed.get(client_id, 0), observed_ms)
++        key = (observed_ms, old.get('id', 0))
++        if client_id not in latest_by_client or key > latest_by_client[client_id][0]:
++            latest_by_client[client_id] = (key, old)
++        # 两种成功身份已经足以判定后续任何响应都存在冲突。
++        if old.get('outcome') == 'ok':
++            identity = (old.get('symbol'), str(old.get('order_id')))
++            if first_identity.setdefault(client_id, identity) != identity:
++                conflicts.add(client_id)
++
++    await consume_rows(_OBSERVATIONS, observe)
+     seen = {r['client_order_id'] for r in reservations}
+-    for fact in facts:
++
++    def add_archived_intent(fact):
+         if fact.get('account_id') == account_id and fact.get('kind') in ('intent', 'legacy_intent'):
+             archived = _obj(fact['payload'])
+             if archived.get('account_id') == account_id and archived['client_order_id'] not in seen:
+                 reservations.append(archived)
+                 seen.add(archived['client_order_id'])
++
++    await consume_rows(_COLLECTOR_INTENTS, add_archived_intent)
+     cutover = account_cutover_ms(account_id)
+     if cutover is not None:
+         reservations = [r for r in reservations if r.get('created_at') is not None
+                         and (_ms(r['created_at']) < cutover) == exchange.use_unified_account]
+-    last_observed = {}
+-    for old in prior:
+-        if old.get('observed_at') is not None:
+-            last_observed[old['client_order_id']] = max(last_observed.get(old['client_order_id'], 0), _ms(old['observed_at']))
+     reservations.sort(key=lambda r: (last_observed.get(r['client_order_id'], 0), r['client_order_id']))
+     batch = str(uuid.uuid4())
+     start = int(datetime.now(timezone.utc).timestamp() * 1000)
+@@ -685,9 +779,9 @@ async def collect_entry_activity(db, exchange, account_id, *, max_requests=100):
+     gaps, observed, succeeded, pending = defaultdict(int), 0, [], []
+     for reservation in reservations:
+         terminal = False
+-        matching = [o for o in prior if o.get('client_order_id') == reservation['client_order_id']]
+-        if matching:
+-            latest = max(matching, key=lambda o: (_ms(o['observed_at']), o.get('id', 0)))
++        current = latest_by_client.get(reservation['client_order_id'])
++        if current is not None:
++            _, latest = current
+             try:
+                 original = _valid_order(latest)
+                 terminal = (original['status'] in _TERMINAL and original['symbol'] == reservation['symbol'])
+@@ -712,8 +806,8 @@ async def collect_entry_activity(db, exchange, account_id, *, max_requests=100):
+                     payload_sha256=_digest(raw), credential_fingerprint=fingerprint, source=source,
+                     outcome='ok', observed_at=datetime.now(timezone.utc))
+                 _valid_order(probe)
+-                if any(p.get('outcome') == 'ok' and p['client_order_id'] == client_id
+-                       and (p.get('symbol'), str(p.get('order_id'))) != (symbol, str(raw['orderId'])) for p in prior):
++                identity = first_identity.get(client_id)
++                if client_id in conflicts or (identity is not None and identity != (symbol, str(raw['orderId']))):
+                     outcome = 'order_identity_conflict'
+                 else:
+                     outcome = 'ok'
+@@ -747,28 +841,118 @@ async def collect_entry_activity(db, exchange, account_id, *, max_requests=100):
+     return summary
+ 
+ 
++# Combined per read across all evidence tables. Canonical JSON size bounds the
++# accepted inputs, not driver prefetch, Python object overhead or replay indexes.
++_MAX_ACTIVITY_ROWS = 650_000
++_MAX_ACTIVITY_BYTES = 320 * 1024 * 1024
++
++
++class _ActivityBudgetExceeded(Exception):
++    pass
++
++
++async def _project_in_thread(*args, **kwargs):
++    """Do not release a cancelled caller while its replay still holds the inputs."""
++    worker = asyncio.create_task(asyncio.to_thread(project_activity_evidence, *args, **kwargs))
++    try:
++        return await asyncio.shield(worker)
++    except asyncio.CancelledError:
++        while not worker.done():
++            try:
++                await asyncio.shield(worker)
++            except asyncio.CancelledError:
++                continue
++            except Exception:
++                break
++        if not worker.cancelled():
++            worker.exception()  # Caller cancellation takes precedence over replay failure.
++        raise
++
++
++# Independent trial, monthly and shadow jobs share this process memory.
++# Only the historical replay waits. No risk sample, API call or DB lease is held.
++_READER_SLOT = threading.Lock()
++_READER_WAIT_SECONDS = 30
++
++
++def _unavailable(account_id, start_ms, end_ms, strategy_ids, reasons):
++    return {sid: dict(account_id=account_id, start_ms=start_ms, end_ms=end_ms,
++                      owned_entry_fills=None, verified_filled_entry_orders=None, coverage_complete=False,
++                      source_id='entry-activity:unavailable', reasons=list(reasons)) for sid in strategy_ids}
++
++
+ async def read_activity_evidence(db, account_id, start_ms, end_ms, strategy_ids, *,
+                                  verified_reductions=(), verified_openings=(), verified_execution_owners=()):
+     """Read immutable evidence only; database failure cannot become zero activity."""
+     strategy_ids = tuple(strategy_ids)
++    loop = asyncio.get_running_loop()
++    deadline = loop.time() + _READER_WAIT_SECONDS
++    acquired = _READER_SLOT.acquire(blocking=False)
++    while not acquired:
++        remaining = deadline - loop.time()
++        if remaining <= 0:
++            logging.getLogger(__name__).warning('activity_reader_busy')
++            return _unavailable(account_id, start_ms, end_ms, strategy_ids,
++                                ['activity_source_unavailable', 'activity_reader_busy'])
++        await asyncio.sleep(min(remaining, 0.1))
++        if loop.time() < deadline:
++            acquired = _READER_SLOT.acquire(blocking=False)
++    try:
++        return await _read_activity(db, account_id, start_ms, end_ms, strategy_ids,
++                                    verified_reductions, verified_openings, verified_execution_owners)
++    finally:
++        _READER_SLOT.release()
++
++
++async def _read_activity(db, account_id, start_ms, end_ms, strategy_ids,
++                         verified_reductions, verified_openings, verified_execution_owners):
++    row_count = byte_count = 0
++
++    async def read_rows(source, query, *args, compact_cursors=False):
++        rows = _ActivityCursors() if compact_cursors else []
++
++        def consume(record):
++            nonlocal row_count, byte_count
++            row_count += 1
++            if row_count > _MAX_ACTIVITY_ROWS:
++                raise _ActivityBudgetExceeded('activity_rows_budget_exceeded', source)
++            row = dict(record)
++            encoded = _json(row).encode()
++            byte_count += len(encoded)
++            if byte_count > _MAX_ACTIVITY_BYTES:
++                raise _ActivityBudgetExceeded('activity_bytes_budget_exceeded', source)
++            if compact_cursors:
++                rows.append(row, encoded)
++            else:
++                rows.append(row)
++
++        if callable(getattr(type(db), 'consume_readonly', None)):
++            await db.consume_readonly(query, *args, consume=consume)
++        else:
++            for record in await db.fetch_all(query, *args):
++                consume(record)
++        if compact_cursors:
++            rows.flush()
++        return rows
++
+     try:
+-        reservations = [dict(r) for r in await db.fetch_all(_RESERVATIONS, account_id)]
+-        observations = [dict(r) for r in await db.fetch_all(_OBSERVATIONS, account_id)]
++        reservations = await read_rows('reservations', _RESERVATIONS, account_id)
++        observations = await read_rows('observations', _OBSERVATIONS, account_id)
+         # Read coverage first: a later backfill must not retroactively certify a
+         # fill snapshot read before that backfill committed.
+-        cursors = [dict(r) for r in await db.fetch_all(
+-            'SELECT * FROM trading.execution_fact_cursor WHERE account_id=$1', account_id)]
+-        fills = [dict(r) for r in await db.fetch_all(
+-            'SELECT * FROM trading.execution_fact_fill WHERE account_id=$1', account_id)]
+-        facts = [dict(r) for r in await db.fetch_all(_WINDOW_FACTS, account_id, start_ms, end_ms)]
++        cursors = await read_rows('cursors',
++            'SELECT * FROM trading.execution_fact_cursor WHERE account_id=$1', account_id, compact_cursors=True)
++        fills = await read_rows('fills',
++            'SELECT * FROM trading.execution_fact_fill WHERE account_id=$1', account_id)
++        facts = await read_rows('facts', _WINDOW_FACTS, account_id, start_ms, end_ms)
+         runtime_evidence = None
+         if any(_obj(f.get('payload', {})).get('version') == CERT_VERSION
+                for f in facts if f.get('kind') == 'protocol_window'):
+             runtime_evidence = {}
+             for key, table in (('admissions', 'runtime_admission'), ('boots', 'boot_claim'),
+                                ('events', 'runtime_event'), ('transports', 'transport_receipt')):
+-                runtime_evidence[key] = [dict(row) for row in await db.fetch_all(
+-                    'SELECT * FROM trading.entry_protocol_' + table + ' WHERE account_id=$1', account_id)]
++                runtime_evidence[key] = await read_rows(
++                    key, 'SELECT * FROM trading.entry_protocol_' + table + ' WHERE account_id=$1', account_id)
+             runtime_audit = await db.fetch_all(_RUNTIME_AUDIT)
+             runtime_evidence['audit_healthy'] = bool(runtime_audit) and runtime_audit[0].get('healthy') is True
+         audit = await db.fetch_all("""SELECT count(*)=7 AS healthy FROM pg_trigger t
+@@ -783,12 +967,16 @@ WHERE NOT tgisinternal AND tgenabled='A' AND n.nspname='trading' AND
+  ('trading.entry_activity_source_fact'::regclass,'entry_activity_source_guard',7,'guard_entry_activity_source'),
+  ('trading.entry_risk_reservation'::regclass,'entry_activity_capture_intent',31,'capture_entry_activity_intent'))""")
+         healthy = bool(audit) and audit[0].get('healthy') is True
+-        return await asyncio.to_thread(project_activity_evidence, reservations, observations, fills, cursors, facts,
+-                                         account_id, start_ms, end_ms, strategy_ids, audit_healthy=healthy,
+-                                         verified_reductions=verified_reductions, verified_openings=verified_openings,
+-                                         verified_execution_owners=verified_execution_owners,
+-                                         runtime_evidence=runtime_evidence)
++        return await _project_in_thread(
++            reservations, observations, fills, cursors, facts, account_id, start_ms, end_ms, strategy_ids,
++            audit_healthy=healthy, verified_reductions=verified_reductions, verified_openings=verified_openings,
++            verified_execution_owners=verified_execution_owners, runtime_evidence=runtime_evidence)
++    except _ActivityBudgetExceeded as exc:
++        reason, source = exc.args
++        logging.getLogger(__name__).warning(
++            '%s source=%s rows=%d/%d canonical_bytes=%d/%d',
++            reason, source, row_count, _MAX_ACTIVITY_ROWS, byte_count, _MAX_ACTIVITY_BYTES)
++        reasons = ['activity_source_unavailable', reason]
+     except Exception:
+-        return {sid: dict(account_id=account_id, start_ms=start_ms, end_ms=end_ms,
+-                          owned_entry_fills=None, verified_filled_entry_orders=None, coverage_complete=False,
+-                          source_id='entry-activity:unavailable', reasons=['activity_source_unavailable']) for sid in strategy_ids}
++        reasons = ['activity_source_unavailable']
++    return _unavailable(account_id, start_ms, end_ms, strategy_ids, reasons)
+diff --git a/ai_tuner/allocation/entry_protocol.py b/ai_tuner/allocation/entry_protocol.py
+index 76e7a089..c4e73574 100644
+--- a/ai_tuner/allocation/entry_protocol.py
++++ b/ai_tuner/allocation/entry_protocol.py
+@@ -5,6 +5,8 @@ The managed-host admission discipline is the explicit trust boundary.
+ """
+ from datetime import datetime
+ from decimal import Decimal
++import hashlib
++import json
+ import re
+ from uuid import UUID
+ from strategies.hrs.entry_protocol_contract import (
+@@ -148,19 +150,46 @@ def validated_terminal_stop(admission, events, *, account_id, cutoff_ms):
+         return None
+ 
+ 
++def _runtime_digest(admissions, boots, events):
++    """Hash the same sorted JSON object as contract.digest, one row at a time."""
++    result = hashlib.sha256()
++    result.update(b'{')
++    for key, rows in (('admissions', admissions), ('boots', boots), ('events', events)):
++        if key != 'admissions':
++            result.update(b',')
++        result.update(b'"' + key.encode('ascii') + b'":[')
++        for index, row in enumerate(rows):
++            if index:
++                result.update(b',')
++            result.update(json.dumps(normalize(row), sort_keys=True, separators=(',', ':'),
++                                     allow_nan=False).encode())
++        result.update(b']')
++    result.update(b'}')
++    return result.hexdigest()
++
++
++def _protocol_inputs(facts):
++    # A collision with an unrelated fact also invalidates the entire proof.
++    selected, seen = [], set()
++    duplicate = False
++    for original in facts:
++        fact = dict(original)
++        key = (fact.get('account_id'), str(fact.get('id')))
++        if key in seen:
++            duplicate = True
++        seen.add(key)
++        if fact.get('kind') in ('capture_boundary', 'intent', 'legacy_intent', 'intent_state'):
++            selected.append(fact)
++    _require(not duplicate, 'duplicate source identity')
++    return [normalize(fact) for fact in selected]
++
++
+ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start_ms,
+                       end_ms, cutoff_ms, reviewed_by='host-entry-protocol-reviewer-v2'):
+     _require(all(type(v) is int for v in (start_ms, end_ms, cutoff_ms))
+              and 0 <= start_ms < end_ms and cutoff_ms >= end_ms + 120000, 'invalid horizon')
+     _require(isinstance(reviewed_by, str) and reviewed_by.strip(), 'reviewer required')
+-    facts = [dict(f) for f in facts]
+-    # Reject conflicting or repeated source identities rather than silently selecting one.
+-    keys = [(f.get('account_id'), str(f.get('id'))) for f in facts]
+-    _require(len(set(keys)) == len(keys), 'duplicate source identity')
+-    # Financial flat-position replay and prior certificates are not inputs to
+-    # this proof. Preserve their identity checks without decoding large payloads.
+-    facts = [normalize(f) for f in facts
+-             if f.get('kind') in ('capture_boundary','intent','legacy_intent','intent_state')]
++    facts = _protocol_inputs(facts)
+     anchors = [f for f in facts if f.get('account_id') == account_id
+                and str(f.get('id')) == str(boundary_id) and f.get('kind') == 'capture_boundary']
+     _require(len(anchors) == 1, 'profile anchor missing')
+@@ -336,7 +365,7 @@ def build_certificate(facts, runtime_evidence, *, account_id, boundary_id, start
+                 start_ms=start_ms, end_ms=end_ms, cutoff_ms=cutoff_ms, horizon_method='account_advisory_7183',
+                 reviewed_by=reviewed_by, all_entry_paths_before_submit=True, symbol_universe_complete=True,
+                 symbols=sorted({f['payload']['symbol'] for f in intents}), intent_count=len(intents),
+-                intent_sha256=digest(intents), runtime_sha256=digest(dict(admissions=admissions, boots=boots, events=events)),
++                intent_sha256=digest(intents), runtime_sha256=_runtime_digest(admissions, boots, events),
+                 transport_count=len(transports), transport_sha256=digest(transports))
+     return dict(body, source_id='entry-protocol-v2:sha256:' + digest(body))
+ 
+diff --git a/shared/database.py b/shared/database.py
+index 3395aae1..37de339a 100644
+--- a/shared/database.py
++++ b/shared/database.py
+@@ -2,7 +2,7 @@
+ 数据库管理
+ PostgreSQL连接池管理
+ """
+-from typing import Optional, List, Dict, Any
++from typing import Optional, List, Dict, Any, Callable
+ import asyncpg
+ import re
+ import uuid
+@@ -260,6 +260,22 @@ class DatabaseManager:
+             
+             return [dict(row) for row in rows]
+     
++    async def consume_readonly(
++        self,
++        query: str,
++        *args,
++        consume: Callable[[asyncpg.Record], None],
++    ) -> None:
++        """在单个只读事务中按查询顺序同步消费各行，退出时归还连接。"""
++        self._validate_sql(query)
++        if not self.pool:
++            await self.connect()
++
++        async with self.pool.acquire() as conn:
++            async with conn.transaction(readonly=True):
++                async for row in conn.cursor(query, *args, prefetch=128):
++                    consume(row)
++
+     async def execute_ddl(
+         self,
+         query: str,
+diff --git a/tests/test_allocation_remediation/test_activity_evidence.py b/tests/test_allocation_remediation/test_activity_evidence.py
+index dbf39abb..b1122e61 100644
+--- a/tests/test_allocation_remediation/test_activity_evidence.py
++++ b/tests/test_allocation_remediation/test_activity_evidence.py
+@@ -1,5 +1,6 @@
+ """Entry activity must be a signed identity + economic entry, never a reserve count."""
+ from datetime import datetime, timezone
++import asyncio
+ import hashlib
+ import json
+ from unittest.mock import AsyncMock
+@@ -9,6 +10,7 @@ import pytest
+ from ai_tuner.allocation.activity_evidence import (
+     collect_entry_activity, project_activity_evidence, read_activity_evidence,
+ )
++from shared.database import DatabaseManager, SQLInjectionError
+ from shared.readonly_client import ReadOnlyBinanceClient
+ 
+ 
+@@ -786,3 +788,387 @@ async def test_collector_intent_query_failure_propagates_before_batch_or_request
+         await collect_entry_activity(db, exchange, 'default')
+     db.execute.assert_not_awaited()
+     exchange.get_order_by_client_id.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++async def test_collector_latest_terminal_budget_order_and_all_successful_identities():
++    db, exchange = DB([]), client()
++    clients = ['unseen', 'bad-signature', 'failed', 'conflict', 'later', 'cached', 'tie']
++    prior = [
++        terminal(observation('failed'), 100),
++        dict(observation('failed', 99), id=2, observed_at=stamp(200), outcome='order_not_found'),
++        terminal(observation('bad-signature'), 100),
++        dict(terminal(observation('bad-signature'), 200), id=2, payload_sha256='0' * 64),
++        dict(observation('conflict', 11), observed_at=stamp(100)),
++        dict(observation('conflict'), id=2, observed_at=stamp(200)),
++        observation('later'),
++        observation('cached'), dict(terminal(observation('cached')), id=2),
++        terminal(observation('tie')), observation('tie'),
++    ]
++    archived = dict(reservation('unseen'), symbol='WRONG')
++    db.fetch_all = AsyncMock(side_effect=[[reservation(cid) for cid in clients], prior,
++                                         [dict(account_id='default', kind='intent', payload=archived)]])
++    exchange.get_order_by_client_id.side_effect = lambda symbol, cid: observation(cid)['raw_payload']
++    result = await collect_entry_activity(db, exchange, 'default', max_requests=4)
++    assert [c.args for c in exchange.get_order_by_client_id.await_args_list] == [
++        ('AAAUSDT', cid) for cid in ('unseen', 'bad-signature', 'conflict', 'failed')]
++    assert result['succeeded_client_order_ids'] == ['cached', 'tie', 'unseen', 'bad-signature', 'failed']
++    assert result['gaps'] == {'order_identity_conflict': 1, 'request_budget_exhausted': 1}
++    assert not result['batch_complete'] and not result['protocol_complete']
++
++
++@pytest.mark.asyncio
++async def test_collector_prior_client_comparisons_are_linear():
++    class CountedClient(str):
++        comparisons = 0
++        __hash__ = str.__hash__
++
++        def __eq__(self, other):
++            CountedClient.comparisons += 1
++            return super().__eq__(other)
++
++    clients = [f'client-{i}' for i in range(64)]
++    db, exchange = DB([]), client()
++    prior = [observation(CountedClient(cid)) for cid in clients]
++    db.fetch_all = AsyncMock(side_effect=[[reservation(cid) for cid in clients], prior, []])
++    exchange.get_order_by_client_id.side_effect = lambda symbol, cid: observation(cid)['raw_payload']
++    result = await collect_entry_activity(db, exchange, 'default')
++    assert result['observed'] == len(clients)
++    assert CountedClient.comparisons <= 12 * len(clients)
++
++
++@pytest_asyncio.fixture
++async def activity_manager(pg_activity):
++    await pg_activity.execute(MIGRATION.read_text())
++    db = DatabaseManager(parsed.hostname, parsed.port, parsed.path[1:], parsed.username,
++                         parsed.password or os.getenv('PGPASSWORD', ''), 1, 1)
++    try:
++        yield db
++    finally:
++        await db.disconnect()
++
++
++@pytest.mark.asyncio
++async def test_readonly_cursor_errors_and_cancel_release_single_lease(activity_manager):
++    db = activity_manager
++    with pytest.raises(SQLInjectionError):
++        await db.consume_readonly('SELECT 1; SELECT 2', consume=dict)
++    assert db.pool is None
++    with pytest.raises(asyncpg.ReadOnlySQLTransactionError):
++        await db.consume_readonly('DELETE FROM trading.entry_risk_reservation RETURNING *', consume=dict)
++
++    rows = []
++    # 第二批查询失败，第一批应已逐条送达。
++    with pytest.raises(asyncpg.DivisionByZeroError):
++        await db.consume_readonly('SELECT 1/(i-129) FROM generate_series(1,300) i', consume=rows.append)
++    assert len(rows) == 128
++    assert db.pool.get_idle_size() == 1
++    with pytest.raises(ZeroDivisionError):
++        await db.consume_readonly('SELECT 1', consume=lambda row: 1 / 0)
++    assert db.pool.get_idle_size() == 1
++
++    def cancel_after_batch(row):
++        if row['i'] == 128:
++            asyncio.current_task().cancel()
++
++    with pytest.raises(asyncio.CancelledError):
++        await asyncio.create_task(db.consume_readonly(
++            'SELECT i FROM generate_series(1,300) i', consume=cancel_after_batch))
++    assert db.pool.get_idle_size() == 1
++    assert await db.fetch_all('SELECT 1 AS value') == [{'value': 1}]
++
++
++@pytest.mark.asyncio
++async def test_collector_cursor_failure_before_boundary(activity_manager, pg_activity, monkeypatch):
++    from ai_tuner.allocation import activity_evidence
++
++    exchange = client()
++    activity_manager.fetch_all = AsyncMock(wraps=activity_manager.fetch_all)
++    monkeypatch.setattr(activity_evidence, '_COLLECTOR_INTENTS',
++                        "SELECT $1::text AS account_id,'intent' AS kind,1/0 AS payload")
++    with pytest.raises(asyncpg.DivisionByZeroError):
++        await collect_entry_activity(activity_manager, exchange, 'default')
++    activity_manager.fetch_all.assert_awaited_once_with(activity_evidence._RESERVATIONS, 'default')
++    assert activity_manager.pool.get_idle_size() == 1
++    assert not await pg_activity.fetchval(
++        "SELECT EXISTS(SELECT FROM trading.entry_activity_source_fact WHERE kind='collection_boundary')")
++    exchange.get_order_by_client_id.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++async def test_collector_streams_full_history_and_matches_legacy_adapter(activity_manager, pg_activity):
++    from ai_tuner.allocation.activity_evidence import _RESERVATIONS
++
++    db, conn = activity_manager, pg_activity
++    # 两个客户均跨批，最后同毫秒的较大 id 分别为失败和终态。
++    await conn.execute("""
++        INSERT INTO trading.entry_activity_source_fact(account_id,kind,payload)
++        SELECT 'default','legacy_intent',$1::jsonb FROM generate_series(1,260)
++    """, json.dumps(dict(reservation('cached'), created_at=stamp(1).isoformat())))
++    for cid, order in [('old', 11), ('cached', 12)]:
++        ob = terminal(observation(cid, order))
++        await conn.execute("""
++            INSERT INTO trading.entry_order_observation
++              (account_id,client_order_id,symbol,order_id,side,status,orig_qty,executed_qty,outcome,
++               raw_payload,payload_sha256,credential_fingerprint,source,batch_id,observed_at)
++            SELECT 'default',$1,'AAAUSDT',$2,'BUY','CANCELED',3,2,'ok',$3::jsonb,$4,$5,$6,'test',$7
++        """, cid, str(order), json.dumps(ob['raw_payload']), ob['payload_sha256'],
++            ob['credential_fingerprint'], ob['source'], ob['observed_at'])
++        if cid == 'old':
++            await conn.execute("""
++                INSERT INTO trading.entry_order_observation
++                  (account_id,client_order_id,symbol,outcome,raw_payload,payload_sha256,
++                   credential_fingerprint,source,batch_id,observed_at)
++                SELECT 'default',cid,'AAAUSDT','order_not_found','{}',$1,$2,$3,'test',$4
++                FROM generate_series(1,260), (VALUES ('old'),('cached')) v(cid)
++            """, hashlib.sha256(b'{}').hexdigest(), ob['credential_fingerprint'], ob['source'], ob['observed_at'])
++
++    legacy = PGWrapper(conn)
++    legacy.execute = AsyncMock()
++    expected = await collect_entry_activity(legacy, client(), 'default')
++    db.fetch_all = AsyncMock(wraps=db.fetch_all)
++    exchange = client()
++    actual = await collect_entry_activity(db, exchange, 'default')
++    db.fetch_all.assert_awaited_once_with(_RESERVATIONS, 'default')
++    exchange.get_order_by_client_id.assert_awaited_once_with('AAAUSDT', 'old')
++    assert actual['succeeded_client_order_ids'] == ['cached']
++    assert actual['gaps'] == {'order_identity_conflict': 1}
++    for key in ('started_ms', 'finished_ms', 'batch_id'):
++        expected.pop(key)
++        actual.pop(key)
++    assert actual == expected
++    assert db.pool.get_idle_size() == 1
++
++
++@pytest.mark.asyncio
++async def test_collector_first_identity_match_still_conflicts_and_negative_time_sorts_as_zero():
++    db, exchange = DB([]), client()
++    prior = [dict(observation('z', order), id=i, observed_at=stamp(-100))
++             for i, order in enumerate((10, 11, 10), 1)]
++    db.fetch_all = AsyncMock(side_effect=[[reservation('z'), reservation('a')], prior, []])
++    exchange.get_order_by_client_id.side_effect = lambda symbol, cid: observation(cid)['raw_payload']
++    result = await collect_entry_activity(db, exchange, 'default')
++    assert [call.args[1] for call in exchange.get_order_by_client_id.await_args_list] == ['a', 'z']
++    assert result['succeeded_client_order_ids'] == ['a']
++    assert result['gaps'] == {'order_identity_conflict': 1}
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('stream', [False, True])
++@pytest.mark.parametrize('limit', ['rows', 'bytes'])
++async def test_reader_shared_budget_and_exact_limit(monkeypatch, stream, limit, caplog):
++    from ai_tuner.allocation import activity_evidence as module
++
++    tables = [[reservation()], [observation()], [], [fill()], [{'kind': 'note', 'payload': '敏感信息'}]]
++    rows = [row for table in tables for row in table]
++    size = sum(len(json.dumps(row, sort_keys=True, separators=(',', ':'), default=str).encode())
++               for row in rows)
++    monkeypatch.setattr(module, '_MAX_ACTIVITY_ROWS', len(rows))
++    monkeypatch.setattr(module, '_MAX_ACTIVITY_BYTES', size)
++
++    class Stream:
++        async def consume_readonly(self, query, *args, consume):
++            for row in self.tables.pop(0):
++                consume(row)
++
++    def adapter():
++        db = Stream() if stream else DB([])
++        db.tables = tables.copy()
++        db.fetch_all = AsyncMock(side_effect=([] if stream else tables) + [[{'healthy': True}]])
++        return db
++
++    result = await read_activity_evidence(adapter(), 'default', 100, 300, ['hrs'])
++    assert result['hrs'] == project(tables[0], tables[1], tables[3], tables[4])
++    assert result['hrs']['owned_entry_fills'] == 1
++
++    if limit == 'rows':
++        monkeypatch.setattr(module, '_MAX_ACTIVITY_ROWS', len(rows) - 1)
++    else:
++        monkeypatch.setattr(module, '_MAX_ACTIVITY_BYTES', size - 1)
++    monkeypatch.setattr(module, 'project_activity_evidence', lambda *a, **kw: pytest.fail('partial projection'))
++    db = adapter()
++    result = await read_activity_evidence(db, 'default', 100, 300, iter(['hrs', 'new_coin']))
++    assert db.fetch_all.await_count == (0 if stream else 5)
++    assert set(result) == {'hrs', 'new_coin'}
++    reason = f'activity_{limit}_budget_exceeded'
++    for report in result.values():
++        assert report == dict(account_id='default', start_ms=100, end_ms=300,
++                              owned_entry_fills=None, verified_filled_entry_orders=None,
++                              coverage_complete=False, source_id='entry-activity:unavailable',
++                              reasons=['activity_source_unavailable', reason])
++    assert reason in caplog.text and '敏感信息' not in caplog.text
++
++
++@pytest.mark.asyncio
++async def test_reader_runtime_tables_share_budget(monkeypatch):
++    from ai_tuner.allocation import activity_evidence as module
++
++    class Stream:
++        fetch_all = AsyncMock()
++
++        async def consume_readonly(self, query, *args, consume):
++            if query == module._WINDOW_FACTS:
++                assert args == ('default', 100, 300)
++                consume(dict(kind='protocol_window', payload=dict(version=module.CERT_VERSION)))
++            elif 'FROM trading.entry_protocol_' in query:
++                consume({'account_id': 'default'})
++
++    monkeypatch.setattr(module, '_MAX_ACTIVITY_ROWS', 4)
++    result = await read_activity_evidence(Stream(), 'default', 100, 300, ['hrs'])
++    assert 'activity_rows_budget_exceeded' in result['hrs']['reasons']
++    Stream.fetch_all.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('failure', [False, True])
++async def test_reader_repeated_cancellation_waits_for_projection(monkeypatch, failure):
++    import threading
++    from ai_tuner.allocation import activity_evidence as module
++
++    loop = asyncio.get_running_loop()
++    started = asyncio.Event()
++    release = threading.Event()
++    finished = threading.Event()
++
++    def project_in_thread(*args, **kwargs):
++        loop.call_soon_threadsafe(started.set)
++        try:
++            assert release.wait(5)
++            if failure:
++                raise ValueError('worker failure after cancellation')
++            return {}
++        finally:
++            finished.set()
++
++    monkeypatch.setattr(module, 'project_activity_evidence', project_in_thread)
++    db = DB([])
++    db.fetch_all = AsyncMock(side_effect=[[], [], [], [], [], [{'healthy': True}]])
++    reader = asyncio.create_task(read_activity_evidence(db, 'default', 100, 300, ['hrs']))
++    try:
++        await asyncio.wait_for(started.wait(), 3)
++        for _ in range(2):
++            reader.cancel()
++            await asyncio.sleep(0)
++            assert not reader.done()
++    finally:
++        release.set()
++    with pytest.raises(asyncio.CancelledError):
++        await reader
++    assert finished.is_set()
++
++
++@pytest.mark.asyncio
++async def test_reader_streams_multiple_batches_and_releases_lease(activity_manager, pg_activity, monkeypatch):
++    from ai_tuner.allocation import activity_evidence as module
++
++    await pg_activity.execute("""
++        ALTER TABLE trading.execution_fact_cursor ADD COLUMN raw text;
++        INSERT INTO trading.execution_fact_cursor
++        SELECT 'default','userTrades','AAAUSDT',i,i+1,true,'ok',repeat('x',1200)
++        FROM generate_series(1,260) i;
++        INSERT INTO trading.execution_fact_fill
++        SELECT 'default','AAAUSDT',i,10,'BUY',2,now() FROM generate_series(1,260) i
++    """)
++    db = activity_manager
++    db.fetch_all = AsyncMock(wraps=db.fetch_all)
++    expected = await read_activity_evidence(PGWrapper(pg_activity), 'default', 100, 300, ['hrs'])
++    assert expected['hrs']['source_id'].startswith('entry-activity:sha256:')
++    assert await read_activity_evidence(db, 'default', 100, 300, ['hrs']) == expected
++    assert db.fetch_all.await_count == 1
++    assert db.pool.get_idle_size() == 1
++    monkeypatch.setattr(module, '_MAX_ACTIVITY_ROWS', 150)
++    result = await read_activity_evidence(db, 'default', 100, 300, ['hrs'])
++    assert 'activity_rows_budget_exceeded' in result['hrs']['reasons']
++    monkeypatch.setattr(module, '_OBSERVATIONS', 'SELECT $1::text,1/(i-129) FROM generate_series(1,300) i')
++    result = await read_activity_evidence(db, 'default', 100, 300, ['hrs'])
++    assert result['hrs']['reasons'] == ['activity_source_unavailable']
++    assert db.fetch_all.await_count == 1
++    assert db.pool.get_idle_size() == 1
++    assert await db.fetch_all('SELECT 1 AS value') == [{'value': 1}]
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('case', ['empty', 'one', 'pm', 'archive', 'gap'])
++async def test_reader_cursor_digest_and_symbol_coverage_match_original_rows(monkeypatch, case):
++    from decimal import Decimal
++    from ai_tuner.allocation import activity_evidence as module
++
++    monkeypatch.setenv('TRADE_ACCOUNT_ID', 'default')
++    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS', '200')
++    monkeypatch.setattr(module, '_CURSOR_BLOCK_BYTES', 67)
++    left = dict(cursor(), covered_until_ms=199, raw='大' * 240, timestamp=stamp(199), cost=Decimal('1.20'))
++    if case == 'archive':
++        left['source'] = 'fapi/pm-archive-userTrades'
++    right = dict(cursor(), source='fapi/userTrades', window_start_ms=201 if case == 'gap' else 200)
++    rows = [left, dict(cursor(), symbol='BBBUSDT'), dict(right, request_status='failed'),
++            dict(right, page_complete=False), dict(right, income_type='OTHER'),
++            dict(right, account_id='other'), left, right]
++    if case in ('empty', 'one'):
++        rows = rows[:int(case == 'one')]
++    facts = protocol_facts() + [batch([])]
++    expected = project(facts=facts, cursors=rows)
++    assert expected['coverage_complete'] is (case in ('pm', 'archive'))
++
++    original = module.coverage_watermark
++    checked = []
++
++    def coverage(selected, *args):
++        selected = list(selected)
++        checked.append(len(selected))
++        assert all(row.get('symbol') == 'AAAUSDT' for row in selected)
++        return original(selected, *args)
++
++    monkeypatch.setattr(module, 'coverage_watermark', coverage)
++    db = DB([])
++    db.fetch_all = AsyncMock(side_effect=[[], [], rows, [], facts, [{'healthy': True}]])
++    actual = await read_activity_evidence(db, 'default', 100, 300, ['hrs'])
++    assert actual['hrs'] == expected
++    assert checked == [sum(row['symbol'] == 'AAAUSDT' for row in rows)]
++
++
++@pytest.mark.asyncio
++async def test_reader_cursor_budget_charges_uncompressed_full_rows(monkeypatch):
++    from ai_tuner.allocation import activity_evidence as module
++
++    monkeypatch.setattr(module, '_MAX_ACTIVITY_BYTES', 2048)
++    db = DB([])
++    db.fetch_all = AsyncMock(side_effect=[[], [], [dict(cursor(), raw='x' * 5000)]])
++    result = await read_activity_evidence(db, 'default', 100, 300, ['hrs'])
++    assert 'activity_bytes_budget_exceeded' in result['hrs']['reasons']
++    assert db.fetch_all.await_count == 3
++
++
++@pytest.mark.asyncio
++async def test_activity_read_contention_never_starts_a_second_history(monkeypatch):
++    from ai_tuner.allocation import activity_evidence as module
++    first, other = DB([]), DB([])
++    entered, release = asyncio.Event(), asyncio.Event()
++
++    async def hold(*args):
++        entered.set()
++        await release.wait()
++        return []
++
++    first.fetch_all, other.fetch_all = AsyncMock(side_effect=hold), AsyncMock(return_value=[])
++    reader = asyncio.create_task(read_activity_evidence(first, 'default', 1, 5, ['hrs']))
++    try:
++        await asyncio.wait_for(entered.wait(), 1)
++        monkeypatch.setattr(module, '_READER_WAIT_SECONDS', 0)
++        report = await read_activity_evidence(other, 'default', 1, 5, ['hrs'])
++        assert report['hrs']['reasons'] == ['activity_source_unavailable', 'activity_reader_busy']
++        assert report['hrs']['owned_entry_fills'] is None and not report['hrs']['coverage_complete']
++        other.fetch_all.assert_not_awaited()
++        monkeypatch.setattr(module, '_READER_WAIT_SECONDS', 5)
++        waiter = asyncio.create_task(read_activity_evidence(other, 'default', 1, 5, ['hrs']))
++        await asyncio.sleep(0)
++        assert not waiter.done()
++        waiter.cancel()
++        with pytest.raises(asyncio.CancelledError):
++            await waiter
++        other.fetch_all.assert_not_awaited()
++    finally:
++        reader.cancel()
++        with pytest.raises(asyncio.CancelledError):
++            await reader
++    await read_activity_evidence(other, 'default', 1, 5, ['hrs'])
++    assert other.fetch_all.await_count == 6
+diff --git a/tests/test_allocation_remediation/test_runtime_digest.py b/tests/test_allocation_remediation/test_runtime_digest.py
+new file mode 100644
+index 00000000..282467fd
+--- /dev/null
++++ b/tests/test_allocation_remediation/test_runtime_digest.py
+@@ -0,0 +1,33 @@
++from datetime import datetime, timezone
++from decimal import Decimal
++from uuid import UUID
++
++import pytest
++
++from ai_tuner.allocation.entry_protocol import _runtime_digest, build_certificate
++from strategies.hrs.entry_protocol_contract import digest
++
++
++@pytest.mark.parametrize("size", [0, 1, 257])
++def test_hash_matches_canonical_contract(size):
++    admissions = [dict(slot_id=UUID(int=1), admitted_at=datetime(2026,1,1,tzinfo=timezone.utc))]
++    boots = [dict(k='\\n"雪', payload='{"quantity":"12.400","side":"buy"}')]
++    events = [dict(event_key=str(n), quantity=Decimal('1.2400'), payload={'line':'x\ny','n':n})
++              for n in range(size)]
++    for rows in [events, events[::-1]]:
++        assert _runtime_digest(admissions, boots, iter(rows)) == digest(
++            dict(events=rows, boots=boots, admissions=admissions))
++    assert _runtime_digest([], [], []) == digest(dict(events=[], boots=[], admissions=[]))
++
++
++def test_runtime_digest_rejects_malformed_input():
++    with pytest.raises(ValueError):
++        _runtime_digest([], [], [{'payload':'{'}])
++
++
++def test_unselected_facts_still_participate_in_identity_check():
++    facts = (dict(account_id='default', id=1, kind=kind, payload='{')
++             for kind in ['collection_batch', 'capture_boundary'])
++    with pytest.raises(ValueError, match='duplicate source identity'):
++        build_certificate(facts, {}, account_id='default', boundary_id=1, start_ms=0,
++                          end_ms=1, cutoff_ms=120001)

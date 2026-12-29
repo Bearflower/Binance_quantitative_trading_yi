@@ -170,3 +170,31 @@ async def test_readset_immutability_prevents_count_neutral_replacement(connectio
     }[operation]
     with pytest.raises(asyncpg.RaiseError,match='immutable input'):await reader.execute(sql)
     assert (await counts(reader))['facts']==1
+
+
+@pytest.mark.asyncio
+async def test_observation_copy_keeps_all_negative_evidence_and_raw_count(connections):
+    from scripts import hrs_entry_protocol_publish as pub
+    reader, writer, _ = connections
+    await reader.execute("""ALTER TABLE trading.entry_protocol_runtime_event ADD COLUMN slot_id text DEFAULT 'a',
+             ADD COLUMN generation bigint DEFAULT 1;
+        INSERT INTO trading.entry_protocol_runtime_event(account_id,kind,event_time)
+        SELECT 'default','observed',to_timestamp(10000-i) FROM generate_series(1,1000) i;
+        INSERT INTO trading.entry_protocol_runtime_event(account_id,kind,generation,event_time)
+        VALUES ('default','observed',2,to_timestamp(10)),('default','observed',2,to_timestamp(10)),
+               ('default','stopped',1,to_timestamp(100)),('default','missing',1,to_timestamp(20)),
+               ('default','continuity_gap',2,to_timestamp(5)),('default','source_denied',2,to_timestamp(1)),
+               ('other','observed',2,to_timestamp(20));""")
+    sql = pub._observation_snapshot_copy_sql('default')
+    data = await reader.fetch(sql[len('COPY ('):-len(') TO STDOUT')])
+    class Session:
+        def copy_json_stream(self, query):
+            assert query == sql
+            for marker, body in data:
+                yield marker, json.loads(body)
+    snap = pub._observation_snapshot(Session(), 'default')
+    assert sorted(e['id'] for e in snap['runtime']['events']) == [1,1002,1003,1004,1005,1006]
+    expected = pub._observation_snapshot_counts(snap,'default')
+    assert expected['events'] == 1006 and expected == await observation_counts(reader)
+    await writer.execute("INSERT INTO trading.entry_protocol_runtime_event(id,account_id,kind) VALUES(-1,'default','observed')")
+    assert expected != await observation_counts(reader)

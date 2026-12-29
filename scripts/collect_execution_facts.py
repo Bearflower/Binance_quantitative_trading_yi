@@ -45,6 +45,41 @@ _FILL_COVERAGE_SQL = """SELECT source,account_id,income_type,symbol,window_start
 
 
 
+async def _monthly_frontier(db, account, symbol, cutover, target):
+    """单次只读快照内分批合并经典账户历史，避免整段游标在 Python 堆中常驻。"""
+    if (account_cutover_ms(account) != cutover
+            or not callable(getattr(type(db), 'consume_readonly', None))):
+        rows = await db.fetch_all(_FILL_COVERAGE_SQL, account, symbol)
+        return coverage_watermark(rows, account, cutover, target, FILL_SOURCES, None, symbol)
+
+    # PM 及其归档的覆盖终点至多为切点，无法推进从切点开始的经典水位。
+    query = _FILL_COVERAGE_SQL + " AND source=$3 ORDER BY window_start_ms"
+    frontier = cutover
+    previous = None
+    batch = []
+
+    def flush():
+        nonlocal frontier
+        if batch:
+            frontier = coverage_watermark(batch, account, frontier, target,
+                                          FILL_SOURCES, None, symbol)
+            batch.clear()
+
+    def consume(row):
+        nonlocal previous
+        left = int(row['window_start_ms'])
+        if previous is not None and left < previous:
+            raise ValueError('monthly_cursor_order')
+        previous = left
+        batch.append(row)
+        if len(batch) >= 512:
+            flush()
+
+    await db.consume_readonly(query, account, symbol, FILL_SOURCES[1], consume=consume)
+    flush()
+    return frontier
+
+
 @asynccontextmanager
 async def collector_writer_lock(db, account_id, *, wait_seconds=0):
     """All upgraded collector entry points share one account writer lease.
@@ -166,6 +201,29 @@ class CollectorExporter(ExecutionFactExporter):
         return result
 
 
+class MonthlyCollectorExporter(CollectorExporter):
+    """One lease per complete stream window, including all pages and cursor writes."""
+
+    stream_timeout = 25
+
+    def __init__(self, *, writer_db, **kwargs):
+        super().__init__(**kwargs)
+        self.writer_db = writer_db
+
+    async def _leased(self, operation, *args, **kwargs):
+        async with collector_writer_lock(self.writer_db, self.account_id, wait_seconds=30):
+            # A continuous writer may have advanced this stream between leases.
+            self._cursor_store.clear()
+            # Abort the job on timeout. Never resume with a partially written sink.
+            return await asyncio.wait_for(operation(*args, **kwargs), self.stream_timeout)
+
+    async def export_income(self, *args, **kwargs):
+        return await self._leased(super().export_income, *args, **kwargs)
+
+    async def export_fills(self, *args, **kwargs):
+        return await self._leased(super().export_fills, *args, **kwargs)
+
+
 def _windows(start_ms: int, end_ms: int):
     if start_ms < 0 or start_ms > end_ms:
         raise ValueError("采集窗口无效")
@@ -238,9 +296,7 @@ async def collect_window(
             candidates.update(str(row['symbol']) for row in historical if row.get('symbol'))
         pending = []
         for symbol in sorted(candidates):
-            cursors = await db.fetch_all(_FILL_COVERAGE_SQL, exporter.account_id, symbol)
-            left = coverage_watermark(cursors, exporter.account_id, cutover,
-                                      start_ms, FILL_SOURCES, None, symbol)
+            left = await _monthly_frontier(db, exporter.account_id, symbol, cutover, start_ms)
             if left < start_ms:
                 pending.append((symbol,left))
         # Rotate only the pending set: a permanently unavailable old symbol
@@ -298,8 +354,9 @@ async def _run(args) -> int:
         client, code = _build_client_from_env(read_only=True)
         if client is None:
             raise RuntimeError(f"币安客户端初始化失败，exit={code}")
-        exporter = CollectorExporter(
-            account_id=args.account_id, api_client=client, sink=CoveragePreservingSink(sink),
+        exporter = MonthlyCollectorExporter(
+            writer_db=db,
+            account_id=args.account_id, api_client=client, sink=CoveragePreservingSink(sink, replay_partial=False),
             page_limit=args.page_limit, refresh_completed=True,
         )
         expected_account = os.environ.get("TRADE_ACCOUNT_ID", "default")
@@ -311,10 +368,9 @@ async def _run(args) -> int:
         start_ms, end_ms = collection_window(start_ms, end_ms, client.use_unified_account, cutover)
         if requested != (start_ms, end_ms) and args.start_ms is not None:
             raise ValueError("显式采集窗口跨越账户模式切点，请分两段采集")
-        async with collector_writer_lock(db, args.account_id, wait_seconds=30):
-            report = await collect_window(
-                exporter, db, start_ms, end_ms, pause_seconds=args.pause_seconds,
-            )
+        report = await collect_window(
+            exporter, db, start_ms, end_ms, pause_seconds=args.pause_seconds,
+        )
         report.update(account_mode="pm" if client.use_unified_account else "classic", cutover_ms=cutover)
         if recovery_pin:
             report["collector_recovery_sha256"] = recovery_pin

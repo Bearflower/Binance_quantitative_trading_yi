@@ -3,6 +3,7 @@ import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
 import os
+from shared.hrs_equity_storage import equity_payload_sql
 import json
 from time import monotonic
 import traceback
@@ -34,7 +35,7 @@ async def _database_context(db, account):
     queries += [
         ("SELECT * FROM trading.entry_risk_reservation WHERE account_id=$1", (account,)),
         (CLAIM_EVIDENCE_SELECT + " WHERE c.claim_state IN ('PENDING','ACTIVE')", ()),
-        ('''SELECT account_id,evidence_sha256,segment_id,as_of,available_at,payload
+        (f'''SELECT account_id,evidence_sha256,segment_id,as_of,available_at,{equity_payload_sql()}
             FROM trading.hrs_equity_evidence WHERE account_id=$1 AND segment_id IS NOT NULL
             ORDER BY as_of DESC,available_at DESC LIMIT 2''', (account,)),
         ("""WITH observation AS (SELECT clock_timestamp() AS checked_at)

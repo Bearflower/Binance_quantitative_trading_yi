@@ -28,6 +28,7 @@ from shared.utils import to_aware_utc
 from .scoring_engine import ScoringEngine, ScoringResult
 from .pattern import PatternRecognizer
 from .detector import ListingDetector
+from .entry_decisions import daily_limit_rejection, exceeds_reference, symbol_rejection
 from .recovery_evidence import verify_tp1_tail
 from .executor import (
     TradingExecutor, derive_reached_targets, _PRICE_FRESH_DEFAULT_SECONDS,
@@ -615,7 +616,7 @@ class NewCoinStrategy(BaseStrategy):
         # 2. 反弹比较：实时价严格「超过」参照高点 → 触发闸门
         #    ref_high 来自信号生成时固定的已关闭 K 线窗口（D3：不随重取价抬高）
         ref_high = float(ref.get('breakout_reference_high', 0))
-        if ref_high > 0 and current_price > ref_high:
+        if exceeds_reference(current_price, ref_high):
             msg = (
                 f"反弹放弃: 实时价 {current_price} > 参照高点 {ref_high} "
                 f"（信号生成时固定的已关闭K线窗口）"
@@ -675,15 +676,11 @@ class NewCoinStrategy(BaseStrategy):
                 logger.warning("策略暂停中，跳过交易")
                 return False, "策略连续亏损暂停中"
 
-            # 2. 检查一币一单黑名单
-            if symbol in self.traded_symbols:
-                logger.warning(f"币种已在黑名单中（已交易过）: {symbol}")
-                return False, "该币种已交易过，不可重复开仓"
-
-            # 3. 检查永久黑名单
-            if symbol in self.blacklist:
-                logger.warning(f"币种在永久黑名单中: {symbol}")
-                return False, "币种在永久黑名单中"
+            # 2–3. 已交易及永久黑名单优先于换日和额度判断。
+            rejection = symbol_rejection(symbol, self.traded_symbols, self.blacklist)
+            if rejection:
+                logger.warning(rejection.warning)
+                return False, rejection.reason
 
             # 4. 检查单日开仓限制
             daily_limit = self.config.get('trading', {}).get('daily_trade_limit', 2)
@@ -691,9 +688,10 @@ class NewCoinStrategy(BaseStrategy):
             if self.last_trade_date != today:
                 self.daily_trade_count = 0
                 self.last_trade_date = today
-            if self.daily_trade_count >= daily_limit:
-                logger.warning(f"今日开仓已达上限: {self.daily_trade_count}/{daily_limit}")
-                return False, f"今日开仓已达上限({self.daily_trade_count}/{daily_limit})"
+            rejection = daily_limit_rejection(self.daily_trade_count, daily_limit)
+            if rejection:
+                logger.warning(rejection.warning)
+                return False, rejection.reason
 
             # B3 + R5：优先走新路径（新鲜实时价 + 反弹闸门 + 影子 + 传递时间）
             # 无 breakout_reference → 回退 legacy 旧路径（兼容未升级的 signal）
@@ -745,8 +743,7 @@ class NewCoinStrategy(BaseStrategy):
                         )
                         return None, reason
                     new_price = float(new_quote.price)
-                    if _entry_ref_high and _entry_ref_high > 0 \
-                            and new_price > _entry_ref_high:
+                    if exceeds_reference(new_price, _entry_ref_high):
                         # 反弹突破固定参照（D3：不重算抬高）
                         msg = (
                             f"执行前反弹放弃: 实时价 {new_price} > 固定参照 {_entry_ref_high}"

@@ -19,6 +19,7 @@ import time
 from typing import AsyncIterator, Dict, List, Optional
 
 import aiohttp
+from shared import egress_budget
 
 from .config import CollectorConfig
 from .models import REST_FIELD_MAP, normalize_trade
@@ -109,10 +110,17 @@ class AggTradesRESTClient:
 
     async def _get_once(self, url: str, params: Dict) -> List[Dict]:
         assert self._session is not None, "客户端未进入 async with 上下文"
+        await egress_budget.admit(egress_budget.weight('aggTrades'))
         async with self._session.get(url, params=params) as resp:
+            headers = getattr(resp, 'headers', {})
+            egress_budget.observe(resp.status, headers)
             if resp.status == 200:
-                return await resp.json(content_type=None)
+                body = await resp.json(content_type=None)
+                if egress_budget.observe_market_body(resp.status, headers, body):
+                    raise RESTClientError(resp.status, '交易所限流 -1003')
+                return body
             text = await resp.text()
+            egress_budget.observe_market_body(resp.status, headers, text)
             if resp.status == 429 or resp.status >= 500:
                 # 复制响应头：异常会在响应释放后才被重试逻辑读取（Retry-After）
                 raise aiohttp.ClientResponseError(

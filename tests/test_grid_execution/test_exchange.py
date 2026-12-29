@@ -30,6 +30,8 @@ async def test_order_and_protection_use_current_endpoints():
     client.responses[("GET", "/papi/v1/um/algo/openAlgoOrders")] = []
     client.responses[("DELETE", "/papi/v1/um/algo/order")] = {"complete": True}
     exchange = GridExchange(client)
+    client.responses[("POST", exchange.order_path)] = {"orderId": 91}
+    client.responses[("POST", exchange.stop_path)] = {"algoId": 92}
     await exchange.place_limit("BUY", Decimal("0.02"), Decimal("1900"), "eg-1")
     await exchange.close_position("SELL", Decimal("0.02"), "eg-close")
     await exchange.place_stop("SELL", Decimal("1850"), "eg-stop")

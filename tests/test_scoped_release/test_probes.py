@@ -47,9 +47,12 @@ def test_readonly_report_identity_never_labels_missing_as_fresh():
     import pytest
     from scripts.verify_ledger_risk_release import verify_reports,GateError
     assert verify_reports([], 'main')=={'status':'unavailable','reports':[]}
-    row=dict(account_id='main',window_key='monthly:1000',report_version='exchange-income-v1',report_id='id',start_ms=1000,end_ms=2000,
-        report=dict(account_id='main',window_key='monthly:1000',report_version='exchange-income-v1',report_id='id',start_ms=1000,end_ms=2000,account_coverage_complete=True))
+    row=dict(account_id='main',window_key='monthly:1000',report_version='exchange-income-v2',report_id='id',start_ms=1000,end_ms=2000,
+        report=dict(account_id='main',window_key='monthly:1000',report_version='exchange-income-v2',report_id='id',start_ms=1000,end_ms=2000,account_coverage_complete=True))
     assert verify_reports([row],'main')['status']=='stored_verified'
+    with pytest.raises(GateError, match='pointer identity'):
+        verify_reports([dict(row, report_version='exchange-income-v1',
+                             report=dict(row['report'], report_version='exchange-income-v1'))], 'main')
     for key in ('account_id','window_key','report_version','report_id','start_ms','end_ms'):
         bad=dict(row,report=dict(row['report'],**{key:'wrong'}))
         with pytest.raises(GateError):verify_reports([bad],'main')

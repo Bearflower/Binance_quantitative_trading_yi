@@ -108,6 +108,10 @@ class DailyAllocationRefresher:
 
         Returns: 刷新结果字典，跳过或失败返回 None
         """
+        from shared.live_portfolio import four_live
+        if four_live():
+            logger.warning("四策略切换期间保留原账本，禁止旧分配规则回写")
+            return None
         try:
             if await allocation_frozen(self.db_manager):
                 logger.warning("整改期间资金分配冻结，保留现有额度及配置")

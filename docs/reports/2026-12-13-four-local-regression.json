@@ -1,0 +1,213 @@
+{
+  "date": "2026-12-13",
+  "scope": "分组采用修复后的末次通过结果。两版数据库联合测试和补丁复测独立列示，不叠加。",
+  "passed": 12719,
+  "skipped": 1,
+  "reason": "缺少可选私有快照 HRS_ENTRY_PROTOCOL_RAW_FIXTURE",
+  "groups": {
+    "local-kline": {
+      "source": "matrix4",
+      "summary": "52 passed in 0.47s",
+      "passed": 52
+    },
+    "ai_tuner": {
+      "source": "final4",
+      "summary": "955 passed in 23.25s",
+      "passed": 955
+    },
+    "tests/test_accounting/": {
+      "source": "matrix4",
+      "summary": "590 passed, 1 warning in 2.59s",
+      "passed": 590
+    },
+    "tests/test_aggtrade_collector/": {
+      "source": "reads4",
+      "summary": "97 passed, 16 warnings in 2.32s",
+      "passed": 97
+    },
+    "tests/test_ai_tuner_mvp/": {
+      "source": "matrix4",
+      "summary": "1572 passed in 95.60s (0:01:35)",
+      "passed": 1572
+    },
+    "tests/test_allocation_remediation/": {
+      "source": "final4",
+      "summary": "385 passed in 4.50s",
+      "passed": 385
+    },
+    "tests/test_database_permissions/": {
+      "source": "matrix4",
+      "summary": "78 passed in 34.61s",
+      "passed": 78
+    },
+    "tests/test_grid_dashboard/": {
+      "source": "matrix4",
+      "summary": "28 passed in 0.39s",
+      "passed": 28
+    },
+    "tests/test_grid_execution/": {
+      "source": "matrix4",
+      "summary": "683 passed in 6.89s",
+      "passed": 683
+    },
+    "tests/test_grid_realtime/": {
+      "source": "reads4",
+      "summary": "370 passed in 120.34s (0:02:00)",
+      "passed": 370
+    },
+    "tests/test_ingestion/": {
+      "source": "matrix4",
+      "summary": "39 passed in 1.30s",
+      "passed": 39
+    },
+    "tests/test_kline_service/": {
+      "source": "reads4",
+      "summary": "155 passed, 7 warnings in 11.94s",
+      "passed": 155
+    },
+    "tests/test_mtpcs_fixes/": {
+      "source": "matrix4",
+      "summary": "120 passed in 2.91s",
+      "passed": 120
+    },
+    "tests/test_newcoin_hrs_fixes/": {
+      "source": "matrix4",
+      "summary": "22 passed in 3.45s",
+      "passed": 22
+    },
+    "tests/test_protocol_portability/": {
+      "source": "matrix4",
+      "summary": "31 passed, 1 skipped in 0.05s",
+      "passed": 31
+    },
+    "tests/test_r01_r08_fixes/": {
+      "source": "reads4",
+      "summary": "129 passed, 4 warnings in 0.51s",
+      "passed": 129
+    },
+    "tests/test_risk/": {
+      "source": "matrix4",
+      "summary": "212 passed in 13.85s",
+      "passed": 212
+    },
+    "tests/test_scoped_release/": {
+      "source": "final4",
+      "summary": "138 passed in 1.02s",
+      "passed": 138
+    },
+    "tests/test_scripts/": {
+      "source": "final4",
+      "summary": "1608 passed in 25.35s",
+      "passed": 1608
+    },
+    "tests/test_shadow_replay/": {
+      "source": "matrix4",
+      "summary": "228 passed in 3.65s",
+      "passed": 228
+    },
+    "tests/test_shared/": {
+      "source": "reads4",
+      "summary": "984 passed, 1 deselected, 2 warnings in 96.42s (0:01:36)",
+      "passed": 984
+    },
+    "tests/test_strategies/": {
+      "source": "write4",
+      "summary": "2489 passed, 24 warnings in 47.97s",
+      "passed": 2489
+    },
+    "charts": {
+      "source": "chart4",
+      "summary": "1 passed in 1.20s",
+      "passed": 1
+    },
+    "root": {
+      "source": "matrix4",
+      "summary": "376 passed, 1 deselected, 3 warnings in 3.51s",
+      "passed": 376
+    },
+    "integration": {
+      "source": "matrix4",
+      "summary": "53 passed in 0.85s",
+      "passed": 53
+    },
+    "ai_tuner/allocation/tests": {
+      "source": "matrix4",
+      "summary": "111 passed in 0.60s",
+      "passed": 111
+    },
+    "ai_tuner/reconciler/tests": {
+      "source": "matrix4",
+      "summary": "42 passed in 0.35s",
+      "passed": 42
+    },
+    "strategies/btc_eth/tests": {
+      "source": "matrix4",
+      "summary": "241 passed in 0.53s",
+      "passed": 241
+    },
+    "strategies/btc_eth_aggressive/tests": {
+      "source": "matrix4",
+      "summary": "13 passed in 0.34s",
+      "passed": 13
+    },
+    "strategies/hrs/tests": {
+      "source": "matrix4",
+      "summary": "468 passed in 11.23s",
+      "passed": 468
+    },
+    "strategies/new_coin/tests": {
+      "source": "matrix4",
+      "summary": "258 passed in 0.69s",
+      "passed": 258
+    },
+    "backtest/grid/tests": {
+      "source": "matrix4",
+      "summary": "9 passed in 0.25s",
+      "passed": 9
+    },
+    "dashboard/backend/tests": {
+      "source": "matrix4",
+      "summary": "1 passed, 2 warnings in 0.06s",
+      "passed": 1
+    },
+    "strategies/btc_eth": {
+      "source": "matrix4",
+      "summary": "96 passed in 1.45s",
+      "passed": 96
+    },
+    "strategies/new_coin": {
+      "source": "matrix4",
+      "summary": "85 passed in 0.44s",
+      "passed": 85
+    }
+  },
+  "joint": {
+    "PG15": {
+      "source": "final-joint-15",
+      "egress": 20,
+      "core": 2917,
+      "passed": 2937
+    },
+    "PG16": {
+      "source": "final-joint-16",
+      "egress": 20,
+      "core": 2917,
+      "passed": 2937
+    }
+  },
+  "patched_base": {
+    "passed": 280,
+    "source": "four-archive"
+  },
+  "patch_sha256": "cbf7ed6b47db2df1b2b40e14ac5a49572887f1dc1f9aa3f345bcc9c11ed63878",
+  "log_sha256": {
+    "matrix4": "bff5854ef5255b989e30d888e8352f0636ca8f66816ed90a9a0645923efe5231",
+    "reads4": "e8a38ce52178c874653325de3be035628c892946ac757f9aa106e98f87890b0c",
+    "write4": "41161c8fad0d7413c41f4bc19bde017ab00329ad36c23ed31247f04754983a3d",
+    "chart4": "c70f14d830bf6576721ff4662beb57725c2a9ee65ddd5328c4c9a18cff51a231",
+    "final4": "7800e599d43683d8216e48eb954e1f79c42571cd889fe7eb500d20da5a4f144e",
+    "final-joint-15": "f1144b1d7b683f35bd012ea62c477f2754924347d7c6e354944eee84aee9ccdc",
+    "final-joint-16": "be6c4076e1ca59bf23cffda81780b4345a1d83ce3c8224d04e678b1e98c59b4f",
+    "four-archive": "9720d3189609c7122927535f2cc7b7d0c70d48558e41b63762fa4cd9f20b6262"
+  }
+}

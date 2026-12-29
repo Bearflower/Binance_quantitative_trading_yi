@@ -1,0 +1,415 @@
+[
+  {
+    "day": "2026-12-07",
+    "inspection_block_sha256": "704c8d49ed86c5eb7c76bd968455a93e926a1cdca97d16d8660f0cf5f9af017c",
+    "inspection_systemd_rows": 0,
+    "webhook_ok": true,
+    "red_lines": 3,
+    "warnings": 3,
+    "cpu_pct": 62.89,
+    "memory_pct": 55.64,
+    "disk_pct": 88.6,
+    "free_gb": 7.37,
+    "log_flags": "1 项异常",
+    "digest_journal_lines": 0,
+    "digest_journal_end": null,
+    "matched_sections": null,
+    "missing": [],
+    "archive": {
+      "btc_xau": {
+        "status": "ok",
+        "generated_at": "2026-12-07T07:18:01.289396+08:00",
+        "original_sha256": "6366bd6c94bb7c493a0ff5c5adbee18477ed39a673e4b83e6c689c023747ed3e"
+      },
+      "grid": {
+        "status": "ok",
+        "generated_at": "2026-12-07T07:12:43.004693+08:00",
+        "original_sha256": "44fa598bc1e50afac7acf05cb37f8a16d2ce62157419eb260081ee84ce902879"
+      },
+      "hrs": {
+        "status": "warn",
+        "generated_at": "2026-12-07T07:05:32.338196+08:00",
+        "original_sha256": "442d80265728b6844ed541172add238c9b454865b7756fb90e56aabfad2ea54d"
+      },
+      "hrs_observation": {
+        "status": "warn",
+        "generated_at": "2026-12-07T07:26:00.940723+08:00",
+        "original_sha256": "7f6d013fdf98a817a778ce8831ec80baaf7cf20de69c79c3b93acfc20c285731"
+      },
+      "logs": {
+        "status": "error",
+        "generated_at": "2026-12-07T07:22:13.575201+08:00",
+        "original_sha256": "f85f8799b60fb5baec1bc7c5b80a62c747d43fc499cc8623ab8df3d2489b3fe2"
+      },
+      "mtpcs": {
+        "status": "ok",
+        "generated_at": "2026-12-07T07:28:14.191196+08:00",
+        "original_sha256": "ea21327b12490ca6a78c392b5564066e821ed453a5c18f8834559a1c56c4dfa7"
+      },
+      "profit": {
+        "status": "skip",
+        "generated_at": "2026-12-07T07:34:01.676953+08:00",
+        "original_sha256": "8fe0d97f10c249eaadeb0e105fe71b7ac9507c8e9f85cdfeff0d15d26f31c0fc"
+      },
+      "xau": {
+        "status": "ok",
+        "generated_at": "2026-12-07T07:33:03.880931+08:00",
+        "original_sha256": "9e6532bfcd420f3d89fb7d3a89ecf899491e128c17fd9a485983b380de5fdd22"
+      }
+    },
+    "simulated_payload_bytes": [
+      14504
+    ]
+  },
+  {
+    "day": "2026-12-08",
+    "inspection_block_sha256": "517b3fb7ffc8d120c6e3a6d77028aaf7c1693fb79b9f10267d2052e62e7f35c0",
+    "inspection_systemd_rows": 5,
+    "webhook_ok": true,
+    "red_lines": 4,
+    "warnings": 4,
+    "cpu_pct": 97.91,
+    "memory_pct": 68.07,
+    "disk_pct": 96.7,
+    "free_gb": 2.09,
+    "log_flags": "3 项异常",
+    "digest_journal_lines": 146,
+    "digest_journal_end": "2026-12-08T07:39:03.233669",
+    "matched_sections": 6,
+    "missing": [
+      "profit",
+      "xau"
+    ],
+    "archive": {
+      "btc_xau": {
+        "status": "ok",
+        "generated_at": "2026-12-08T07:18:01.545148+08:00",
+        "original_sha256": "b4028d7eea81e143b9e22a9bffec242e46f98ecc04377ee0bc2bf147dd7b8bd3"
+      },
+      "grid": {
+        "status": "ok",
+        "generated_at": "2026-12-08T07:12:48.300387+08:00",
+        "original_sha256": "28d406d7b97e1e65411b39f3eef6f4dd81fdf86ff977d9b430b21098eb7a84db"
+      },
+      "hrs": {
+        "status": "warn",
+        "generated_at": "2026-12-08T07:05:40.830326+08:00",
+        "original_sha256": "6158f83c67ff79d1b13b283d681cce46c8fb83a3d8b6a25e0a5e758f260cc697"
+      },
+      "hrs_observation": {
+        "status": "warn",
+        "generated_at": "2026-12-08T07:26:01.140331+08:00",
+        "original_sha256": "cb2acb511f0910f7086501d46e13c28a05c32d7a0984ef8a1169e527a6dff416"
+      },
+      "logs": {
+        "status": "error",
+        "generated_at": "2026-12-08T07:22:15.085971+08:00",
+        "original_sha256": "61cccf24875c34e09a7bc09d68b524a602264b035c5903339dc32a0bd9f53ec6"
+      },
+      "mtpcs": {
+        "status": "ok",
+        "generated_at": "2026-12-08T07:28:20.217052+08:00",
+        "original_sha256": "a6d5b1379f6e2ecab9bbe657c3896b313ebc14d1523efb5c9421e78c3bfd603b"
+      }
+    },
+    "simulated_payload_bytes": [
+      13366
+    ]
+  },
+  {
+    "day": "2026-12-09",
+    "inspection_block_sha256": "903c5dc54810c0a5a5f4e8f4b8a9491c70fc9c1ecba9e908641960d9aebba81a",
+    "inspection_systemd_rows": 5,
+    "webhook_ok": true,
+    "red_lines": 4,
+    "warnings": 4,
+    "cpu_pct": 26.24,
+    "memory_pct": 52.72,
+    "disk_pct": 77.7,
+    "free_gb": 14.38,
+    "log_flags": "2 项异常",
+    "digest_journal_lines": 165,
+    "digest_journal_end": "2026-12-09T07:35:01.850935",
+    "matched_sections": 8,
+    "missing": [],
+    "archive": {
+      "btc_xau": {
+        "status": "ok",
+        "generated_at": "2026-12-09T07:18:00.992943+08:00",
+        "original_sha256": "93ce9450350fa356aa1f10fbae20e7c4ceda4e61a0a8022d1f73fcb7903bee98"
+      },
+      "grid": {
+        "status": "ok",
+        "generated_at": "2026-12-09T07:12:27.844610+08:00",
+        "original_sha256": "dbdd5fdbc657ec98e79d1d33eeb1aa87871e90723a86595d6bec36269ada8b8e"
+      },
+      "hrs": {
+        "status": "warn",
+        "generated_at": "2026-12-09T07:05:25.783211+08:00",
+        "original_sha256": "6f0a643e1de582a3d7a4c85c229189e7729e638bb2db4993e2f72f108bb24f5e"
+      },
+      "hrs_observation": {
+        "status": "warn",
+        "generated_at": "2026-12-09T07:26:01.008838+08:00",
+        "original_sha256": "c547ad43ab04615228410f5621aaecc34bf7ee4564e9ac9bc1dc4750fa9e0949"
+      },
+      "logs": {
+        "status": "error",
+        "generated_at": "2026-12-09T07:22:11.088533+08:00",
+        "original_sha256": "65a4d807b7ac396b24ef2e6514b702ad54bab7514e9adc3468a534d5edf41516"
+      },
+      "mtpcs": {
+        "status": "ok",
+        "generated_at": "2026-12-09T07:28:16.504853+08:00",
+        "original_sha256": "cfed3a349cf498fdb83b838b464639a1136dc3dba398563df09bca299d9f5a54"
+      },
+      "profit": {
+        "status": "skip",
+        "generated_at": "2026-12-09T07:34:00.334721+08:00",
+        "original_sha256": "9537faa18931eb722b7cbefde3ad3ebb6872cf2473a64b0b64014b433b2af10e"
+      },
+      "xau": {
+        "status": "warn",
+        "generated_at": "2026-12-09T07:33:00.648754+08:00",
+        "original_sha256": "636bb8b611f7a417ef148ad9bf5a992f9ed5c78a54a86fa71657d485e4a8a1fd"
+      }
+    },
+    "simulated_payload_bytes": [
+      13934
+    ]
+  },
+  {
+    "day": "2026-12-10",
+    "inspection_block_sha256": "6b1791ae5c786b7c3790bf3ef8df5d77916847ff0fe230e86369cb9c71d6871c",
+    "inspection_systemd_rows": 5,
+    "webhook_ok": true,
+    "red_lines": 18,
+    "warnings": 13,
+    "cpu_pct": 22.46,
+    "memory_pct": 62.51,
+    "disk_pct": 78.8,
+    "free_gb": 13.66,
+    "log_flags": "3 项异常",
+    "digest_journal_lines": 168,
+    "digest_journal_end": "2026-12-10T07:36:21.745207",
+    "matched_sections": 8,
+    "missing": [],
+    "archive": {
+      "btc_xau": {
+        "status": "ok",
+        "generated_at": "2026-12-10T07:18:00.342235+08:00",
+        "original_sha256": "bd62c337bd49334e0047f585928f41cf64eae59b4cd26102f1df82f4ab3aaabc"
+      },
+      "grid": {
+        "status": "warn",
+        "generated_at": "2026-12-10T07:12:21.443783+08:00",
+        "original_sha256": "9616b5701bf4bbdcbc6ce9fe044375612f4e2beabf619bef8534f95609628d7f"
+      },
+      "hrs": {
+        "status": "warn",
+        "generated_at": "2026-12-10T07:07:33.622911+08:00",
+        "original_sha256": "9358e801919fa8554c3cde7aebad674ae4c8a79aec87da0435de25162f2f1509"
+      },
+      "hrs_observation": {
+        "status": "warn",
+        "generated_at": "2026-12-10T07:26:00.647162+08:00",
+        "original_sha256": "c1526003308812ad173196aaaabf0ed43840e6d009eb1cb388eb008b37ccb87a"
+      },
+      "logs": {
+        "status": "error",
+        "generated_at": "2026-12-10T07:22:05.754266+08:00",
+        "original_sha256": "b2bb1da313b9de177ba3ab60679200ba15a3851e0cca70670f5f1ef4242fdb89"
+      },
+      "mtpcs": {
+        "status": "ok",
+        "generated_at": "2026-12-10T07:28:15.734483+08:00",
+        "original_sha256": "5c26682639fd5cfdcfbe4252d0efd9580e0548ecb44960701970b22f1055fab0"
+      },
+      "profit": {
+        "status": "skip",
+        "generated_at": "2026-12-10T07:34:00.535309+08:00",
+        "original_sha256": "ba439acbda5e3e187f6fb3d488392b2e0fe9f1451983f213e7372d4941de7ce1"
+      },
+      "xau": {
+        "status": "warn",
+        "generated_at": "2026-12-10T07:33:00.258953+08:00",
+        "original_sha256": "42fce02d04c3e972b332350f649f9488b3978d26377f8538c563d420ece930c6"
+      }
+    },
+    "simulated_payload_bytes": [
+      14708
+    ]
+  },
+  {
+    "day": "2026-12-11",
+    "inspection_block_sha256": "ded29f8f78696ea4efa64ecc3701c3bc0ead9473b7117f3228602373b15d6772",
+    "inspection_systemd_rows": 5,
+    "webhook_ok": true,
+    "red_lines": 17,
+    "warnings": 12,
+    "cpu_pct": 98.69,
+    "memory_pct": 79.8,
+    "disk_pct": 80.0,
+    "free_gb": 12.83,
+    "log_flags": "5 项异常",
+    "digest_journal_lines": 171,
+    "digest_journal_end": "2026-12-11T07:35:01.600365",
+    "matched_sections": 8,
+    "missing": [],
+    "archive": {
+      "btc_xau": {
+        "status": "error",
+        "generated_at": "2026-12-11T07:18:00.539754+08:00",
+        "original_sha256": "ce7602d09ae17ae69d2384c97d4410bf6d9af49a59f59a3d020dec50f89684fd"
+      },
+      "grid": {
+        "status": "warn",
+        "generated_at": "2026-12-11T07:12:31.366813+08:00",
+        "original_sha256": "34ff9825023205aa3934a87bdec00154019dc54b33ad10443f548be9f70dbf46"
+      },
+      "hrs": {
+        "status": "warn",
+        "generated_at": "2026-12-11T07:05:21.990749+08:00",
+        "original_sha256": "6d3bc04a860615601af40b67fc4e68e0942ece9fe0f5dac1f19ee1cd5eadfe1e"
+      },
+      "hrs_observation": {
+        "status": "warn",
+        "generated_at": "2026-12-11T07:26:00.546914+08:00",
+        "original_sha256": "cfb8c239317d18021a3c38c0dd573614c827a9ddce25c07cdc55bd4e465bf5a8"
+      },
+      "logs": {
+        "status": "error",
+        "generated_at": "2026-12-11T07:22:06.831749+08:00",
+        "original_sha256": "464458542d049dbcec2adb19a1bb00a67900fdc5d6cd881f2ed8636c4822cdde"
+      },
+      "mtpcs": {
+        "status": "warn",
+        "generated_at": "2026-12-11T07:28:18.362390+08:00",
+        "original_sha256": "c83cd1fc0c6c7bc681c541321ffcf798e1a1b31470d869d6aa9a7ce7456a55ea"
+      },
+      "profit": {
+        "status": "skip",
+        "generated_at": "2026-12-11T07:34:00.319719+08:00",
+        "original_sha256": "107f21762217e7f705c115e487bbe780910d0628b862987a0b1c95b378b28a1c"
+      },
+      "xau": {
+        "status": "warn",
+        "generated_at": "2026-12-11T07:33:01.645581+08:00",
+        "original_sha256": "b5656ac7fb6778071efe297c498b465ab6a48ca896bf01046785b32dd030aa07"
+      }
+    },
+    "simulated_payload_bytes": [
+      15071
+    ]
+  },
+  {
+    "day": "2026-12-12",
+    "inspection_block_sha256": "7df7c54e60c326273ec168e2a8384450f517a481aac76973fca5b9eeb0161d4a",
+    "inspection_systemd_rows": 5,
+    "webhook_ok": true,
+    "red_lines": 8,
+    "warnings": 6,
+    "cpu_pct": 99.7,
+    "memory_pct": 59.31,
+    "disk_pct": 81.3,
+    "free_gb": 12.02,
+    "log_flags": "5 项异常",
+    "digest_journal_lines": 138,
+    "digest_journal_end": "2026-12-12T07:39:00.953383",
+    "matched_sections": 6,
+    "missing": [
+      "profit",
+      "xau"
+    ],
+    "archive": {
+      "btc_xau": {
+        "status": "ok",
+        "generated_at": "2026-12-12T07:18:00.356208+08:00",
+        "original_sha256": "31ff081b97643c61591aba92f7ecaba852ba2fe2694a0ba3a66d74efe18df996"
+      },
+      "grid": {
+        "status": "warn",
+        "generated_at": "2026-12-12T07:12:24.149264+08:00",
+        "original_sha256": "86d4434cf088f3a88ff4d8911f132606dbfa7f00eb2d7c234510e677e044dd91"
+      },
+      "hrs": {
+        "status": "warn",
+        "generated_at": "2026-12-12T07:05:40.443660+08:00",
+        "original_sha256": "2619759926cda9e8fd0e46c4f12c5b733df169261e5e0b386e1ac2ee77d454ce"
+      },
+      "hrs_observation": {
+        "status": "warn",
+        "generated_at": "2026-12-12T07:26:00.497652+08:00",
+        "original_sha256": "5d8dfa4bf47f0939bd069ae2d4a3ff44e30baf19608d9d6f951dfba474f9f482"
+      },
+      "logs": {
+        "status": "error",
+        "generated_at": "2026-12-12T07:22:16.065673+08:00",
+        "original_sha256": "9406c187716e7d2a97892dbc628e7602a18ba8aa52afc4440b891e3d61a22fcb"
+      },
+      "mtpcs": {
+        "status": "warn",
+        "generated_at": "2026-12-12T07:28:19.669138+08:00",
+        "original_sha256": "1150803c8e04d39fe0a41d0d2f8f583ee199765a5e194c2d77370021ee0bcb15"
+      }
+    },
+    "simulated_payload_bytes": [
+      12812
+    ]
+  },
+  {
+    "day": "2026-12-13",
+    "inspection_block_sha256": "48d47a130a48d2ca5d9716e60a8806c656fbf30996c9ad4fa49b654c7844158c",
+    "inspection_systemd_rows": 5,
+    "webhook_ok": true,
+    "red_lines": 9,
+    "warnings": 6,
+    "cpu_pct": 42.8,
+    "memory_pct": 66.32,
+    "disk_pct": 82.1,
+    "free_gb": 11.49,
+    "log_flags": "5 项异常",
+    "digest_journal_lines": 142,
+    "digest_journal_end": "2026-12-13T07:39:03.508469",
+    "matched_sections": 6,
+    "missing": [
+      "profit",
+      "xau"
+    ],
+    "archive": {
+      "btc_xau": {
+        "status": "ok",
+        "generated_at": "2026-12-13T07:18:00.825113+08:00",
+        "original_sha256": "a67abf76deb9519e8b54447b791507967bbe3b4d67ddf5a4b89bc3418b5fc1a8"
+      },
+      "grid": {
+        "status": "warn",
+        "generated_at": "2026-12-13T07:12:24.921774+08:00",
+        "original_sha256": "d362f85ac0fa988d86ee56dec5255e686e5ceeed34f4f0230912ed3d271e74e0"
+      },
+      "hrs": {
+        "status": "warn",
+        "generated_at": "2026-12-13T07:05:44.167138+08:00",
+        "original_sha256": "c48f154d7d85f642f18fedc16000bcbf256b29f82c1ca9ae49815fa37957f408"
+      },
+      "hrs_observation": {
+        "status": "warn",
+        "generated_at": "2026-12-13T07:26:00.347177+08:00",
+        "original_sha256": "ad6b9003114e43b1617bf17f9de1de1a35f6e8c8a8025ca44f65b41d2059eb0e"
+      },
+      "logs": {
+        "status": "error",
+        "generated_at": "2026-12-13T07:22:28.449845+08:00",
+        "original_sha256": "2557bad44007df383d52fb84ab9cd761df600d3a77b6849233d3496c2252e270"
+      },
+      "mtpcs": {
+        "status": "warn",
+        "generated_at": "2026-12-13T07:28:22.158644+08:00",
+        "original_sha256": "7983dd9a04a6eebe5eefacd87bae78d23d02a24b7fdc13bfa549041501a92e84"
+      }
+    },
+    "simulated_payload_bytes": [
+      13003
+    ]
+  }
+]

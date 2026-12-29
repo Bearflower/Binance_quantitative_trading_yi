@@ -465,3 +465,147 @@ async def test_admit_deadline_raises_budget_yield_error():
         await b.admit()
     assert caught.value.code == -1003
     assert getattr(caught.value, 'retryable', True) is False
+
+
+@pytest.mark.asyncio
+async def test_scoped_get_yields_behind_an_existing_cooldown_waiter():
+    m = load()
+    clock = Clock()
+    first_waiting = asyncio.Event()
+    release = asyncio.Event()
+    url = 'https://fapi.binance.com'
+
+    async def sleep(delay):
+        first_waiting.set()
+        await release.wait()
+        clock.now += delay
+
+    b = m.RequestBudget(clock=clock.monotonic, sleep=sleep)
+    b.blocked_until = 61
+    async def read():
+        async with b.slot(url):
+            return clock.now
+
+    first = asyncio.create_task(read())
+    try:
+        await asyncio.wait_for(first_waiting.wait(), .5)
+        with m.request_priority(deadline=45):
+            with pytest.raises(m.BudgetYieldError):
+                await asyncio.wait_for(read(), .2)
+        assert clock.now == 0 and len(b._waiters) == 1 and b.blocked_until == 61
+    finally:
+        release.set()
+        assert await asyncio.wait_for(first, .5) == 61
+    assert not b._waiters
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('signed,history,status,stamp,capture', [
+    (False, (), 200, 1234567, True), (True, (), 200, 1234567, False),
+    (False, (1,), 200, 1234567, False), (False, (), 503, 1234567, False),
+    (False, (), 200, True, False), (False, (), 200, -1, False)])
+async def test_only_direct_public_time_populates_instance_probe(monkeypatch, signed, history, status, stamp, capture):
+    from types import SimpleNamespace
+    m = load()
+    client = m.BudgetedReadOnlyBinanceClient('test', 'secret', use_unified_account=False, testnet=False)
+    other = m.BudgetedReadOnlyBinanceClient('test', 'secret', use_unified_account=False, testnet=False)
+
+    async def read(self, method, endpoint, params, signed):
+        url = m.URL(self.base_url + endpoint)
+        response = SimpleNamespace(url=url, status=status, history=history, headers={})
+        args = SimpleNamespace(method=method, url=url, response=response)
+        ctx = SimpleNamespace()
+        await self._request_started(None, ctx, args)
+        await self._observe_response(None, ctx, args)
+        return {'serverTime': stamp}
+
+    monkeypatch.setattr(m.ReadOnlyBinanceClient, '_request_once', read)
+    assert await client._request_once('GET', '/fapi/v1/time', signed=signed) == {'serverTime': stamp}
+    probe = getattr(client, '_classic_clock_probe', None)
+    assert (probe is not None) is capture
+    if capture:
+        assert probe[0] <= probe[1] and probe[2] <= probe[3] and probe[4] == stamp
+    assert getattr(other, '_classic_clock_probe', None) is None
+
+
+@pytest.mark.asyncio
+async def test_real_process_cooldown_is_seen_before_dispatch_and_combines_with_legacy(monkeypatch):
+    from types import SimpleNamespace
+    m = load()
+    b, clock = budget(m)
+    guard = m.binance_api.GlobalRateLimitCooldown(clock.monotonic)
+    monkeypatch.setattr(m.binance_api, '_global_cooldown', guard)
+    monkeypatch.delattr(m.binance_api, 'binance_cooldown', raising=False)
+    await guard.set_cooldown(60)
+    url = 'https://fapi.binance.com/fapi/v3/account'
+    with m.request_priority(deadline=45), pytest.raises(m.BudgetYieldError):
+        async with b.slot(url):
+            pytest.fail('must not hold dispatch lock inside process cooldown')
+    assert not b.lock.locked() and not b._waiters and not clock.sleeps
+    assert b._delay(url) == 61 and guard._remaining_seconds() == 60
+    monkeypatch.setattr(m.binance_api, 'binance_cooldown', SimpleNamespace(remaining=lambda _: 70), raising=False)
+    assert b._delay(url) == 71
+    monkeypatch.delattr(m.binance_api, 'binance_cooldown')
+    clock.now = 62
+    assert b._delay(url) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('priority',[0,10])
+async def test_pending_deadline_expires_even_without_queue_progress(priority):
+    m = load()
+    b = m.RequestBudget()
+    async with b.slot(''):
+        b.next_request = 0
+        started = b.clock()
+        async def expire():
+            with m.request_priority(priority,deadline=b.clock()+.03):
+                async with b.slot(''):
+                    pytest.fail('stale request dispatched')
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(expire(),.5)
+        assert b.clock() - started < .35
+        assert len(b._waiters)==1
+    assert not b._waiters and not b.lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_native_sampling_wins_next_slot_but_never_bypasses_cooldown():
+    m = load()
+    b, clock = budget(m)
+    order = []
+    async def run(label, priority):
+        with m.request_priority(priority):
+            async with b.slot(''):
+                order.append(label)
+    async with b.slot(''):
+        obs = asyncio.create_task(run('observation',m.OBSERVATION_PRIORITY))
+        await asyncio.sleep(0)
+        native = asyncio.create_task(run('native',m.NATIVE_PRIORITY))
+        await asyncio.sleep(0)
+    await asyncio.gather(obs,native)
+    assert order == ['native','observation']
+    b.observe(429,{'Retry-After':'65'})
+    with m.request_priority(m.NATIVE_PRIORITY,deadline=clock.now+45), pytest.raises(m.BudgetYieldError):
+        async with b.slot(''):
+            pytest.fail('ignored server cooldown')
+
+
+@pytest.mark.asyncio
+async def test_four_auxiliary_reads_yield_before_primary_limit(monkeypatch):
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    m = load()
+    b, clock = budget(m)
+    b.observe(200, {'X-MBX-USED-WEIGHT-1M': '1700'})
+    for lane in (m.OBSERVATION_PRIORITY, m.BACKGROUND_PRIORITY):
+        with m.request_priority(lane), pytest.raises(m.BudgetYieldError):
+            async with b.slot(''):
+                pytest.fail('auxiliary request used reserved headroom')
+    assert not b._waiters and not b.lock.locked()
+    with m.request_priority(m.NATIVE_PRIORITY):
+        async with b.slot(''):
+            assert not clock.sleeps
+    b.observe(429, {'Retry-After':'90'})
+    with m.request_priority(m.NATIVE_PRIORITY,deadline=clock.now+45), pytest.raises(m.BudgetYieldError):
+        async with b.slot(''):
+            pytest.fail('bypassed real cooldown')

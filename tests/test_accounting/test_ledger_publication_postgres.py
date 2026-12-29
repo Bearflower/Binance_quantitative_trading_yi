@@ -110,6 +110,31 @@ async def test_real_reader_current_watermark_funding_and_unknown_historical_owne
         assert historical['account_coverage_complete'] is False
         assert historical['publication_status']=='unverified'
         assert historical['as_of'] is None
+        # 月度发布子进程应保留原有发布和闩锁，父进程只接收裁剪后的汇总。
+        from urllib.parse import urlsplit
+        from ai_tuner.monitor import history_process as hp
+        parsed = urlsplit(DSN)
+        conf = dict(host=parsed.hostname, port=parsed.port, user=parsed.username,
+                    database=parsed.path[1:], password=parsed.password or os.environ.get('PGPASSWORD',''))
+        await pool.execute('''CREATE TABLE trading.derived_income_attribution(
+            account_id text,tran_id bigint,strategy text,symbol text,income_type text,income numeric,
+            asset text,event_time_utc timestamptz,method text,evidence text,algorithm_version text)''')
+        window = dict(account_id='main',start_ms=1000,end_ms=2000,strategies=['hrs'])
+        db = SimpleNamespace(**conf, _password=conf['password'])
+        summary = await hp.run_worker(db,window,dict(timeout_seconds=20,reserve_mib=32,
+                                      max_worker_mib=512,poll_ms=100),publish=True)
+        assert summary['by_strategy'] == {'hrs': {'net_usdt':report['by_strategy']['hrs']['net_usdt']}}
+        assert await pool.fetchval("SELECT report_id FROM trading.ledger_report_active WHERE window_key='monthly:1000'")==summary['report_id']
+        async def empty(*args):
+            return {}
+        bound = dict(window, report_id=summary['report_id'])
+        await hp.read_once(conf,bound,empty,empty)
+        with pytest.raises(hp.WorkerFailed, match='report_changed'):
+            await hp.read_once(conf,dict(bound,report_id='never-published'),empty,empty)
+        await pool.execute("INSERT INTO trading.income_ingestion_attempt VALUES ('main','pending')")
+        from shared.accounting.income_integrity import IncomeIntegrityBlocked
+        with pytest.raises(IncomeIntegrityBlocked):
+            await hp.read_once(conf,bound,empty,empty)
     finally:
         await pool.close()
 

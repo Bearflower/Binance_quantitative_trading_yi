@@ -813,3 +813,133 @@ async def test_stalled_feed_restart_flushes_merged_loss_episode(conn, cfg):
     finally:
         replacement.cancel()
         await asyncio.gather(replacement, return_exceptions=True)
+
+
+@pytest.mark.parametrize("stall", [4012, 5327])
+async def test_slow_checkpoint_does_not_add_another_period(conn, cfg, monkeypatch, stall):
+    from types import SimpleNamespace
+    clock = [1797480664029]
+    monkeypatch.setattr(main_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]/1000))
+    sleeps = []
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            raise RuntimeError("stop")
+        clock[0] += round(seconds * 1000)
+        await asyncio.sleep(0)
+
+    service = _service(cfg, conn, lambda: clock[0], trade_feed=_SlowFeed(), sleep=sleep)
+    checkpoint = service._audit().checkpoint
+
+    def slow_commit(*args, **kwargs):
+        checkpoint(*args, **kwargs)
+        if not sleeps:
+            clock[0] += stall
+
+    monkeypatch.setattr(service._audit(), "checkpoint", slow_commit)
+    with pytest.raises(RuntimeError, match="stop"):
+        await service.run()
+    times = [r[0] for r in conn.execute(
+        "select observed_at_ms from queue_audit_checkpoint order by 1")]
+    assert times == [1797480664029, 1797480664029 + stall]
+    assert sleeps == [0, 1]
+    from strategies.grid.realtime.queue_audit import summarize_window
+    result = summarize_window(conn, start_ms=times[0], end_ms=times[-1])
+    assert result["queue_window_eligible"] == (stall <= 5000)
+
+
+@pytest.mark.parametrize("wall,elapsed", [(6327, 6327), (6327, 1000), (1000, 6327), (-500, 1000)])
+async def test_grid_gap_separates_clock_from_scheduler(conn, cfg, monkeypatch, wall, elapsed):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    readings = iter([(1000000, 2000000), (51000000, 902000000)])
+    monkeypatch.setattr(main_mod, "_thread_schedule", lambda: next(readings))
+    clock = [1797480664029, 100.]
+    log = Mock()
+    monkeypatch.setattr(main_mod, "logger", log)
+    monkeypatch.setattr(main_mod, "time", SimpleNamespace(monotonic=lambda: clock[1]))
+    service = _service(cfg, conn, lambda: clock[0])
+    await service.tick()
+    clock[0] += wall
+    clock[1] += elapsed / 1000
+    await service.tick()
+    records = [call.kwargs for call in log.warning.call_args_list if 'elapsed_ms' in call.kwargs]
+    assert len(records) == 1
+    assert records[0]['thread_cpu_ms'] == 50
+    assert records[0]['runnable_wait_ms'] == 900
+    assert records[0]['gap_ms'] == wall
+    assert records[0]['elapsed_ms'] == elapsed
+    assert records[0]['clock_delta_ms'] == wall - elapsed
+    assert records[0]['previous_tick_ms'] == 0
+    assert records[0]['between_ticks_ms'] == elapsed
+
+
+async def test_grid_delay_records_gc_faults_and_unregisters(conn, cfg, monkeypatch):
+    import gc
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    tick = [100.0]
+    faults = [10]
+    log = Mock()
+    before = list(gc.callbacks)
+    monkeypatch.setattr(main_mod, 'logger', log)
+    monkeypatch.setattr(main_mod, 'time', SimpleNamespace(monotonic=lambda: tick[0]))
+    monkeypatch.setattr(main_mod, '_major_faults', lambda: faults[0])
+    sleeps = []
+
+    async def pause(_):
+        if sleeps:
+            raise RuntimeError('done')
+        sleeps.append(1)
+        assert len(gc.callbacks) == len(before) + 1
+        callback = gc.callbacks[-1]
+        tick[0] += 1
+        faults[0] += 4
+        callback('start', {'generation': 2})
+        tick[0] += 5.327
+        faults[0] += 80
+        callback('stop', {'generation': 2})
+        await asyncio.sleep(0)
+
+    service = _service(cfg, conn, lambda: round(tick[0]*1000),
+                       trade_feed=_SlowFeed(), sleep=pause)
+    with pytest.raises(RuntimeError, match='done'):
+        await service.run()
+    assert gc.callbacks == before
+    record, = [c.kwargs for c in log.warning.call_args_list if 'gap_ms' in c.kwargs]
+    assert record['major_faults'] == 84
+    assert record['full_gc_ms'] == 5327
+    assert record['full_gc_major_faults'] == 80
+
+
+async def test_g_slow_notification_does_not_stop_real_checkpoints(conn, cfg, monkeypatch):
+    started, finish = asyncio.Event(), asyncio.Event()
+    calls = []
+    async def slow(*args, **kwargs):
+        calls.append(1)
+        started.set()
+        await finish.wait()
+    times = iter(1_800_000_000_000 + i*1000 for i in range(50))
+    service = _service(cfg, conn, lambda: next(times), trade_feed=_SlowFeed())
+    monkeypatch.setattr(service._delivery, 'pump', slow)
+    async def sleep(_):
+        await asyncio.sleep(0)
+        if service._tick_count == 3:
+            finish.set()
+            raise RuntimeError('end test')
+    service._sleep = sleep
+    with pytest.raises(RuntimeError, match='end test'):
+        await asyncio.wait_for(service.run(), .5)
+    assert started.is_set() and len(calls) == 1
+    assert conn.execute('select count(*) from queue_audit_checkpoint').fetchone()[0] == 3
+
+
+def test_g_samples_preserve_inclusive_feature_boundary(conn, cfg):
+    service = _service(cfg, conn, lambda: 0)
+    for i in range(1000):
+        service._add_sample(i*1000, [make_trade(i+1, i*1000, "2700")])
+    assert len(service._samples) == 301
+    assert service._sample_price(699000) == Decimal('2700')
+    assert service._sample_price(698000) is None

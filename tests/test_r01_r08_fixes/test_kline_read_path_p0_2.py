@@ -361,3 +361,27 @@ async def test_p0_2_indicators_no_data_when_table_unavailable():
         await routes.get_indicators(symbol="BTCUSDT", interval="1h", period=20)
     assert exc.value.status_code == 503
     assert conn.fetch_all_calls == []
+
+
+async def test_closed_before_returns_time_bound_and_uses_bound_parameters(monkeypatch):
+    monkeypatch.setattr(routes.time, "time", lambda: 1796860801)
+    from datetime import datetime
+    conn = _FakeConn(True, [])
+    routes.db = _FakeDB(conn)
+    result = await routes.get_latest_klines('BTCUSDT','1h',100,closed_before_ms=1796860800000)
+    sql, args = conn.fetch_all_calls[-1]
+    assert 'close_time < :cutoff' in sql and 'open_time < :cutoff' in sql
+    assert args == {'limit':100,'cutoff':datetime(2026,12,10)}
+    assert result['closed_before_ms'] == 1796860800000
+    await routes.get_latest_klines('BTCUSDT','1h',100)
+    assert conn.fetch_all_calls[-1][1] == {'limit':100}
+
+
+async def test_historical_read_never_creates_tables(monkeypatch):
+    from unittest.mock import AsyncMock
+    routes.db = _FakeDB(_FakeConn(table_exists=False))
+    monkeypatch.setattr(routes, 'collector', AsyncMock())
+    with pytest.raises(HTTPException) as exc:
+        await routes.get_latest_klines('BTCUSDT','1h',100,closed_before_ms=1700000000000)
+    assert exc.value.status_code == 503
+    routes.collector.ensure_table.assert_not_awaited()

@@ -284,3 +284,66 @@ async def test_submission_confirmed_fill_survives_first_read_failure():
     result=await wait_order_final_state(client,'AAA',order_id=123,timeout_seconds=.001,visibility_delay=0,preserve_confirmed=True,
         initial_order={'status':'PARTIALLY_FILLED','executedQty':'2','origQty':'5','avgPrice':'100','orderId':123})
     assert result.executed_qty==D(2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('sid', ['btc_eth','new_coin','btc_eth_aggressive'])
+async def test_four_denies_missing_main_risk_point(monkeypatch, sid):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from shared.entry_risk_policy import RiskPolicyStore, EntryDenied
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    conn=SimpleNamespace(fetchrow=AsyncMock(side_effect=[{'revision':6},None]))
+    with pytest.raises(EntryDenied):
+        await RiskPolicyStore(SimpleNamespace(pool=True),'default').policy(sid,conn)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('sid',['btc_eth','new_coin'])
+async def test_four_capped_submit_checks_revision_at_transport(monkeypatch,sid):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from shared import classic_entry_guard as guard
+    from shared.entry_risk_policy import RiskPolicyStore,EntryDenied
+    from shared.order_submission_authorization import authorize_submission
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    mgr=SimpleNamespace(strategy_id=sid,db=SimpleNamespace(pool=True))
+    policy=AsyncMock(return_value=dict(mode='capped',revision=7))
+    monkeypatch.setattr(RiskPolicyStore,'policy',policy)
+    sent=[]
+    async def send(**params):
+        await authorize_submission('POST','/fapi/v1/order',dict(params,type='LIMIT',price='10'))
+        sent.append(params)
+    guard.remember(mgr,6,D('11'),D('10'))
+    guard.bind_intent(mgr,'AAA','SELL',1,10)
+    with pytest.raises(EntryDenied,match='changed'):
+        await guard.capped_order(mgr,sid,send,symbol='AAA',side='SELL',quantity='1',order_type='LIMIT')
+    assert not sent
+    with pytest.raises(EntryDenied,match='missing'):
+        await guard.capped_order(mgr,sid,send,symbol='AAA',side='SELL',quantity='1',order_type='LIMIT')
+    guard.remember(mgr,7,D('11'),D('10'))
+    guard.bind_intent(mgr,'AAA','SELL',1,10)
+    await guard.capped_order(mgr,sid,send,symbol='AAA',side='SELL',quantity='1',order_type='LIMIT')
+    assert len(sent)==1
+    await authorize_submission('POST','/fapi/v1/order',{'reduceOnly':True})
+    assert policy.await_count==2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change',[{'symbol':'BBB'},{'side':'BUY'},{'quantity':'1.01'},{'price':'10.01'}])
+async def test_wire_must_still_fit_verified_order(monkeypatch,change):
+    from types import SimpleNamespace
+    from shared import classic_entry_guard as guard
+    from shared.entry_risk_policy import EntryDenied
+    from shared.order_submission_authorization import authorize_submission
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    mgr=SimpleNamespace(strategy_id='new_coin')
+    guard.remember(mgr,1,D('10'),D('10'))
+    guard.bind_intent(mgr,'AAA','SELL',1,10)
+    async def send(**params):
+        params.update(change)
+        await authorize_submission('POST','/fapi/v1/order',dict(params,type='LIMIT'))
+        pytest.fail('order should be blocked')
+    with pytest.raises(EntryDenied,match='capped_wire_exceeds_check'):
+        await guard.capped_order(mgr,'new_coin',send,symbol='AAA',side='SELL',quantity='1',
+                                 order_type='LIMIT',price='10')

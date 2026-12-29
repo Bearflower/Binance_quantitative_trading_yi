@@ -1,0 +1,206 @@
+diff --git a/ai_tuner/engine/request_budget.py b/ai_tuner/engine/request_budget.py
+index 24bb717a..03f68c80 100644
+--- a/ai_tuner/engine/request_budget.py
++++ b/ai_tuner/engine/request_budget.py
+@@ -74,10 +74,18 @@ def _remaining_timeout():
+         0.0, min(MAX_WAIT_SECONDS, deadline - time.monotonic()))
+ 
+ 
++def global_cooldown_remaining():
++    # Current base waits inside _request_once, after dispatch. Check the same
++    # guard before taking the HTTP lock, without ever clearing or shortening it.
++    guard = getattr(binance_api, '_global_cooldown', None)
++    read = getattr(guard, '_remaining_seconds', None)
++    return max(0.0, read()) if callable(read) else 0.0
++
++
+ def legacy_cooldown_remaining(url):
+     """Honor the deployed transport guard too, when present in the base image."""
+     guard = getattr(binance_api, 'binance_cooldown', None)
+-    return guard.remaining(url) if guard is not None else 0.0
++    return max(global_cooldown_remaining(), guard.remaining(url) if guard is not None else 0.0)
+ 
+ 
+ class RequestBudget:
+diff --git a/ai_tuner/monitor/evidence_jobs.py b/ai_tuner/monitor/evidence_jobs.py
+index da9e1073..1107772e 100644
+--- a/ai_tuner/monitor/evidence_jobs.py
++++ b/ai_tuner/monitor/evidence_jobs.py
+@@ -113,13 +113,22 @@ class EvidenceJobs:
+         if self.classic:
+             previous = self.latest_risk()
+             sample_started = time.monotonic()
++            # Owned by this invocation, including the child cancelled by wait_for.
++            stages = []
+             try:
+-                result = await asyncio.wait_for(self._capture_classic_risk(budget),
++                result = await asyncio.wait_for(self._capture_classic_risk(budget, stages=stages),
+                                                 timeout=CLASSIC_SAMPLE_TIMEOUT_SECONDS)
+             except Exception as exc:
+                 from ai_tuner.engine.request_budget import BudgetYieldError
+                 result = classic_budget_block(budget['account_id'])
+-                result['collection_elapsed_ms'] = round((time.monotonic()-sample_started)*1000)
++                finished = time.monotonic()
++                result['collection_elapsed_ms'] = round((finished-sample_started)*1000)
++                if stages and isinstance(exc, (asyncio.TimeoutError, TimeoutError, BudgetYieldError)):
++                    result['collection_stage'] = stages[-1][0]
++                    timing = {}
++                    for (stage, start), (_, end) in zip(stages, stages[1:]+[(None, finished)]):
++                        timing[stage] = timing.get(stage, 0.0) + end-start
++                    result['sample_timing_ms'] = {k: round(v*1000) for k, v in timing.items()}
+                 if isinstance(exc, BudgetYieldError):
+                     result['collection_stage'] = 'native_request_budget'
+                 family = ('BinanceAPIError' if isinstance(exc, BinanceAPIError)
+@@ -155,20 +164,29 @@ class EvidenceJobs:
+         await self._notify_risk(summary)
+         return summary
+ 
+-    async def _capture_classic_risk(self, budget):
++    async def _capture_classic_risk(self, budget, *, stages=None):
+         from ai_tuner.monitor.classic_account_risk import ClassicPolicyChanged
+         from shared.accounting.classic_attribution import (
+             AttributionReadTimeout, ClassicAttributionBlocked, reconcile_classic_attribution,
+         )
+-        from ai_tuner.engine.request_budget import request_priority, BACKGROUND_PRIORITY, BudgetYieldError
++        from ai_tuner.engine.request_budget import (
++            request_priority, BACKGROUND_PRIORITY, BudgetYieldError, global_cooldown_remaining)
++        stages = [] if stages is None else stages
+         started = time.monotonic()
+         read_deadline = started + CLASSIC_ATTRIBUTION_READ_SECONDS
+         for attempt in range(2):
+             try:
++                stages.append(('policy', time.monotonic()))
+                 self._classic_policy = await read_history_acceptance(self.db, budget['account_id'])
+                 attribution = None
+                 if self._classic_policy is not None:
+                     try:
++                        stages.append(('attribution', time.monotonic()))
++                        # The spot UID probe uses its own unbudgeted read-only
++                        # client. Only the process-wide guard applies across hosts.
++                        remaining = global_cooldown_remaining()
++                        if remaining > 0 and time.monotonic() + remaining + 1 >= read_deadline:
++                            raise BudgetYieldError(-1003, 'process cooldown exceeds attribution deadline')
+                         with request_priority(BACKGROUND_PRIORITY, deadline=read_deadline):
+                             attribution = await reconcile_classic_attribution(
+                                 self.db, self.pm, acceptance=self._classic_policy, read_deadline=read_deadline)
+@@ -181,6 +199,7 @@ class EvidenceJobs:
+                             receipt_sha256=self._classic_policy.receipt_sha256,
+                             stage=exc.args[0] if isinstance(exc, AttributionReadTimeout) else 'request_budget')
+                 capture_started = time.monotonic()
++                stages.append(('native', capture_started))
+                 # A 61s IP cooldown cannot fit in this sample. Let admission
+                 # reject it before waiting on the native account transaction.
+                 with request_priority(deadline=started + CLASSIC_SAMPLE_TIMEOUT_SECONDS):
+diff --git a/ai_tuner/tests/test_evidence_jobs.py b/ai_tuner/tests/test_evidence_jobs.py
+index ed853bea..4c098cea 100644
+--- a/ai_tuner/tests/test_evidence_jobs.py
++++ b/ai_tuner/tests/test_evidence_jobs.py
+@@ -408,6 +408,7 @@ async def test_classic_sample_deadline_cancels_work_and_persists_block_without_i
+     assert result['status']=='BLOCKED_DATA'
+     assert result['reasons']==['classic_risk_collection_failed:TimeoutError']
+     assert cancelled==[True]
++    assert result['collection_stage']=='attribution'
+     collect.assert_not_awaited()
+     obj.messenger.send_alert.assert_not_awaited()
+     assert json.loads((tmp_path/'account-risk-latest.json').read_text())['status']=='BLOCKED_DATA'
+@@ -430,6 +431,7 @@ async def test_deadline_in_native_capture_preserves_known_breach(tmp_path,monkey
+     result=await obj.sample_risk()
+     assert result['status']=='SAFETY_REVIEW' and result['known_breach']=={'id':'breach'}
+     assert result['max_drawdown_ratio']=='0.06' and cancelled==[True]
++    assert result['collection_stage']=='native'
+     obj.messenger.send_alert.assert_awaited_once()
+ 
+ 
+@@ -740,3 +742,49 @@ async def test_flat_anchor_cooldown_keeps_completed_batch_and_no_signed_anchor(t
+     assert result['batch_complete'] and result['flat_anchors_observed'] is None
+     assert result['flat_anchor_error'] == 'BudgetYieldError'
+     assert not blocked._waiters and budget._REQUEST_DEADLINE.get() is None
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('cooldown', [37, 60])
++async def test_global_cooldown_skips_impossible_uid_without_claiming_readiness(tmp_path, monkeypatch, cooldown):
++    from ai_tuner.engine import request_budget as budget
++    from shared.accounting import classic_attribution as a
++    obj = job(tmp_path)
++    obj.classic = True
++    guard = budget.binance_api.GlobalRateLimitCooldown()
++    monkeypatch.setattr(budget.binance_api, '_global_cooldown', guard)
++    await guard.set_cooldown(cooldown)
++    monkeypatch.setattr(m, 'read_history_acceptance', AsyncMock(return_value=SimpleNamespace(receipt_sha256='a'*64)))
++    reconcile = AsyncMock(return_value={'ready': True})
++    monkeypatch.setattr(a, 'reconcile_classic_attribution', reconcile)
++    native = AsyncMock(return_value={'status': 'BLOCKED_DATA', 'reasons': ['no_data']})
++    monkeypatch.setattr(m, 'collect_classic_risk', native)
++    await obj._capture_classic_risk(obj.budget)
++    reconcile.assert_not_awaited()
++    native.assert_awaited_once()
++    attribution = native.await_args.kwargs['attribution']
++    assert not attribution['ready'] and attribution['stage'] == 'request_budget'
++    assert guard._remaining_seconds() > cooldown-1
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('phase,v2', [('policy', False), ('attribution', True), ('native', False)])
++async def test_timeout_health_retains_only_stage_and_timings(tmp_path, monkeypatch, phase, v2):
++    import asyncio
++    from shared.accounting import classic_attribution as a
++    obj = job(tmp_path)
++    obj.classic = True
++    obj.config['account_risk']['event_notifications_v2'] = v2
++    policy = SimpleNamespace(receipt_sha256='a'*64)
++    def simulate(name, value):
++        return (AsyncMock(side_effect=asyncio.TimeoutError('sensitive-detail'))
++                if name == phase else AsyncMock(return_value=value))
++    monkeypatch.setattr(m, 'read_history_acceptance', simulate('policy', policy))
++    monkeypatch.setattr(a, 'reconcile_classic_attribution', simulate('attribution', {'ready': True}))
++    monkeypatch.setattr(m, 'collect_classic_risk', simulate('native', {}))
++    result = await obj.sample_risk()
++    health = json.loads(next(tmp_path.glob('risk-health/*/*.json')).read_text())
++    for row in (result, health):
++        assert row['status'] == 'BLOCKED_DATA' and row['collection_stage'] == phase
++        assert 0 <= row['sample_timing_ms'][phase] <= row['collection_elapsed_ms']
++        assert 'sensitive-detail' not in json.dumps(row)
+diff --git a/ai_tuner/tests/test_observation_wiring.py b/ai_tuner/tests/test_observation_wiring.py
+index 81f63a42..9afd5162 100644
+--- a/ai_tuner/tests/test_observation_wiring.py
++++ b/ai_tuner/tests/test_observation_wiring.py
+@@ -58,7 +58,7 @@ async def test_bound_account_change_cannot_reuse_uid(monkeypatch, tmp_path):
+ async def test_risk_timeout_does_not_stop_shadow_sampler(monkeypatch, tmp_path):
+     jobs, policy, capture = prepare(monkeypatch, tmp_path)
+     started = asyncio.Event()
+-    async def attribution_stall(budget):
++    async def attribution_stall(budget, *, stages):
+         started.set()
+         await asyncio.Event().wait()
+     monkeypatch.setattr(jobs, '_capture_classic_risk', attribution_stall)
+diff --git a/ai_tuner/tests/test_request_budget.py b/ai_tuner/tests/test_request_budget.py
+index 410732ea..a63a79a1 100644
+--- a/ai_tuner/tests/test_request_budget.py
++++ b/ai_tuner/tests/test_request_budget.py
+@@ -497,3 +497,25 @@ async def test_scoped_get_yields_behind_an_existing_cooldown_waiter():
+         release.set()
+         assert await asyncio.wait_for(first, .5) == 61
+     assert not b._waiters
++
++
++@pytest.mark.asyncio
++async def test_real_process_cooldown_is_seen_before_dispatch_and_combines_with_legacy(monkeypatch):
++    from types import SimpleNamespace
++    m = load()
++    b, clock = budget(m)
++    guard = m.binance_api.GlobalRateLimitCooldown(clock.monotonic)
++    monkeypatch.setattr(m.binance_api, '_global_cooldown', guard)
++    monkeypatch.delattr(m.binance_api, 'binance_cooldown', raising=False)
++    await guard.set_cooldown(60)
++    url = 'https://fapi.binance.com/fapi/v3/account'
++    with m.request_priority(deadline=45), pytest.raises(m.BudgetYieldError):
++        async with b.slot(url):
++            pytest.fail('must not hold dispatch lock inside process cooldown')
++    assert not b.lock.locked() and not b._waiters and not clock.sleeps
++    assert b._delay(url) == 61 and guard._remaining_seconds() == 60
++    monkeypatch.setattr(m.binance_api, 'binance_cooldown', SimpleNamespace(remaining=lambda _: 70), raising=False)
++    assert b._delay(url) == 71
++    monkeypatch.delattr(m.binance_api, 'binance_cooldown')
++    clock.now = 62
++    assert b._delay(url) == 0

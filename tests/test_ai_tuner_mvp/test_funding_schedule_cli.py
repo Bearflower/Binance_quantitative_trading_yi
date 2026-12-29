@@ -569,10 +569,12 @@ def test_image_and_deploy_script_include_separate_runtime_boundary():
     normal_branch = runtime.index("# allocation-reconcile end")
     first_normal_compose = runtime.index("PROJECT_IDS=$(docker compose ps", normal_branch)
     assert normal_branch < runtime.index('if [ "$FUNDING_DEPLOY_ACTION" = "keep" ]; then') < first_normal_compose
-    assert normal_branch < runtime.index("\n  stop_funding_collector_if_running\n") < first_normal_compose
+    assert normal_branch < first_normal_compose < runtime.index("\n  stop_funding_collector_if_running\n")
     assert runtime.index("docker compose --profile funding-schedule up -d --no-deps ai-tuner-funding-schedule") > gate
     assert "docker compose restart ai-tuner-funding-schedule" not in runtime
-    assert "docker stop ai-tuner-funding-schedule" in runtime
+    assert 'docker stop "$cid"' in runtime
+    assert 'current=$(owned_funding_identity)' in runtime
+    assert 'docker stop ai-tuner-funding-schedule' not in runtime
     assert "pg_auth_members" in runtime
     assert "n.nspname NOT IN ('pg_catalog','information_schema')" in runtime
     assert "has_database_privilege('ai_tuner_funding_writer'" in runtime

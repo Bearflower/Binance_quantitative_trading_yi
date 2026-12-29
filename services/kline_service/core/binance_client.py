@@ -6,6 +6,7 @@ from typing import List, Dict, Optional
 from datetime import datetime
 import time
 
+from . import egress_budget
 from shared.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -64,14 +65,25 @@ class BinanceClient:
                 if current_time - self.last_request_time < 0.2:
                     await asyncio.sleep(0.2)
 
+                try:
+                    await egress_budget.admit(egress_budget.weight(endpoint.rsplit('/', 1)[-1]))
+                except egress_budget.Deferred:
+                    logger.warning("出口配额不足，本轮行情保持缺失")
+                    return None
                 self.last_request_time = time.time()
                 self.request_count += 1
 
                 async with self.session.request(
                     method, url, params=params, timeout=aiohttp.ClientTimeout(total=10)
                 ) as response:
+                    headers = getattr(response, 'headers', {})
+                    egress_budget.observe(response.status, headers)
                     if response.status == 200:
-                        return await response.json()
+                        body = await response.json()
+                        if egress_budget.observe_market_body(response.status, headers, body):
+                            logger.warning("交易所限流，本轮行情保持缺失")
+                            return None
+                        return body
                     elif response.status == 429:
                         # 频率限制，等待后重试
                         wait_time = 2 ** attempt
@@ -82,6 +94,7 @@ class BinanceClient:
                         continue
                     else:
                         error_text = await response.text()
+                        egress_budget.observe_market_body(response.status, headers, error_text)
                         # 400 错误通常是客户端请求错误（如无效标的），使用 WARNING 级别
                         if 400 <= response.status < 500:
                             logger.warning(

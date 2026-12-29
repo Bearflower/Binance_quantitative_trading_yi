@@ -40,7 +40,7 @@ def test_paused_pair_cap_and_no_reverse_survive_restart(tmp_path):
 @pytest.mark.asyncio
 async def test_pause_limit_is_exchange_reduce_only():
     client = type('Client', (), {'use_unified_account': True})()
-    client._request_once = AsyncMock(return_value={'status': 'NEW'})
+    client._request_once = AsyncMock(return_value={'status': 'NEW', 'orderId': 1})
     exchange = GridExchange(client)
     await exchange.place_limit('SELL', D('.01'), D('2000'), 'eg-pause', reduce_only=True)
     assert client._request_once.call_args.args[2]['reduceOnly'] == 'true'

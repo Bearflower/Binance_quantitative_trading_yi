@@ -140,7 +140,7 @@ def format_report(report, rules, health, now, test=False):
         *(["目前没有已结周期，以下收益指标等待样本。"] if not settled else []),
         f"离验收｜观察至 {datetime.fromtimestamp(end, CST):%Y-%m-%d %H:%M}，观察时长还差 {remaining / 86400:.1f} 天",
         f"决策覆盖 {coverage(report['coverage'], rules['coverage'])}｜行情覆盖 {coverage(report['spot_coverage'], rules['min_spot_coverage'])}",
-        f"执行｜待结 {pending}，延迟退出 {report['late_exit']}（最终均须为 0）；异常决策 {errors}/{report['expected_slots']}，占比须 ≤{max_error_rate:.0%}",
+        f"研究累计｜当前待结 {pending}，延迟退出 {report['late_exit']}（最终均须为 0）；异常决策 {errors}/{report['expected_slots']}，占比须 ≤{max_error_rate:.0%}",
         f"样本｜已结 {count(settled,rules['min_trades'])}｜多BTC {count(report['long_btc'],rules['min_each_side'])}｜空BTC {count(report['short_btc'],rules['min_each_side'])}",
         f"周度｜活跃周 {count(len(weeks),rules['min_active_weeks'])}｜双腿胜两对照 {count(wins,target_wins)}",
         *( [f"净收益须 >0，当前 {positive(pnl['relative'])}",
@@ -151,7 +151,20 @@ def format_report(report, rules, health, now, test=False):
     ])
 
 
-def report_status(message):
+def recent_execution(state, rules, now):
+    """按实际决策和退出时间统计，保留研究报告原有的累计口径。"""
+    deadline = rules["hold_hours"] * 3600 + rules["entry_grace"]
+    with sqlite3.connect(f"{(state / 'shadow.sqlite').as_uri()}?mode=ro", uri=True, timeout=3) as db:
+        return db.execute(
+            "SELECT (SELECT COUNT(*) FROM decisions WHERE decided > ? AND decided <= ? "
+            "AND status IN ('expired', 'data_error')), "
+            "(SELECT COUNT(*) FROM fills JOIN decisions USING(slot) "
+            "WHERE exited > ? AND exited <= ? AND exited > slot + ?)",
+            (now - 86400, now, now - 86400, now, deadline),
+        ).fetchone()
+
+
+def report_status(message, recent=(0, 0)):
     """从正文结论推导 outbox 状态与首部短语。"""
     if "采集 异常" in message:
         return "error", "采集异常"
@@ -159,6 +172,8 @@ def report_status(message):
         return "warn", "待核验"
     if "异常，" in message:
         return "error", "采集异常"
+    if any(recent):
+        return "warn", f"研究近24h异常决策 {recent[0]}，延迟退出 {recent[1]}"
     return "ok", "正常"
 
 
@@ -175,7 +190,9 @@ def main():
         now = time.time()
         health = collection(STATE, rules, now)
         message = format_report(report, rules, health, now, args.test_send)
-        status, summary = report_status(message)
+        recent = recent_execution(STATE, rules, now)
+        message += f"\n研究近24h｜异常决策 {recent[0]}，延迟退出 {recent[1]}（按发生时间）"
+        status, summary = report_status(message, recent)
     except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
         message = (f"BTC–XAU 影子巡检｜异常\n{local_time(time.time())} 无法核对实验报告（{type(exc).__name__}）"
                    "\n下一步｜检查采集服务日志和影子账本，确认报告能正常更新。")

@@ -7,17 +7,6 @@ import os
 from datetime import datetime
 import structlog
 
-from shared.binance_account_mode import verify_cutover_ledger, verify_trading_mode
-from shared.binance_api import BinanceClient
-from shared.config_loader import load_strategy_config_with_metadata, record_loaded_version
-from shared.database import DatabaseManager
-from shared.kline_service import KLineService
-from shared.notification import NotificationClient
-from shared.trade_logger import TradeLogger
-from shared.utils import setup_logging
-from strategies.grid.strategy import GridStrategy
-
-
 logger = structlog.get_logger()
 
 
@@ -26,6 +15,16 @@ async def main():
     主函数
     执行网格交易策略的完整流程
     """
+    from shared.binance_account_mode import verify_cutover_ledger, verify_trading_mode
+    from shared.binance_api import BinanceClient
+    from shared.config_loader import load_strategy_config_with_metadata, record_loaded_version
+    from shared.database import DatabaseManager
+    from shared.kline_service import KLineService
+    from shared.notification import NotificationClient
+    from shared.trade_logger import TradeLogger
+    from shared.utils import setup_logging
+    from strategies.grid.strategy import GridStrategy
+
     # 配置日志
     log_level = os.getenv("LOG_LEVEL", "INFO")
     log_format = os.getenv("LOG_FORMAT", "json")

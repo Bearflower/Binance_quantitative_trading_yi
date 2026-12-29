@@ -623,7 +623,9 @@ async def place_and_wait_entry_order(strategy, symbol: str, signal: Dict) -> Opt
             client_id = f"mt1{intent_code}{uuid.uuid4().hex}"
             signal['entry_client_order_id'] = client_id
             entry_kwargs['client_order_id'] = client_id
-        entry_order = await strategy.binance.place_order(
+        from shared.classic_entry_guard import capped_order
+        entry_order = await capped_order(
+            getattr(strategy, 'capital_mgr', None), 'btc_eth', strategy.binance.place_order,
             symbol=symbol,
             side=entry_side,
             quantity=signal['quantity'],
@@ -730,7 +732,9 @@ async def open_new_position(
             from shared.entry_risk_policy import recover_reserved_protection
             await recover_reserved_protection(strategy)
         await strategy._send_signal_error_notification(symbol, e)
-        await strategy._release_claim_if_no_position(symbol, reason="open_exception")
+        from shared.binance_api import UnknownOrderResultError
+        if not isinstance(e, UnknownOrderResultError):
+            await strategy._release_claim_if_no_position(symbol, reason="open_exception")
         return False
 
 

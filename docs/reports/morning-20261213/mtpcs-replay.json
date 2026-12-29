@@ -1,0 +1,600 @@
+{
+  "scope": "offline_only",
+  "frozen_code": "49076057",
+  "frozen_sha256": {
+    "strategies/btc_eth/strategy.py": "5d6cdc6df37fb6c8a808ad277d05952233ac14d9b6d0f8553a990d2cb2deeea1",
+    "strategies/btc_eth_aggressive/strategy.py": "e4bc94ced034bfb09f635515f5993d44d770e5111c75495252797441fd830d9f",
+    "strategies/btc_eth/shadow/entry_study.py": "6e3f261e90210916f46ac6eb204ab21a08d32edf2877e091f4caec4c12718660",
+    "strategies/btc_eth/market_state.py": "c97de3216bce7b6318d880ad875c498a847ba8dbfbad9b61a7cf7f394720f78c"
+  },
+  "config_hashes": [
+    "fe76fdce718c6e0aa164dd9e624326180f3e54310d6501cf7d51b4e2cbf13d1a",
+    "841f147c35153eba19d1201a515ab266ffb59713d0d88d0afd071726fb374e1a"
+  ],
+  "controls_utc": [
+    "2026-12-09T21:00:00Z",
+    "2026-12-09T22:00:00Z",
+    "2026-12-09T23:00:00Z"
+  ],
+  "control_state_and_records_equal": true,
+  "replay_records": 740,
+  "candidate_records": {
+    "btc_eth": 0,
+    "btc_eth_aggressive": 77
+  },
+  "sources": {
+    "BNBUSDT-15m-2026-12-09.zip": {
+      "sha256": "4c1056f046df0d74acc4ff5664dd40cbfaa1f91476fcdd1ac89e1c0f56bfa6ca",
+      "url": "https://data.binance.vision/data/futures/um/daily/klines/BNBUSDT/15m/BNBUSDT-15m-2026-12-09.zip"
+    },
+    "BNBUSDT-1h-2026-12-09.zip": {
+      "sha256": "6e98a92bbc0f3b5e3d41bf923cc56d287c7ddfae717b6328ac0b5a6d9b1afc22",
+      "url": "https://data.binance.vision/data/futures/um/daily/klines/BNBUSDT/1h/BNBUSDT-1h-2026-12-09.zip"
+    },
+    "BTCUSDT-15m-2026-12-09.zip": {
+      "sha256": "d680454164a421ac7b5ee6436fc9c9a4df60d9bb9bfbba649cd2013b2d4f4fa4",
+      "url": "https://data.binance.vision/data/futures/um/daily/klines/BTCUSDT/15m/BTCUSDT-15m-2026-12-09.zip"
+    },
+    "BTCUSDT-1h-2026-12-09.zip": {
+      "sha256": "9c4153e9363a662f80a0c2b46215a68bfe1117f1851ee251e855ab5f10096858",
+      "url": "https://data.binance.vision/data/futures/um/daily/klines/BTCUSDT/1h/BTCUSDT-1h-2026-12-09.zip"
+    },
+    "ETHUSDT-15m-2026-12-09.zip": {
+      "sha256": "0f55e1b9fbbfb4a156aefdb776598db20f4445a7dc7a8850bc06d728a10c51b3",
+      "url": "https://data.binance.vision/data/futures/um/daily/klines/ETHUSDT/15m/ETHUSDT-15m-2026-12-09.zip"
+    },
+    "ETHUSDT-1h-2026-12-09.zip": {
+      "sha256": "558fcce62a30a25fd5e756cea023cd2c8fd110f78c854fd22a063478f2493817",
+      "url": "https://data.binance.vision/data/futures/um/daily/klines/ETHUSDT/1h/ETHUSDT-1h-2026-12-09.zip"
+    },
+    "SOLUSDT-15m-2026-12-09.zip": {
+      "sha256": "a49aef743b6fde3996e4fe1f815d362645d8bffdd5b077b65b9cf5e4029aaf96",
+      "url": "https://data.binance.vision/data/futures/um/daily/klines/SOLUSDT/15m/SOLUSDT-15m-2026-12-09.zip"
+    },
+    "SOLUSDT-1h-2026-12-09.zip": {
+      "sha256": "9e869d63ccd70aa413a2bd4402b18a661c934521ac0c866b37a7b8b390af30be",
+      "url": "https://data.binance.vision/data/futures/um/daily/klines/SOLUSDT/1h/SOLUSDT-1h-2026-12-09.zip"
+    },
+    "XRPUSDT-15m-2026-12-09.zip": {
+      "sha256": "bdb15c0294ba7101df5f1868b7f976655eb4e72122cd8292cc82fe5cd6bff803",
+      "url": "https://data.binance.vision/data/futures/um/daily/klines/XRPUSDT/15m/XRPUSDT-15m-2026-12-09.zip"
+    },
+    "XRPUSDT-1h-2026-12-09.zip": {
+      "sha256": "a122aa96e130bccca202ceb5db8ab7b899d8cba91ef999dd12ad7ab72c266202",
+      "url": "https://data.binance.vision/data/futures/um/daily/klines/XRPUSDT/1h/XRPUSDT-1h-2026-12-09.zip"
+    }
+  },
+  "missing_quarter_open_ms": {
+    "BNBUSDT": [
+      1796781600000,
+      1796817600000,
+      1796818500000,
+      1796819400000,
+      1796820300000,
+      1796821200000,
+      1796822100000,
+      1796846400000,
+      1796847300000,
+      1796848200000,
+      1796849100000,
+      1796851800000,
+      1796852700000,
+      1796853600000,
+      1796859900000
+    ],
+    "BTCUSDT": [
+      1796781600000,
+      1796817600000,
+      1796818500000,
+      1796819400000,
+      1796820300000,
+      1796821200000,
+      1796822100000,
+      1796846400000,
+      1796847300000,
+      1796848200000,
+      1796849100000,
+      1796851800000,
+      1796852700000,
+      1796853600000,
+      1796859900000
+    ],
+    "ETHUSDT": [
+      1796781600000,
+      1796817600000,
+      1796818500000,
+      1796819400000,
+      1796820300000,
+      1796821200000,
+      1796822100000,
+      1796846400000,
+      1796847300000,
+      1796848200000,
+      1796849100000,
+      1796851800000,
+      1796852700000,
+      1796853600000,
+      1796859900000
+    ],
+    "SOLUSDT": [
+      1796781600000,
+      1796817600000,
+      1796818500000,
+      1796819400000,
+      1796820300000,
+      1796821200000,
+      1796822100000,
+      1796846400000,
+      1796847300000,
+      1796848200000,
+      1796849100000,
+      1796851800000,
+      1796852700000,
+      1796853600000,
+      1796859900000
+    ],
+    "XRPUSDT": [
+      1796781600000,
+      1796817600000,
+      1796818500000,
+      1796819400000,
+      1796820300000,
+      1796821200000,
+      1796822100000,
+      1796846400000,
+      1796847300000,
+      1796848200000,
+      1796849100000,
+      1796851800000,
+      1796852700000,
+      1796853600000,
+      1796859900000
+    ]
+  },
+  "hourly": [
+    {
+      "hour_utc": "2026-12-10T00:00:00Z",
+      "records": 10,
+      "state_sha256": "cc8d27485b896c264eb5f273a1e3a0a842450ee673ebf351d3b2c15d2353db13",
+      "records_sha256": "aae1ea029ba4c5331bdd7aaae430855ca9a65b8571217eb7bc13da8997a2db0d"
+    },
+    {
+      "hour_utc": "2026-12-10T01:00:00Z",
+      "records": 10,
+      "state_sha256": "6fc955405828280ecd1a25d676962450e6d8e43952e09431b5e118e443b78251",
+      "records_sha256": "f11a34b222022e5edb9d6f1020d9c480907ab25bb28680691c08c8b18753903c"
+    },
+    {
+      "hour_utc": "2026-12-10T02:00:00Z",
+      "records": 10,
+      "state_sha256": "c410bb7d63765ab53610d1d992c6351ccab055d8705a37a5819b418a540e346f",
+      "records_sha256": "dc9ae57dfd1241d3f5643e5242f37cc5d93e6ec2689f6399adbc16f917c0faf7"
+    },
+    {
+      "hour_utc": "2026-12-10T03:00:00Z",
+      "records": 10,
+      "state_sha256": "af9cf423fd8b8f055b49ed4586d094437b9b2894b9f99392e01bd98c953cee52",
+      "records_sha256": "3b10d2490d1c84c451facb8078752a15e5a0228bfc178e2ffeb000dbad946da0"
+    },
+    {
+      "hour_utc": "2026-12-10T04:00:00Z",
+      "records": 10,
+      "state_sha256": "7ffb4531f6f864867c917f24fac38a78a5569ea668074f772269c722602902f8",
+      "records_sha256": "b1c46732069ea133aebbf09f277d5524effdd655fcd43b81af154b88221a5cbc"
+    },
+    {
+      "hour_utc": "2026-12-10T05:00:00Z",
+      "records": 10,
+      "state_sha256": "b6fbf08ec617de711e6685b85549fbd446a9273f500442ced256843bdc263435",
+      "records_sha256": "3b17710a150f4a516eece06100fed97ba4031135a0389cc134aa08bcced6011c"
+    },
+    {
+      "hour_utc": "2026-12-10T06:00:00Z",
+      "records": 10,
+      "state_sha256": "4a01789edebe89337ab8cbde530e0dd6c2fdd6e115a960ef8814e92e34419a7a",
+      "records_sha256": "a51f62bc2fc2dd8de5fa0ef047c4c8ef4ead68323048f1e1ae6b14e9be682cd5"
+    },
+    {
+      "hour_utc": "2026-12-10T07:00:00Z",
+      "records": 10,
+      "state_sha256": "65bd393faa08b695d2e9037a67abadc5e9846c72368576070b7258705ce3fa3a",
+      "records_sha256": "f32b7cdb4741e31dd4c8f7dd96c188d53305632b646897a2ea4293581b483d0f"
+    },
+    {
+      "hour_utc": "2026-12-10T08:00:00Z",
+      "records": 10,
+      "state_sha256": "86563d0c710acbfcedb91c49b10de5a68ece6c4534c98431218cb1240127844e",
+      "records_sha256": "ad540df50e56b4b7b46cf898e6c2c0033cff0b5d9b24c7b4022eb17340526d4a"
+    },
+    {
+      "hour_utc": "2026-12-10T09:00:00Z",
+      "records": 10,
+      "state_sha256": "07d31aca684a7d87b5907916aa14e084428a10389f7e7405b1b0ad024676fc39",
+      "records_sha256": "4f70833ec6aa477fd0f7b39b926d76acc71072f87c5dfde06ee4e6acb0e718e2"
+    },
+    {
+      "hour_utc": "2026-12-10T10:00:00Z",
+      "records": 10,
+      "state_sha256": "3a5d78ad4ffec07233fc812207f156afffb22eaa6cb9e0a88b4a810ca0aefc86",
+      "records_sha256": "dc34c65c5d25127e493bc0c739db7a005d9c2b9f2a813f8ae155ba0479f00358"
+    },
+    {
+      "hour_utc": "2026-12-10T11:00:00Z",
+      "records": 10,
+      "state_sha256": "e75445aa373698b9c3fd3fb2431dccae19031961f320049a2f08b12c9dfea392",
+      "records_sha256": "2a642afeda75bd089427912b0682ea7f70a54570d64b7df5056bfc72965bd6f4"
+    },
+    {
+      "hour_utc": "2026-12-10T12:00:00Z",
+      "records": 10,
+      "state_sha256": "695f4a814c5603c34855f926ac9f0b70d0baa65b6abc22fdefb53248bb0c6beb",
+      "records_sha256": "dbf401c7bc08bf090d43659fd90576e64b23241bdc645ad00874c750f69984d8"
+    },
+    {
+      "hour_utc": "2026-12-10T13:00:00Z",
+      "records": 10,
+      "state_sha256": "d62310393168053454d0bf048171aae22da16b4f2fdabf9e80f8144367c1c359",
+      "records_sha256": "e5e9f53cadcab9299a19a12fde0e2b8accf026a01c3003a52e0e36b5a819899e"
+    },
+    {
+      "hour_utc": "2026-12-10T14:00:00Z",
+      "records": 10,
+      "state_sha256": "f30b28776649ef26298153aa2ff99020610001b6a14dc522a38ad8075c31bd08",
+      "records_sha256": "227d4c316c4cce14e80f771daa5224148182fd05912fedf4dcaa04e2a3243e14"
+    },
+    {
+      "hour_utc": "2026-12-10T15:00:00Z",
+      "records": 10,
+      "state_sha256": "aca54c76e80534e706c2b0e737cbfaac9b70fd442b1ee34777fe1b71e66fa8ec",
+      "records_sha256": "3b36a1696fe1b67317fda99ccabf28ba65e7b0c8251f07ba62b5f1ae920f8d35"
+    },
+    {
+      "hour_utc": "2026-12-10T16:00:00Z",
+      "records": 10,
+      "state_sha256": "d88fc1aa97226b8fcfcb8f20a8b877a3eacbd755f4da7e5103b6f0ae98c1b068",
+      "records_sha256": "8cdd089ff99f8cc11b53409b0ae5e535d746ccf6db0de83c3aad17d3a4359f27"
+    },
+    {
+      "hour_utc": "2026-12-10T17:00:00Z",
+      "records": 10,
+      "state_sha256": "8b4f1cf4ded7d76148b53fa87304546128b39ba35c3592ad0dcbceaccf477a0c",
+      "records_sha256": "e65af283aa17eabf92058c8cdf27c6e6f0bc6026e9d4875bfb030a3edf89cddf"
+    },
+    {
+      "hour_utc": "2026-12-10T18:00:00Z",
+      "records": 10,
+      "state_sha256": "9d952b0e13d38b57200d67fdd9564be06da58c6bfe5033f9b3a159e0010a37be",
+      "records_sha256": "8b7ef8fe1c5825a315065a208baf0a72799107596ebf4f86a53c24eb5bc2ff73"
+    },
+    {
+      "hour_utc": "2026-12-10T19:00:00Z",
+      "records": 10,
+      "state_sha256": "8481fe2cb4f9e1f1c8c399e1501d4039524364b4fd2ec79520a966d192c99870",
+      "records_sha256": "bea361e086fc3d92328a2f37419b926f1cc1ba442eeb20276d14a6a03e970744"
+    },
+    {
+      "hour_utc": "2026-12-10T20:00:00Z",
+      "records": 10,
+      "state_sha256": "8b131d1cb4ef1a47d2155c23419055490a942a9f9277079c6d4d3219c23accb2",
+      "records_sha256": "fae53b03b8086a34ef8b6096c250d10d57738a457bc3dcf61134716ef9aeac2a"
+    },
+    {
+      "hour_utc": "2026-12-10T21:00:00Z",
+      "records": 10,
+      "state_sha256": "7486f121c2a0ffb520802f31f90112bbeff77cfffdb8dbf94cf56bafabee8969",
+      "records_sha256": "3e67d665e2380018dcdaad84e64b356d951f80ee95b5f2f9862601d2158481aa"
+    },
+    {
+      "hour_utc": "2026-12-10T22:00:00Z",
+      "records": 10,
+      "state_sha256": "c0f5f97d4151fd12dba119ae9bcd141d71a3c220f336b91390a764a281542749",
+      "records_sha256": "f910f01db6dc8c26772ef273899e841063b0a0ccbb9a06343add63e218ccde5a"
+    },
+    {
+      "hour_utc": "2026-12-10T23:00:00Z",
+      "records": 10,
+      "state_sha256": "4f060c3ac4dca67bd452c724b0b92a9ab3aa23db4ac98100e18ff15681592710",
+      "records_sha256": "0576264d651b8db10af61e810cf0232c729003c870ab1fee5deefa9ed470ac6c"
+    },
+    {
+      "hour_utc": "2026-12-11T00:00:00Z",
+      "records": 10,
+      "state_sha256": "a247d569fddbf80d3fa43ce5a5b714ae200fd4144c6e5010ba8f49ed8c2d4112",
+      "records_sha256": "66220bcacd5d8e58b3092b276ad61f7609b001633e3a1dc99b543d295b1cea69"
+    },
+    {
+      "hour_utc": "2026-12-11T01:00:00Z",
+      "records": 10,
+      "state_sha256": "2026c27c385d73752e2bfa71932087d1a2b75298d04fbf084f7e0daa75fac702",
+      "records_sha256": "5e13b635f42be6f6b37fc565e10d9d9128274be8d1d2c25dfe2b2423b677620c"
+    },
+    {
+      "hour_utc": "2026-12-11T02:00:00Z",
+      "records": 10,
+      "state_sha256": "599e14ed8a6faecb5602e1d8900878b618203825d2b5c3a6fa2723643f398ba5",
+      "records_sha256": "e0df10452855f5437de305c1b73e1dbd18cb1ed6ad57003692747f699f212081"
+    },
+    {
+      "hour_utc": "2026-12-11T03:00:00Z",
+      "records": 10,
+      "state_sha256": "6fb1ee020d97813d651d3f142b833f10ed788dbc6cb949c8437a3df426dd6818",
+      "records_sha256": "1594b8f2942c2bd9f3677a95c7f468a4d27c49320dde12b51cd1129c47d174c2"
+    },
+    {
+      "hour_utc": "2026-12-11T04:00:00Z",
+      "records": 10,
+      "state_sha256": "0d322946b37ad171e4b794dfd09ba9b4170094770f476bfbddc768d28ce793b2",
+      "records_sha256": "4f8881355194691fe6bba472572416710277e2416e5815715aef759c25343f5c"
+    },
+    {
+      "hour_utc": "2026-12-11T05:00:00Z",
+      "records": 10,
+      "state_sha256": "1e6b9fc84333aac916577144b1529b46ab4abb34a312220ca5a26b209ab0eb2c",
+      "records_sha256": "79a5e8ece24128c886f19082bedbd53ad586de93f6b64a7b297685dd46c898ab"
+    },
+    {
+      "hour_utc": "2026-12-11T06:00:00Z",
+      "records": 10,
+      "state_sha256": "ed4da10c21ff0d8a05b9e2b7d09da360b658cb0c903474553429e42b7067f6ee",
+      "records_sha256": "4df3623ae67199b270a93ae3edbb5f6d0889eed4c223d277ffdef8c8fa70297f"
+    },
+    {
+      "hour_utc": "2026-12-11T07:00:00Z",
+      "records": 10,
+      "state_sha256": "074242268444eef6f6d96b32aca5a9e73d6a7953068532ae2c3796f404d0f79f",
+      "records_sha256": "2cf8da461318f8f52d9209294716664cc16a96cdd6f697a3886bb0eb1c44b37d"
+    },
+    {
+      "hour_utc": "2026-12-11T08:00:00Z",
+      "records": 10,
+      "state_sha256": "3d9c1b62925f55dbb5f2691b7a6912399bb6313212ada70a034af8f95760b04f",
+      "records_sha256": "80f32cc4b9c458c29cefa183134e0db3246c919bf525017cdc6fe9ee087d30b9"
+    },
+    {
+      "hour_utc": "2026-12-11T09:00:00Z",
+      "records": 10,
+      "state_sha256": "5e0e0a91ccfe5cd5dda9b8d2b58084519ef8864718716f130bcd6a006c631780",
+      "records_sha256": "8a8176c130820aa35b9bd24cd28fa8324d8e9ca5958b315bd7b16a0b59a627a5"
+    },
+    {
+      "hour_utc": "2026-12-11T10:00:00Z",
+      "records": 10,
+      "state_sha256": "646e64479cc96ee2b44f3c6fc4f2d70f7bf04d9b1c3f5192c0dc13542a742492",
+      "records_sha256": "a60452d158a63c0798e588e92b858a56d861599d72ce95ffe173d122367e5610"
+    },
+    {
+      "hour_utc": "2026-12-11T11:00:00Z",
+      "records": 10,
+      "state_sha256": "b7604621c9cf209ed27747f9c263386b26bcd074a3eb0fe60fd11389f6b9c9b8",
+      "records_sha256": "5d73ac0b13d5be50d07da65bc759fada57c343d78569bc088838e44a49bc7ee5"
+    },
+    {
+      "hour_utc": "2026-12-11T12:00:00Z",
+      "records": 10,
+      "state_sha256": "565f1fd688c48fb064c903639f6ba0349f47367c98dff0f8216a39503f21b4dc",
+      "records_sha256": "151585f35896e16141f64d375619786d11fd847be943ac7d91e410b1206660e4"
+    },
+    {
+      "hour_utc": "2026-12-11T13:00:00Z",
+      "records": 10,
+      "state_sha256": "1d2b5feaacad019d3e331adec7da53a964141ee2aa2f80b12519f865a9ba2367",
+      "records_sha256": "2c0608494e6e689ed6847255f30a2686f0ebcd6726e1bfbe897e329e0623f937"
+    },
+    {
+      "hour_utc": "2026-12-11T14:00:00Z",
+      "records": 10,
+      "state_sha256": "47e38d36023168c89cf8f0c4df40763c15b6ad6cbf8f0d2444979e6578f2b7a1",
+      "records_sha256": "3ecb5ece4491bc7651dc9534d6ab795db22b555e96ac9b4a5b6ad6ffd22af353"
+    },
+    {
+      "hour_utc": "2026-12-11T15:00:00Z",
+      "records": 10,
+      "state_sha256": "789556eca74a407afbf6a49b2748bb672d87670c9e9e8128f64510c8ec9da28d",
+      "records_sha256": "04a2053d14add51398b4cb42607c057cd8cf1b5079fd1cd468022b040b7ba5ab"
+    },
+    {
+      "hour_utc": "2026-12-11T16:00:00Z",
+      "records": 10,
+      "state_sha256": "741f3844df8236d650bda522687147217554a8ab0953d14b77b4a7b9d7379539",
+      "records_sha256": "473320d4a6eb492d4b1041472ca5f40fd63b7fe966dca2f197abd09eb1c154fe"
+    },
+    {
+      "hour_utc": "2026-12-11T17:00:00Z",
+      "records": 10,
+      "state_sha256": "ce526757a42c86c29c2a20b03ae0c81a9c415f7d2b713e9ca95b46d38e034a1d",
+      "records_sha256": "3c816360afb92256e5d0053ffc8100c4032737e98a35ab3c7ebad307765b3215"
+    },
+    {
+      "hour_utc": "2026-12-11T18:00:00Z",
+      "records": 10,
+      "state_sha256": "3361a51d50742ed230aef31ba1b21773457bfb2e7d0e59222cac714dbebb6a26",
+      "records_sha256": "d6341c613710436363267e0565ec18b5110c98146c30a6c760ca0e0e56773801"
+    },
+    {
+      "hour_utc": "2026-12-11T19:00:00Z",
+      "records": 10,
+      "state_sha256": "9ec43c9c92ccb4e001b38bceaf25bea8c2660425b2c6934076c716a03aa4ed96",
+      "records_sha256": "810942ae5d772788fe59a3cdd05bd361d7ec6f6e00b66e49290bb7a194ea1622"
+    },
+    {
+      "hour_utc": "2026-12-11T20:00:00Z",
+      "records": 10,
+      "state_sha256": "3a0097bfb1e57d1a4c419e1e69528602fccb0b6a69869e8c65cb800b55711204",
+      "records_sha256": "8518c88982d4f024ce0af7cd6f3ffb524eeda45d9812c0adcc5c869648f7dcb8"
+    },
+    {
+      "hour_utc": "2026-12-11T21:00:00Z",
+      "records": 10,
+      "state_sha256": "7f2f0c9d38d1a9a1def6a9392cf92586eba89a3100a8701b457e871a9ab12c7e",
+      "records_sha256": "42277867dc3bd2f72d7d56951d4faac3c6547ca990b2611499ee53180e092546"
+    },
+    {
+      "hour_utc": "2026-12-11T22:00:00Z",
+      "records": 10,
+      "state_sha256": "4cd6f2235c030dced8b5d5cfd94d9e6eeba8906020090bb1c85a934a386b46cd",
+      "records_sha256": "c64e0e0e996095d720325a876e2e1324cad5b5e4e8c3b668f3538fe97f5c8b91"
+    },
+    {
+      "hour_utc": "2026-12-11T23:00:00Z",
+      "records": 10,
+      "state_sha256": "65f6bd2390bcad7b46260da38cecddd4981e666e9796303a924582b5f2729ea9",
+      "records_sha256": "76c5cc0c44c8af7b76beb4c9fb2da2b4655deecd1983536a684435310f21bfe2"
+    },
+    {
+      "hour_utc": "2026-12-12T00:00:00Z",
+      "records": 10,
+      "state_sha256": "d00d3c88b20d09f6133d8bff9e649826ef8e58be068386afeff7894ce740687e",
+      "records_sha256": "db17e4d82f685577f58713bbcc59a6be34efd2b1ea042e92bfbcae8a9b4bbfb3"
+    },
+    {
+      "hour_utc": "2026-12-12T01:00:00Z",
+      "records": 10,
+      "state_sha256": "4d2cceb871420a1e4adabebbbdeac367049d80da1ed42a3fb49b04f01190749e",
+      "records_sha256": "4a75ea67bd3ec89922c42c5151666c0aead43c08ea2bd65bc75fcf4be305d25f"
+    },
+    {
+      "hour_utc": "2026-12-12T02:00:00Z",
+      "records": 10,
+      "state_sha256": "de9311d4e516d6724f0eeb9eadb6f121c7903eca216d2a3e624b206e9f40584c",
+      "records_sha256": "caab089f2683a8b7d2196f9bee07f2caa50042831bb6ff0a1fd819791211ee11"
+    },
+    {
+      "hour_utc": "2026-12-12T03:00:00Z",
+      "records": 10,
+      "state_sha256": "e01e781b01a0e36b341a5d62483a6ef8801e85845dcc93c077566f269d3aa574",
+      "records_sha256": "c1c93dc5aa211d66b925fbeca910a007d0dac2d8d7d54f0485407f4f0b328a37"
+    },
+    {
+      "hour_utc": "2026-12-12T04:00:00Z",
+      "records": 10,
+      "state_sha256": "e1877885872ffd1585318106f1368081711e87072fcc70f792bd7b4ee9ed0b27",
+      "records_sha256": "c903fad50fc592b3cb7cb3c5b012224412c51f250ec0e7fa0d3fffaa569c28c3"
+    },
+    {
+      "hour_utc": "2026-12-12T05:00:00Z",
+      "records": 10,
+      "state_sha256": "74322f1f454198423c8c4ed03e5ae387002f510289492dd95c6f4ab7f6e0d9f8",
+      "records_sha256": "2a8d0d7e4bf6c1b098c8517f7c2289b03eb5361a4dd8c452b89a56f4d12f5544"
+    },
+    {
+      "hour_utc": "2026-12-12T06:00:00Z",
+      "records": 10,
+      "state_sha256": "d0062a1c388140854de512a7985e163213da8754666903c4fd8e692a183e4e90",
+      "records_sha256": "f617870d014cbe898909d6be44e85f156831701b25a1097afa3cb4991c07db35"
+    },
+    {
+      "hour_utc": "2026-12-12T07:00:00Z",
+      "records": 10,
+      "state_sha256": "250deca9140de39267d7ca1ac5b0e59dc9521f18a2f6a6be33dac03926cb35ec",
+      "records_sha256": "b1cf75517e50d221b91cf6a7b4f571a5b95f3339df7e57da0ac0f505fdd52553"
+    },
+    {
+      "hour_utc": "2026-12-12T08:00:00Z",
+      "records": 10,
+      "state_sha256": "0f41821e99db1592764d44048caf50fee212e3a84c8f435cfb79b294a35471e7",
+      "records_sha256": "ed9df83c19b429028f37110c7752186296dda2e9b0258f5686f89b22841247f0"
+    },
+    {
+      "hour_utc": "2026-12-12T09:00:00Z",
+      "records": 10,
+      "state_sha256": "542c829f79d06a881b1c9ff034eaeb3f711e8fadda2c4cf8416c637e76cb2172",
+      "records_sha256": "6f0dc5edf7817c47df11872f9843977a76d8266762d1782d79fdd86997f35e2a"
+    },
+    {
+      "hour_utc": "2026-12-12T10:00:00Z",
+      "records": 10,
+      "state_sha256": "11af0d0b58ed2a0231f4e16542991073da54957e207baba6bc897786f7e2e922",
+      "records_sha256": "773dd01bf8433338216ec0e39c89734003bf4f821b1823559415a375120811ba"
+    },
+    {
+      "hour_utc": "2026-12-12T11:00:00Z",
+      "records": 10,
+      "state_sha256": "febe541a6e172881a39ac3cfd74c7d84b2abff598641a812647cffdeac49b75e",
+      "records_sha256": "a8cddb3e62e895167cdaeb128f00b703a417df2874224e639b6f1a5360eff8d8"
+    },
+    {
+      "hour_utc": "2026-12-12T12:00:00Z",
+      "records": 10,
+      "state_sha256": "677b1aa79c47e7124978c84b247bf963f11b1ca1f2bf7a55b4b326f63d9c3575",
+      "records_sha256": "6bd757e8083097714a80c3fbfe0489aa1361a9e340c4d461d6b091f6b7e6f887"
+    },
+    {
+      "hour_utc": "2026-12-12T13:00:00Z",
+      "records": 10,
+      "state_sha256": "26edd2d90a834ce3ba3f019ae00c2240f86fe8442c96bc862e1f1cfb1fc56f12",
+      "records_sha256": "9c4aa174071cf51956bc5cf755f18fe5f7b9bdd775628266af431447ecda1e9d"
+    },
+    {
+      "hour_utc": "2026-12-12T14:00:00Z",
+      "records": 10,
+      "state_sha256": "85b376463c4b9a056e46ccd1335c41d4d34d209b7f39bb8c6de3ec5dc2777b89",
+      "records_sha256": "9a4d16daf8ea153731f86fd000ced7340ed3d7a557a16eb5c58d2c4f202b9545"
+    },
+    {
+      "hour_utc": "2026-12-12T15:00:00Z",
+      "records": 10,
+      "state_sha256": "d9cd0c6de47dd2ff140af69b4807c6095c8a07496b8117cbff21a79402fa90eb",
+      "records_sha256": "3b4e2610d7149fa2b3e03d152dfbe840a2088f93ab8c7618646426a45708e697"
+    },
+    {
+      "hour_utc": "2026-12-12T16:00:00Z",
+      "records": 10,
+      "state_sha256": "994004bc9ef64a3eab408c6ae30c5b2eb99058c3d335d382e8e1610406b0b54b",
+      "records_sha256": "871269b79c6bcf7ef5d7d98c7b1a7d0f9af5377d0f92d603cb9452ed8f7e7c13"
+    },
+    {
+      "hour_utc": "2026-12-12T17:00:00Z",
+      "records": 10,
+      "state_sha256": "af7c61719c60ee2cedcd4dba11835d4daaca9bf692009a2a43b5804937be0a86",
+      "records_sha256": "f35cf329a4033324f4e7ccf9cd9cd31ceeb4c330c28c264e95ce4b3070555c62"
+    },
+    {
+      "hour_utc": "2026-12-12T18:00:00Z",
+      "records": 10,
+      "state_sha256": "9b78ab16181a76be23dbf30dc54a5ac95525453ad2ecfc9fb36b44eb314c4ca6",
+      "records_sha256": "4233436363e323b1cc9c25595aa3f17fc690ef156d6c842a08e4811934d52967"
+    },
+    {
+      "hour_utc": "2026-12-12T19:00:00Z",
+      "records": 10,
+      "state_sha256": "00539aca46180a01d69e8467f0033b7a6a67eaef78e28ee91bb05a73102e7657",
+      "records_sha256": "7d608081c89de59f5347d8b313aa40e1075d27083105983d7e3180c570ec7e53"
+    },
+    {
+      "hour_utc": "2026-12-12T20:00:00Z",
+      "records": 10,
+      "state_sha256": "511daa7a5b5ee5ca120f93ba39ed918c4b9825074e500b37d70fc52db4dac583",
+      "records_sha256": "e659cfaa9af1b9a0a160b833d6e4633a23ef9136e95c181ccf6071f813a468e8"
+    },
+    {
+      "hour_utc": "2026-12-12T21:00:00Z",
+      "records": 10,
+      "state_sha256": "6196e7e1e37c34d07c6c9e8d1743d6e64a805ebdd0e35da857284db055de273c",
+      "records_sha256": "eb115320670ae373230d9163895ccf15b2bfc0026b396a148481ee4db8088b81"
+    },
+    {
+      "hour_utc": "2026-12-12T22:00:00Z",
+      "records": 10,
+      "state_sha256": "ea93b413e90bd32466179a8e0d29d806e2bbaf82c71ee23f0eace7bc8f58edcb",
+      "records_sha256": "8641303e18b497467c2b8e504687fc6b982ff0a016a3185b9bce06dfd77f86e4"
+    },
+    {
+      "hour_utc": "2026-12-12T23:00:00Z",
+      "records": 10,
+      "state_sha256": "2ad3e8a65d4f537f19a434ade7c44005bd853fe94a6a29de821c865437c6ebf8",
+      "records_sha256": "d3c6b96ec00b55b927cc9c5702f91d079da0e1dfdd27440d27bde109ee9942b7"
+    },
+    {
+      "hour_utc": "2026-12-13T00:00:00Z",
+      "records": 10,
+      "state_sha256": "6bb30dfedb2e95b7aad0e0d7285d1fbc644bb26ae2fb1a914f80d92b2d447777",
+      "records_sha256": "9a1961c4a578dc5414b1e4e19fd25c466207b773ee38bd391f1b7574af9b14f7"
+    },
+    {
+      "hour_utc": "2026-12-13T01:00:00Z",
+      "records": 10,
+      "state_sha256": "86f0d020b1530d7498409a6ff0de0b21fe07adaf0d9416616212aaf7a5500694",
+      "records_sha256": "ebddad3046b81f982f3e7fe3b25fa5a067db12c262728983787f2e4f23355603"
+    }
+  ]
+}

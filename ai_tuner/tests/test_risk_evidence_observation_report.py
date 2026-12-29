@@ -62,6 +62,7 @@ def test_complete_day_passes_sampling_only_and_deduplicates(tmp_path):
     save(tmp_path, 'classic-observations', 'duplicate', point(start))
     r = m.build_report(tmp_path, start_ms=start, end_ms=end, minimum_hours=24, now_ms=end)
     assert r['status'] == 'pass'
+    assert (r['first_observed_ms'], r['last_observed_ms']) == (start, end)
     assert r['valid_sample_count'] == 1441
     assert r['duplicate_count'] == 1
     assert r['intervals']['p99_seconds'] == 60

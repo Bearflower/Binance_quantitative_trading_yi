@@ -155,6 +155,9 @@ async def run_with_protection_observer(strategy, db_manager, binance_client):
 
 async def main():
     """主函数，执行 HRS 策略的完整流程"""
+    from shared.live_portfolio import four_live
+    if four_live():
+        raise RuntimeError('hrs_retired_from_live_portfolio')
     log_level = os.getenv("LOG_LEVEL", "INFO")
     log_format = os.getenv("LOG_FORMAT", "json")
     setup_logging(level=log_level, format=log_format)

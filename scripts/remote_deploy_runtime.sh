@@ -17,6 +17,55 @@ DEPLOY_ID="__DEPLOY_ID__"
 echo "模式: ${DEPLOY_MODE}"
 echo "========================================"
 
+# 发布锁内先检查所有模式。镜像解包预算为 7 GiB，另留 3 GiB 运行空间。
+check_capacity() {
+  python3 - "$1" <<'PY_CAPACITY'
+import os
+import stat
+import subprocess
+import sys
+
+phase = sys.argv[1]
+try:
+    docker_root = subprocess.run(
+        ["docker", "info", "--format", "{{.DockerRootDir}}"],
+        capture_output=True, text=True, check=True, timeout=10,
+    ).stdout.rstrip("\n")
+    if not os.path.isabs(docker_root) or len(docker_root.splitlines()) != 1:
+        raise SystemExit("❌ 无法确认 Docker 数据目录，中止部署")
+
+    # 同设备只计一次解包预算，多个挂载点按最小可用值保守判断。
+    devices = {}
+    for path, image_store in (("/", False), (".", False), (docker_root, True),
+                              ("/var/lib/containerd", True)):
+        if path == "/var/lib/containerd" and path != docker_root:
+            # 只有目录确实不存在才跳过，断开的软链接和权限错误均阻断。
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                continue
+        entry = os.stat(path)
+        if not stat.S_ISDIR(entry.st_mode):
+            raise SystemExit(f"❌ 无效的存储目录 {path}")
+        space = os.statvfs(path)
+        if space.f_files <= 0 or not 0 <= space.f_favail <= space.f_files:
+            raise SystemExit(f"❌ 无法确认 {path} 可用 inode")
+        free = space.f_bavail * space.f_frsize
+        needed = 10 if image_store and phase == "pull" else 3
+        prev_free, prev_inodes, prev_needed = devices.get(entry.st_dev, (free, space.f_favail, needed))
+        devices[entry.st_dev] = (min(free, prev_free), min(space.f_favail, prev_inodes),
+                                 max(needed, prev_needed))
+
+    for device, (free, inodes, needed) in devices.items():
+        print(f"磁盘检查 {phase} 设备 {device} 剩余 {free / 2**30:.2f} GiB，{inodes} 个 inode")
+        if free < needed * 2**30 or inodes < 50000:
+            raise SystemExit(f"❌ 至少需要 {needed} GiB 和 50000 个可用 inode，中止部署")
+except (OSError, ValueError, subprocess.SubprocessError) as error:
+    raise SystemExit(f"❌ 存储探测失败（{type(error).__name__}），中止部署")
+PY_CAPACITY
+}
+check_capacity pull
+
 # 同账户迁移只有在宿主配置了明确切点后才生效。受限发布只能审计。
 ACCOUNT_MODE_DIR="/root/trading_system/.deploy_tmp/account-mode-${COMMIT_SHA}"
 # 每种模式均使用本次提交暂存的权限工具和唯一契约，不能退回宿主旧清单。
@@ -45,6 +94,25 @@ check_staged_classic_writers() {
     [ "$(docker exec trading_system-grid-executor printenv GRID_SUBACCOUNT_MODE)" = classic ] || return 1
   fi
 }
+# 两次都验证即将使用的字节，校验后不再按路径重新打开。
+run_watchers() {
+  python3 -I - "$@" <<'PY_WATCHERS'
+import hashlib, io, json, sys, zipfile
+from pathlib import Path
+path, action = Path(sys.argv[1]), sys.argv[2]
+if path.resolve() != path or not path.is_file() or path.stat().st_size > 8388608:
+    raise SystemExit("宿主任务制品路径异常")
+data = path.read_bytes()
+if hashlib.sha256(data).hexdigest() != "__WATCHERS_SHA256__":
+    raise SystemExit("宿主任务制品摘要不匹配")
+if action not in ("--check", "--apply"):
+    raise SystemExit("无效动作")
+with zipfile.ZipFile(io.BytesIO(data)) as archive:
+    ns = {"__name__": "verified_watchers"}
+    exec(compile(archive.read("__main__.py"), str(path), "exec"), ns)
+    print(json.dumps(ns["install"](archive, ns["HOST"], "all", action=="--apply"), ensure_ascii=False))
+PY_WATCHERS
+}
 if grep -Eq '^BINANCE_CLASSIC_CUTOVER_MS=[1-9][0-9]*$' .env; then
   CUTOVER_ENABLED=1
   export HRS_RELEASE_SHA="$COMMIT_SHA"
@@ -58,13 +126,14 @@ if grep -Eq '^BINANCE_CLASSIC_CUTOVER_MS=[1-9][0-9]*$' .env; then
     fi
   fi
   if [ "$DEPLOY_MODE" = "full" ]; then
-    python3 "$ACCOUNT_MODE_DIR/cutover-host-watchers.pyz" --scope all --check
+    run_watchers "$ACCOUNT_MODE_DIR/cutover-host-watchers.pyz" --check
   fi
 elif grep -Eq '^BINANCE_ACCOUNT_MODE=classic$|^(BINANCE_USE_PM|USE_UNIFIED_ACCOUNT)=false$' .env; then
   echo "经典合约发布缺少有效的 BINANCE_CLASSIC_CUTOVER_MS"
   exit 1
 fi
 
+# RELEASE EFFECTS
 if [ "$DEPLOY_MODE" = "xau-review" ]; then
   [ "$FUNDING_DEPLOY_ACTION" = "keep" ] || exit 2
   unset COMPOSE_FILE
@@ -190,6 +259,7 @@ if [ "$DEPLOY_MODE" = "calibrated-first-create" ]; then
   TARGET_CONTAINER="trading_system-mtcps-xau-calibrated-shadow"
   echo "📥 仅拉取 ${TARGET_SERVICE}..."
   docker compose pull mtcps-xau-calibrated-shadow
+  check_capacity runtime
   echo "🔄 仅创建 ${TARGET_SERVICE}（不启动/重建依赖）..."
   docker compose up -d --no-deps mtcps-xau-calibrated-shadow
 
@@ -225,6 +295,7 @@ fi
 if [ "$DEPLOY_MODE" = "execution-facts-first-create" ]; then
   echo "📥 仅拉取执行事实采集镜像..."
   docker compose pull hrs-strategy
+  check_capacity runtime
   echo "🔄 仅创建执行事实采集器..."
   docker compose up -d --no-deps execution-facts-collector
   TARGET_CONTAINER="trading_system-execution-facts"
@@ -300,6 +371,7 @@ PY
     printf '  %s:\n    image: %s\n' "$service" "$rollback_tag" >> "$ROLLBACK_FILE"
   done
   docker compose pull $SERVICES
+  check_capacity runtime
   ROLLBACK_REQUIRED=1
   allocation_rollback() {
     rc=$1
@@ -404,14 +476,32 @@ chown 1000:1000 logs/ai_tuner_funding_schedule
 chmod 700 logs/ai_tuner_funding_schedule
 
 stop_funding_collector_if_running() {
-  # Exact container only; never stop sibling AI Tuner or trading services.
-  if docker inspect ai-tuner-funding-schedule >/dev/null 2>&1; then
-    docker stop ai-tuner-funding-schedule >/dev/null
-    if [ "$(docker inspect -f '{{.State.Status}}' ai-tuner-funding-schedule)" = "running" ]; then
-      echo "❌ 资金费采集器仍在运行，中止部署"
-      return 1
-    fi
+  # 仅按已核对的完整容器 ID 操作，避免同名替换或其他项目被误停。
+  local current cid status
+  current=$(owned_funding_identity) || return 1
+  if [ "${CHECK_ROTATE_IDENTITY:-0}" = 1 ] && [ "$current" != "$FUNDING_IDENTITY_BEFORE" ]; then
+    echo "❌ 拉取期间采集器身份或状态变化，中止轮换"
+    return 1
   fi
+  [ -n "$current" ] || return 0
+  cid=${current%%|*}
+  docker stop "$cid" >/dev/null || return 1
+  status=$(docker inspect -f '{{.State.Status}}' "$cid") || return 1
+  [ "$status" = exited ] || [ "$status" = created ] || return 1
+}
+owned_funding_identity() {
+  local listed identity cid started image state health project service
+  listed=$(docker ps -aq --no-trunc --filter 'name=^/ai-tuner-funding-schedule$') || return 1
+  [ -n "$listed" ] || return 0
+  [[ "$listed" =~ ^[a-f0-9]{64}$ ]] || return 1
+  identity=$(funding_collector_identity) || return 1
+  IFS='|' read -r cid started image state health project service <<< "$identity"
+  if [ "$cid" != "$listed" ] || [ "$project" != trading_system ] || \
+     [ "$service" != ai-tuner-funding-schedule ] || [ -z "$image" ] || [ -z "$state" ]; then
+    echo "❌ 无法核实资金费采集器归属" >&2
+    return 1
+  fi
+  printf '%s' "$identity"
 }
 funding_collector_identity() {
   docker inspect -f '{{.Id}}|{{.State.StartedAt}}|{{.Image}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}' ai-tuner-funding-schedule
@@ -434,71 +524,19 @@ if [ "$FUNDING_DEPLOY_ACTION" = "keep" ]; then
 elif [ "$FUNDING_DEPLOY_ACTION" = "rotate" ]; then
   # Sensitive changes: stop before migration/password/ACL gate. Missing slots
   # remain factual gaps and must never be backfilled.
-  FUNDING_IDENTITY_BEFORE=$(funding_collector_identity 2>/dev/null || true)
+  FUNDING_IDENTITY_BEFORE=$(owned_funding_identity) || exit 1
   echo "🔄 安全轮换资金费采集器 before=${FUNDING_IDENTITY_BEFORE:-absent}"
-  FUNDING_STOPPED_AT=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-  stop_funding_collector_if_running
 else
   echo "❌ 非法资金费采集器部署动作"
   exit 1
 fi
 
-# 1.5 磁盘预检查（仅普通全量部署）。目标化首次创建不得执行全局 prune。
-echo "💾 磁盘预检查..."
-FREE_KB=$(df / | awk 'NR==2 {print $4}')
-FREE_GB=$((FREE_KB / 1024 / 1024))
-echo "   根分区剩余: ${FREE_GB}GB (${FREE_KB}KB)"
-if [ "$FREE_GB" -lt 5 ]; then
-  echo "⚠️ 磁盘不足 5GB，执行自动清理..."
-  docker system prune -af --volumes || true
-  docker builder prune -af || true
-  FREE_KB=$(df / | awk 'NR==2 {print $4}')
-  FREE_GB=$((FREE_KB / 1024 / 1024))
-  echo "   清理后剩余: ${FREE_GB}GB"
-fi
-if [ "$FREE_GB" -lt 2 ]; then
-  echo "❌ 磁盘严重不足（< 2GB），中止部署！请手动扩容或清理后重试。"
-  exit 1
-fi
-echo "✅ 磁盘充足 (>= 2GB)"
-
+# 1.5 磁盘预检查已在入口完成，全量部署在归档后、拉取前复查。
 # 任何 up/recreate 前归档 json-file 容器及当前 grid-realtime journald 日志。
 # 即使本轮只更新一项，也保护并行部署后新产生的旧容器日志。
 bash scripts/archive_container_logs.sh "log_archive/pre_up_$(date '+%Y%m%d_%H%M%S')_${DEPLOY_ID}"
 
-# 2. 仅清理「不属于本 compose 项目」的残留容器（compose.yml 接管前的命名冲突防护）
-# 场景：data-backend / dashboard-api 曾独立 docker run 部署，compose.yml 也定义了同名
-#       → docker compose up 报 "container name already in use" exit 1
-# 判定：容器 ID 是否出现在本项目管辖范围（docker compose ps -a -q）内
-#       在  → 本项目容器，保留（交给 compose up -d 按镜像变化增量 recreate，避免全量停机）
-#       不在 → 独立部署残留，移除
-echo "🧹 清理非本 compose 项目的残留容器..."
-PROJECT_IDS=$(docker compose ps -a -q 2>/dev/null || true)
-RESIDUAL_CANDIDATES="trading_system-postgres trading_system-hrs trading_system-btc_eth \
-  trading_system-btc_eth_aggressive trading_system-new_coin trading_system-grid \
-  trading_system-grid-realtime trading_system-aggtrade-collector \
-  trading_system-mtcps-xau-shadow trading_system-mtcps-xau-calibrated-shadow \
-  ai-tuner trading_system-kline trading_system-kline-monitor data-backend dashboard-api"
-if [ -z "$PROJECT_IDS" ]; then
-  # 未取到本项目容器清单（compose 异常）时不删任何容器：
-  # 先删后 up 失败会导致全部服务停机且无替代，宁可让 docker compose up 自己报冲突
-  echo "⚠️ 未取到本 compose 项目容器清单，跳过残留清理"
-else
-  for name in $RESIDUAL_CANDIDATES; do
-    cid=$(docker inspect -f '{{.Id}}' "$name" 2>/dev/null || true)
-    if [ -z "$cid" ]; then
-      continue
-    fi
-    if printf '%s\n' "$PROJECT_IDS" | grep -qx "$cid"; then
-      echo "   - 保留（本 compose 项目）: $name"
-      continue
-    fi
-    echo "   - 移除独立部署残留: $name"
-    docker rm -f "$name" || true
-  done
-fi
-
-# 3. 拉取有新版本的镜像（compose pull 自动对比 registry 标签）
+# 2. 拉取有新版本的镜像（compose pull 自动对比 registry 标签）
 # AI Tuner 快照写入使用独立最小权限角色。密钥只生成并保存在服务器 .env，
 # 不进入 Git、Actions 日志或镜像。hex 字符集也避免后续 SQL/Compose 转义歧义。
 mkdir -p .secrets
@@ -530,8 +568,10 @@ if [ -z "$TRADING_MIGRATION_ADMIN_PASSWORD" ]; then
 fi
 chmod 600 "$MIGRATION_ADMIN_SECRET_FILE"
 
+check_capacity pull
 echo "📥 docker compose pull..."
 docker compose pull
+check_capacity runtime
 
 # 从本次实际拉取的 HRS 镜像派生发布版本并覆盖 HRS_RELEASE_SHA。
 # 背景：CI 增量构建只重建变更目录的镜像；纯 .github/scripts 改动不触发 HRS 镜像重建，
@@ -541,13 +581,17 @@ docker compose pull
 #       → 镜像内 /app/VERSION 的 GIT_SHA（通用回退）
 # 非 full 发布（scoped）不执行本段——那些路径在 L146 前已 exit，不会走到这里。
 HRS_IMAGE_REV=$(docker image inspect ghcr.io/bearflower/trading-hrs:latest \
-  --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)
+  --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null) || exit 1
 if [ -z "$HRS_IMAGE_REV" ]; then
-  HRS_IMAGE_REV=$(docker run --rm --entrypoint cat ghcr.io/bearflower/trading-hrs:latest /app/VERSION \
-    2>/dev/null | awk -F= '/^GIT_SHA=/{print $2}')
+  HRS_VERSION=$(docker run --rm --entrypoint cat ghcr.io/bearflower/trading-hrs:latest /app/VERSION 2>/dev/null) || exit 1
+  HRS_IMAGE_REV=$(awk '/^GIT_SHA=/{count++; sha=substr($0,9)} END{if(count!=1) exit 1; print sha}' <<< "$HRS_VERSION") || exit 1
 fi
-if [ -z "$HRS_IMAGE_REV" ]; then
-  echo "❌ 无法读取 HRS 镜像构建版本（org.opencontainers.image.revision 与 /app/VERSION 均不可用）"
+# 只投影内建版本字段，禁止输出其他环境项。允许未重建镜像使用旧的合法 SHA。
+HRS_BUILTIN=$(docker image inspect ghcr.io/bearflower/trading-hrs:latest \
+  --format '{{range .Config.Env}}{{if eq (index (split . "=") 0) "HRS_IMAGE_REVISION"}}{{println .}}{{end}}{{end}}') || exit 1
+if ! [[ "$HRS_IMAGE_REV" =~ ^[a-f0-9]{40}$ ]] || \
+   [ "$HRS_BUILTIN" != "HRS_IMAGE_REVISION=$HRS_IMAGE_REV" ]; then
+  echo "❌ HRS 镜像版本格式或内建版本不一致，中止部署"
   exit 1
 fi
 if [ "$HRS_IMAGE_REV" != "$COMMIT_SHA" ]; then
@@ -556,6 +600,34 @@ else
   echo "✅ HRS 镜像构建版本与部署提交一致"
 fi
 export HRS_RELEASE_SHA="$HRS_IMAGE_REV"
+
+# 同名外部容器不能自动删除。先核对完整 ID，任何清单读取失败都在停服前退出。
+PROJECT_IDS=$(docker compose ps -a -q) || exit 1
+ALL_CONTAINERS=$(docker ps -a --no-trunc --format '{{.ID}} {{.Names}}') || exit 1
+RESIDUAL_CANDIDATES="trading_system-postgres trading_system-hrs trading_system-btc_eth \
+  trading_system-btc_eth_aggressive trading_system-new_coin trading_system-grid \
+  trading_system-grid-realtime trading_system-aggtrade-collector \
+  trading_system-mtcps-xau-shadow trading_system-mtcps-xau-calibrated-shadow \
+  ai-tuner trading_system-kline trading_system-kline-monitor data-backend dashboard-api"
+while read -r cid name; do
+  [ -n "$cid" ] || continue
+  [[ "$cid" =~ ^[a-f0-9]{64}$ && -n "$name" ]] || exit 1
+  for candidate in $RESIDUAL_CANDIDATES; do
+    [ "$name" = "$candidate" ] || continue
+    if ! grep -Fxq "$cid" <<< "$PROJECT_IDS"; then
+      echo "❌ 同名容器不在当前 Compose 项目中，保留容器并中止部署: $candidate"
+      exit 1
+    fi
+  done
+done <<< "$ALL_CONTAINERS"
+
+# 镜像及运行余量确认后才进入停服窗口，仍须先于迁移及数据库权限变更。
+if [ "$FUNDING_DEPLOY_ACTION" = "rotate" ]; then
+  CHECK_ROTATE_IDENTITY=1
+  FUNDING_STOPPED_AT=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+  stop_funding_collector_if_running
+  CHECK_ROTATE_IDENTITY=0
+fi
 
 # ========== step 3.5：grid_realtime 一次性 schema 迁移 ==========
 # 为什么必须在 up -d 之前：
@@ -627,7 +699,7 @@ fi
 #       /docker-entrypoint-initdb.d/ 脚本。生产 volume 已持久化，
 #       entrypoint 不会再触发 → 新增 SQL 脚本无法自动生效。
 #       解决：数据库就绪后、业务服务激活前显式 exec 跑一遍（脚本幂等）。
-# 前置：init-scripts 已由 deploy job 上一个 scp step 上传到
+# 前置：暂存清单已经在事务锁内校验并安装到
 #       /root/trading_system/database/postgres/init-scripts/，
 #       compose volume 自动挂载到容器内 /docker-entrypoint-initdb.d/
 echo "🗄️  数据库 init-scripts 执行..."
@@ -977,7 +1049,7 @@ for service in $JOURNAL_SERVICES; do
 done
 
 if [ "$CUTOVER_ENABLED" = 1 ] && [ "$DEPLOY_MODE" = full ]; then
-  python3 "$ACCOUNT_MODE_DIR/cutover-host-watchers.pyz" --scope all --apply
+  run_watchers "$ACCOUNT_MODE_DIR/cutover-host-watchers.pyz" --apply
   if [ "$CUTOVER_CLASSIC_ACTIVE" = 1 ]; then
     # 收益归属定时器的镜像绑定与强制审计由专用 income-attribution 发布承担，
     # 日常完整发布不再 pause/resume，避免缺少切换证据时使 deploy 恒红。

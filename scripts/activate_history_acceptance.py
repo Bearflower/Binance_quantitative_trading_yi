@@ -93,12 +93,19 @@ async def append_acceptance(conn, payload, expected_revision, expected_sha, *, d
         previous_row = await conn.fetchrow('SELECT account_id,revision,payload,receipt_sha256 '
             "FROM trading.historical_risk_acceptance WHERE account_id=$1 AND payload->>'enabled'='true' "
             'ORDER BY revision DESC LIMIT 1',account)
+        previous = None
         if previous_row:
             previous = validate_history_acceptance(previous_row,account,now=now)
             if previous is None or payload['exchange_uid_sha256'] != previous.exchange_uid_sha256:
                 raise AcceptanceActivationError('history_acceptance_baseline_changed')
             if candidate is not None:
                 _preserve_observed_history(previous,candidate)
+        if candidate is not None:
+            # Check the exact set under both locks, including for a dry run.
+            # A revoked receipt cannot serve as a gap amendment's direct parent.
+            from ai_tuner.monitor.sampling_gap_acceptance import verify_sampling_exception_sources
+            direct_parent = previous if previous and previous.revision == expected_revision else None
+            await verify_sampling_exception_sources(conn, candidate, direct_parent)
         if not isinstance(payload.get('approval_ref'),str) or not payload['approval_ref'].strip():
             raise AcceptanceActivationError('history_acceptance_approval_missing')
         if dry_run:

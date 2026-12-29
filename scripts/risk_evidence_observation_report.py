@@ -20,11 +20,25 @@ def _digest(value):
                                     allow_nan=False).encode()).hexdigest()
 
 
+# A standalone stdin bundle can prepend the same pure verifier verbatim.
+if 'valid_clock' not in globals():
+    def valid_clock(row):
+        from ai_tuner.monitor.observation_clock import valid_clock as verify
+        return verify(row)
+
+
 def _valid(row):
     try:
         if not isinstance(row, dict):
             return False
-        if (row['schema_version'] != 1 or row['account_mode'] != 'classic'
+        version = row['schema_version']
+        if type(version) is not int or version not in (1, 2):
+            return False
+        if version == 1 and ('clock_bounds' in row or 'clock_evidence' in row):
+            return False
+        if version == 2 and not valid_clock(row):
+            return False
+        if (row['account_mode'] != 'classic'
                 or not isinstance(row['account_id'], str) or not row['account_id'].strip()
                 or row['status'] != 'PENDING_VERIFICATION' or row['shadow_only'] is not True
                 or row['financial_evidence_verified'] is not False
@@ -104,6 +118,9 @@ def build_report(state_dir, *, start_ms, end_ms, minimum_hours, now_ms=None):
     rows.sort(key=lambda r: (r['observed_at_ms'], r['sample_id']))
     identities = sorted({(r['account_id'], r['uid_sha256']) for r in rows})
     times = sorted({r['observed_at_ms'] for r in rows})
+    v2 = [r['observed_at_ms'] for r in rows if r['schema_version'] == 2]
+    v2_edges = [start_ms, *v2, end_ms]
+    v2_spacing = max(b-a for a, b in zip(v2_edges, v2_edges[1:]))/1000
     intervals = []
     boundaries = [start_ms] + times + [end_ms]
     for index, (left, right) in enumerate(zip(boundaries, boundaries[1:])):
@@ -162,6 +179,9 @@ def build_report(state_dir, *, start_ms, end_ms, minimum_hours, now_ms=None):
         status='fail' if failures else 'insufficient' if insufficient else 'pass',
         start_ms=start_ms, end_ms=end_ms, generated_at_ms=now_ms, minimum_hours=minimum_hours,
         requested_duration_hours=(end_ms-start_ms)/3600000, observed_span_hours=span/3600000,
+        v1_sample_count=len(rows)-len(v2), v2_sample_count=len(v2),
+        v2_max_local_spacing_seconds=v2_spacing,
+        first_observed_ms=times[0] if times else None, last_observed_ms=times[-1] if times else None,
         valid_sample_count=len(rows), distinct_observation_times=len(times), duplicate_count=duplicates,
         invalid_sample_count=len(invalid), invalid_samples=invalid, account_identities=identities,
         intervals=dict(count=len(intervals), p99_seconds=p99, observed_p99_seconds=observed_p99,
@@ -179,6 +199,9 @@ def build_report(state_dir, *, start_ms, end_ms, minimum_hours, now_ms=None):
 
 
 def main():
+    # Direct execution outside the project must load the same stdlib-only verifier.
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state-dir', type=Path, required=True)
     parser.add_argument('--start-ms', type=int, required=True)

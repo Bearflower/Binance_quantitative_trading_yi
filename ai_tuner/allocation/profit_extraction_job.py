@@ -133,19 +133,21 @@ class ProfitExtractionJob:
                 )
                 return {"action": "skip", "reason": "zero_or_negative_equity"}
 
-            if classic and (os.getenv("PROFIT_RECONSTRUCTION_RECEIPT") or os.getenv("PROFIT_RECONSTRUCTION_SHA256")):
+            if classic and ("PROFIT_RECONSTRUCTION_RECEIPT" in os.environ
+                            or "PROFIT_RECONSTRUCTION_SHA256" in os.environ):
                 return await self._run_reconstructed(account_info, initial_capital)
 
             # 2. 加载持久化 ATH
             if classic:
                 from shared.accounting.account_cutover import classic_cutover_ms
-                from shared.accounting.equity_bridge import main_account, read_anchors, signed_spot_uid_sha256
+                from shared.accounting.equity_bridge import main_account, read_financial_anchors, signed_spot_uid_sha256
                 cutover = classic_cutover_ms()
                 if cutover is None:
                     raise ValueError("利润提取提醒缺少账户切点")
                 try:
-                    pm_final, classic_open = await read_anchors(
-                        self.db_manager, cutover, expected_uid=await signed_spot_uid_sha256(self.binance))
+                    pm_final, classic_open = await read_financial_anchors(
+                        self.db_manager, cutover, purpose="profit_scaling",
+                        expected_uid=await signed_spot_uid_sha256(self.binance))
                 except ValueError as exc:
                     # Preserve the production predecessor's typed missing-anchor diagnostic.
                     from shared.accounting import equity_bridge

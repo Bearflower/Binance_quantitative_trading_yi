@@ -11,6 +11,7 @@ class Response:
     def __init__(self, status, data=None, html=False, cancelled=False):
         self.status, self.data, self.html, self.cancelled = status, data, html, cancelled
         self.content_type = 'text/html' if html else 'application/json'
+        self.headers = {'Content-Type': self.content_type, 'Retry-After': '0.01'}
         self.reason = 'synthetic'
 
     async def __aenter__(self):

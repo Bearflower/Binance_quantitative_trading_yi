@@ -5,6 +5,7 @@ FROM python:3.11-slim
 ARG PIP_INDEX_URL=
 
 WORKDIR /app
+COPY shared/egress_budget.py /app/shared/egress_budget.py
 
 # 先装依赖（最稳定层，缓存命中率最高）
 COPY services/aggtrade_collector/requirements.txt .

@@ -251,9 +251,27 @@ async def collect(execution_db, notification_db, heartbeat_path, exchange, now_m
             await asyncio.sleep(0.2 * (attempt + 1))
 
 
+def _executor_heartbeat(heartbeat_path, now_ms, started, *, expected=None):
+    engine = json.loads(Path(heartbeat_path).read_text())
+    observed_ms = now_ms + int(max(0, time.monotonic() - started) * 1000)
+    updated = engine.get("updated_at_ms")
+    if type(updated) is not int or not 0 <= observed_ms - updated <= 120_000:
+        raise SnapshotPending("executor heartbeat stale")
+    if expected is None:
+        return engine
+    if (expected != "pm" and engine.get("account_identity") is None
+            and engine.get("stream_ready") is False and engine.get("state") in ("FLAT", "LOCKED")):
+        raise SnapshotPending("executor identity initialization pending")
+    if engine.get("account_identity", "pm") != expected:
+        raise SnapshotValidationError("executor heartbeat identity mismatch")
+    return engine
+
+
 async def _collect_once(execution_db, notification_db, heartbeat_path, exchange, now_ms,
                         funding_cache_path=None):
     started = time.monotonic()
+    # 路径或时效异常时不得回退到同目录的其他账户文件。
+    _executor_heartbeat(heartbeat_path, now_ms, started)
     epochs, fills = _read_sqlite(execution_db, (
         "SELECT id,created_at_ms,status FROM grid_epoch ORDER BY id",
         "SELECT f.exchange_order_id,f.trade_id,f.quantity,f.price,"
@@ -271,18 +289,12 @@ async def _collect_once(execution_db, notification_db, heartbeat_path, exchange,
             first_epoch = epochs[0]["created_at_ms"] if epochs else 0
             funding_cache_path = Path(funding_cache_path).with_stem(f"classic-{key}-{first_epoch}-funding")
             cache_path = funding_cache_path.with_name(f"classic-{key}-{first_epoch}-fills.json")
+        _executor_heartbeat(heartbeat_path, now_ms, started, expected=identity)
         facts, cache_changed = await _classic_facts(exchange, fills, cache_path)
     else:
         facts = _read_sqlite(notification_db, "SELECT * FROM fact ORDER BY created_at_ms,order_id,trade_id")
-    engine = json.loads(Path(heartbeat_path).read_text())
-    observed_ms = now_ms + int(max(0, time.monotonic() - started) * 1000)
-    if not 0 <= observed_ms - int(engine["updated_at_ms"]) <= 120_000:
-        raise SnapshotPending("executor heartbeat stale")
-    if (classic and engine.get("account_identity") is None
-            and engine.get("stream_ready") is False and engine.get("state") in ("FLAT", "LOCKED")):
-        raise SnapshotPending("executor identity initialization pending")
-    if engine.get("account_identity", "pm") != (identity if classic else "pm"):
-        raise SnapshotValidationError("executor heartbeat identity mismatch")
+    expected = identity if classic else "pm"
+    _executor_heartbeat(heartbeat_path, now_ms, started, expected=expected)
     positions = await exchange.position()
     if len(positions) != 1:
         raise SnapshotValidationError("grid position unavailable")
@@ -294,6 +306,7 @@ async def _collect_once(execution_db, notification_db, heartbeat_path, exchange,
                if epochs else [])
     if time.monotonic() - started > 120:
         raise SnapshotPending("snapshot collection exceeded freshness window")
+    engine = _executor_heartbeat(heartbeat_path, now_ms, started, expected=expected)
     snapshot = calculate_snapshot(
         epochs=epochs, fills=fills, facts=facts, funding=funding, position=positions[0],
         engine=engine, open_orders=len(orders), now_ms=now_ms,

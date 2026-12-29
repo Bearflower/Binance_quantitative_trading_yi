@@ -272,3 +272,59 @@ def test_optional_service_present_is_still_checked_for_health(tmp_path, monkeypa
     issues = evaluate(data)
     # optional 服务虽然不报 missing，但仍要检查健康
     assert any('income-attribution 状态 running/unhealthy' in issue for issue in issues)
+
+
+def test_market_cap_idle_requires_exact_profile_identity_and_live_response(monkeypatch):
+    from ai_tuner.ops import log_retention_check as check
+    import json
+    state = {'Status':'running','Health':{'Status':'healthy'}}
+    item = {'Id':'a'*64,'Name':'/trading_system-market-cap','State':state,
+            'Config':{'Cmd':['python','-m','services.market_cap.main'],
+                      'Labels':{'com.docker.compose.service':'market-cap-service'}}}
+    stats = dict(status='ok', assets=42, requests=0, cache_hits=0, coingecko_calls=0,
+                 coinmarketcap_calls=0, coingecko_429=0, coinmarketcap_429=0)
+    calls = []
+    def probe(*args):
+        calls.append(args)
+        return json.dumps(stats)
+    monkeypatch.setattr(check,'run',probe)
+    monkeypatch.setenv('TRADING_PORTFOLIO','legacy')
+    assert not check.quiet_worker_heartbeat(item,'trading_system')
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    assert check.quiet_worker_heartbeat(item,'trading_system')
+    assert len(calls)==1 and calls[0][:3]==('docker','exec',item['Id'])
+    for k, v in [('requests',1),('requests',False),('assets',0),('coingecko_429',1),
+                 ('status','error')]:
+        old=stats[k]
+        stats[k]=v
+        assert not check.quiet_worker_heartbeat(item,'trading_system')
+        stats[k]=old
+    stats.update(requests=72, cache_hits=1242, coingecko_calls=37, coinmarketcap_calls=2,
+                 coingecko_429=2)
+    coverage = 'shared_market_cap_coverage ' + ' '.join(
+        f'{key}={value}' for key, value in stats.items() if key not in ('status','assets'))
+    monkeypatch.setattr(check, 'run', lambda *a: coverage if a[1]=='logs' else json.dumps(stats))
+    assert check.quiet_worker_heartbeat(item, 'trading_system')
+    stats['requests'] += 1
+    assert not check.quiet_worker_heartbeat(item, 'trading_system')
+    stats['requests'] -= 1
+    item['Config']['Cmd']=['other']
+    assert not check.quiet_worker_heartbeat(item,'trading_system')
+
+
+def test_research_health_duplicate_keeps_real_failure_and_other_successors(monkeypatch):
+    from ai_tuner.ops import log_retention_check as check
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    name='trading_system-mtpcs-direction-shadow'
+    now=dt.datetime(2026,12,17,7,35,tzinfo=TZ)
+    data=dict(now=now,configured=set(),journal='2G',free=20_000_000_000,
+              inventory_issues=['生命周期登记的接替实例未通过健康检查: '+name,
+                                '生命周期登记的接替实例未通过健康检查: other'],
+              rows=[dict(service='mtpcs-direction-shadow', container_name=name, state='running',
+                         health='unhealthy',driver='journald',current_error=False,history_error=False,
+                         first=now,last=now,history_first=now,history_last=now)])
+    issues=check.evaluate(data)
+    matching=[x for x in issues if name in x]
+    assert len(matching)==1 and 'unhealthy' in matching[0] and '研究' in matching[0]
+    assert any('other' in x for x in issues)
+    assert any('不足 14 天' in x for x in issues)

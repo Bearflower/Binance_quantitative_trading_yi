@@ -64,6 +64,10 @@ class AllocationConfigUpdater:
         Returns:
             是否全部更新成功
         """
+        from shared.live_portfolio import four_live
+        if four_live():
+            logger.warning("四策略切换期间保留原账本，禁止旧分配规则回写")
+            return False
         try:
             if await allocation_frozen(db_manager):
                 logger.warning("整改期间资金分配冻结，保留现有额度及配置")

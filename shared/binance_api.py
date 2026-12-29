@@ -16,9 +16,11 @@ import hashlib
 from urllib.parse import urlencode
 import structlog
 
+from . import egress_budget
 from .accounting.classic_algo_intents import ClassicAlgoIntents
 from .binance_account_mode import configured_pm
 from .utils import retry_on_failure
+from .order_submission_authorization import OrderIdentity, execute_once, AmbiguousAck as _AmbiguousWriteResponse
 from .api_retry_config import get_api_retry, is_api_retry_enabled
 
 
@@ -190,10 +192,6 @@ _RATE_LIMIT_ERROR_CODE = -1003
 
 
 # 写请求“结果未知”的异常：网络超时/连接中断，不能据此断定交易所未受理（R02-F3）
-class _AmbiguousWriteResponse(Exception):
-    """交易所响应无法证明请求已受理或已拒绝。"""
-
-
 _UNKNOWN_RESULT_EXCEPTIONS = (
     aiohttp.ClientError, asyncio.TimeoutError, TimeoutError, ConnectionError,
     _AmbiguousWriteResponse,
@@ -481,7 +479,7 @@ class BinanceClient:
         if not is_api_retry_enabled() and endpoint not in _ORDER_WRITE_ENDPOINTS:
             return await self._request_read(method, endpoint, params, signed)
 
-        if method.upper() != "POST" or idempotent:
+        if method.upper() != "POST" or (idempotent and endpoint not in _ORDER_WRITE_ENDPOINTS):
             return await self._request_read(method, endpoint, params, signed)
 
         return await self._request_write(
@@ -521,44 +519,62 @@ class BinanceClient:
         cfg = get_api_retry()
         symbol = (params or {}).get("symbol")
         is_algo = endpoint in _ALGO_WRITE_ENDPOINTS
-        idempotency_key = idempotency_key or (params or {}).get("clientAlgoId" if is_algo else "newClientOrderId")
-        try:
-            result = await self._request_once(method, endpoint, params, signed)
-            if endpoint in _ORDER_WRITE_ENDPOINTS:
-                key = "algoId" if is_algo else "orderId"
-                if (not isinstance(result, dict) or not str(result.get(key, "")).isdigit()
-                        or int(result[key]) <= 0):
-                    raise _AmbiguousWriteResponse(f"下单响应缺少有效 {key}")
-                client_key = "clientAlgoId" if is_algo else "clientOrderId"
-                if (result.get("symbol", symbol) != symbol or
-                        idempotency_key and result.get(client_key, idempotency_key) != idempotency_key):
-                    raise _AmbiguousWriteResponse("下单响应的交易对或客户端标识不匹配")
-            return result
-        except BinanceAPIError as exc:
-            # 币安网络/撮合超时或客户端标识重复，均须查原单。
-            if exc.code not in (-1000, -1006, -1007, -4116):
-                raise
-            last_error = exc
-        except _UNKNOWN_RESULT_EXCEPTIONS as exc:
-            last_error = exc
-        logger.warning("写请求结果未知，核查原单", endpoint=endpoint, symbol=symbol,
-                       client_id=idempotency_key, error=str(last_error))
-        if idempotency_key and symbol and cfg["write"]["retry_after_verify"]:
-            try:
-                found = await self._verify_write_by_client_id(symbol, idempotency_key, cfg, is_algo)
-            except Exception as exc:
-                logger.warning("未知写请求核验失败", endpoint=endpoint, error=str(exc))
-            else:
-                if found is not None:
-                    return found
+        field = "clientAlgoId" if is_algo else "newClientOrderId"
+        if endpoint in _ORDER_WRITE_ENDPOINTS:
+            params = dict(params or {})
+            if idempotency_key:
+                params.setdefault(field, idempotency_key)
+        wire_id = (params or {}).get(field)
+        if endpoint in _ORDER_WRITE_ENDPOINTS and idempotency_key and wire_id != idempotency_key:
+            from shared.order_submission_authorization import reject_before_transport
+            reject_before_transport(method, endpoint, params or {})
+            raise PreSubmissionError("提交与核验客户端标识冲突")
+        client_id = idempotency_key or wire_id
+        identity = OrderIdentity(symbol, client_id, is_algo) if endpoint in _ORDER_WRITE_ENDPOINTS else None
 
-        raise UnknownOrderResultError(
-            method,
-            endpoint,
-            symbol=symbol,
-            client_order_id=idempotency_key,
-            original_error=last_error,
-        )
+        async def recover(error):
+            if isinstance(error, BinanceAPIError):
+                if _coerce_rate_limit_code(error.code) not in (-1000, -1006, -1007, -4116):
+                    raise error
+            elif not isinstance(error, _UNKNOWN_RESULT_EXCEPTIONS):
+                raise error
+            logger.warning("写请求结果未知，核查原单", endpoint=endpoint, symbol=symbol,
+                           client_id=client_id, error=type(error).__name__)
+            if client_id and symbol and cfg["write"]["retry_after_verify"]:
+                try:
+                    found = await self._verify_write_by_client_id(symbol, client_id, cfg, is_algo)
+                    if found is not None:
+                        return identity.validate(found, recovered=True) if identity else found
+                except Exception as exc:
+                    logger.warning("未知写请求核验失败", endpoint=endpoint, error=type(exc).__name__)
+            raise UnknownOrderResultError(method, endpoint, symbol=symbol,
+                                          client_order_id=client_id, original_error=error) from error
+
+        return await execute_once(
+            lambda: self._request_once(method, endpoint, params, signed), recover, identity)
+
+    _trade_lookup_exempt = True
+
+    def _egress_lane(self, name):
+        # 保护核验和未知原单不排在历史任务后面，仍遵守原交易所冷却。
+        if name in {'order', 'algoOrder', 'openOrders', 'openAlgoOrders', 'positionRisk',
+                    'account', 'balance', 'exchangeInfo', 'premiumIndex', 'price', 'listenKey',
+                    '24hr', 'depth', 'accountConfig', 'symbolConfig', 'dual'}:
+            return 'protection'
+        return 'background'
+
+    async def _admit_egress(self, endpoint, params):
+        name = endpoint.rsplit('/', 1)[-1]
+        lane = self._egress_lane(name)
+        if self._trade_lookup_exempt and name == 'userTrades' and params.get('orderId') is not None:
+            return
+        if lane != 'protection':
+            # USD-M Query All Algo Orders has IP weight 5. PM remaps this
+            # path before transport, so it keeps the conservative fallback.
+            scoped = bool(params.get('symbol'))
+            cost = (5 if endpoint == '/fapi/v1/allAlgoOrders' and scoped
+                    and self.use_unified_account is False else egress_budget.weight(name, scoped=scoped))
+            await egress_budget.admit(cost, priority=lane == 'sampling')
 
     async def _request_once(
         self,
@@ -579,6 +595,11 @@ class BinanceClient:
             await _global_cooldown.wait_if_needed()
 
         await self.rate_limiter.acquire()
+        if method.upper() == "GET":
+            await self._admit_egress(endpoint, params)
+            # 配额事务期间本进程可能收到更长禁令，不能直接放行。
+            if _global_cooldown._remaining_seconds() > 0:
+                await _global_cooldown.wait_if_needed()
         
         if signed:
             endpoint = self._get_endpoint(endpoint)
@@ -626,9 +647,12 @@ class BinanceClient:
             reject_before_transport(method, endpoint, params)
             raise
         mark_transport_started(method, endpoint, params)
-        async with self.session.request(method, url, params=params) as response:
-            order_write = method.upper() == "POST" and endpoint in _ORDER_WRITE_ENDPOINTS
-            if order_write and (response.status >= 500 or response.status == 408):
+        order_write = method.upper() == "POST" and endpoint in _ORDER_WRITE_ENDPOINTS
+        # 307/308 会在客户端内部重发原始 POST。提交之后只能按原标识查询。
+        options = {"allow_redirects": False} if order_write else {}
+        async with self.session.request(method, url, params=params, **options) as response:
+            egress_budget.observe(response.status, getattr(response, 'headers', {}))
+            if order_write and (200 < response.status < 400 or response.status >= 500 or response.status == 408):
                 raise _AmbiguousWriteResponse(f"下单收到 HTTP {response.status}")
             try:
                 data = await response.json()
@@ -649,6 +673,10 @@ class BinanceClient:
             # 部分 Binance 端点（如 PM 条件单取消）在 HTTP 200 中返回错误码
             # 注意：有些端点（如 DELETE /papi/v1/um/algo/allOpenOrders）返回 code=200 表示成功
             code = data.get('code', 0) if isinstance(data, dict) else 0
+            if order_write and response.status == 200 and _coerce_rate_limit_code(code) is None:
+                raise _AmbiguousWriteResponse("订单回执错误码无效")
+            if _coerce_rate_limit_code(code) == _RATE_LIMIT_ERROR_CODE and response.status not in _RATE_LIMIT_HTTP_STATUSES:
+                egress_budget.observe(response.status, response.headers, limited=True)
             if code not in (0, 200, "0", "200"):
                 message = data.get('msg', response.reason) if isinstance(data, dict) else response.reason
                 await _raise_with_rate_limit_cooldown(
@@ -1334,7 +1362,7 @@ class BinanceClient:
             result = await self._request("POST", endpoint, params, idempotency_key=client_id)
         except BinanceAPIError as exc:
             # Only definite parameter, balance and trigger rejections permit a new intent.
-            if exc.code in (-1013, -1021, -1022, -1100, -1102, -1111, -2019, -2021, -2022, -4136, -4507):
+            if _coerce_rate_limit_code(exc.code) in (-1013, -1021, -1022, -1100, -1102, -1111, -2019, -2021, -2022, -4136, -4507):
                 journal.resolve(account, strategy, symbol, client_id)
                 raise
             raise UnknownOrderResultError("POST", endpoint, symbol=symbol, client_order_id=client_id,

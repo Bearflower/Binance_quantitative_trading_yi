@@ -254,3 +254,32 @@ async def test_unknown_algo_terminal_keeps_local_row_open():
     row = dict(_stop_loss_order(), id=5, account_id=job.account_id)
     assert not (await job._cancel_order(row))[0]
     db.execute.assert_not_awaited()
+
+
+async def test_periodic_probe_is_read_only_and_schema_bound():
+    job, db, *_ = _make_job()
+    db.fetch_all = AsyncMock(return_value=[{"ready": True}])
+    db.execute_ddl = AsyncMock()
+    await job._ensure_table()
+    db.execute_ddl.assert_not_awaited()
+    q = db.fetch_all.await_args.args[0]
+    assert 'pg_catalog.pg_attribute' in q and 'btc_eth' in q and 'tp_level' in q
+    assert 'idx_co_scoped_algo' in q and 'idx_co_scoped_order' in q
+    db.fetch_all.reset_mock()
+    db.fetch_all.return_value = [{'id':1}]
+    assert await job._strategy_has_position('hrs','EXAMPLE')
+    assert 'FROM btc_eth.condition_orders' in db.fetch_all.await_args.args[0]
+
+
+async def test_periodic_probe_refuses_drift_before_any_exchange_or_order_action():
+    job, db, *_ = _make_job()
+    db.execute_ddl = AsyncMock()
+    db.fetch_all = AsyncMock(return_value=[{"ready":False}])
+    job._get_exchange_positions = AsyncMock()
+    job._cancel_order = AsyncMock()
+    with patch(_OPEN_ORDERS_TARGET, AsyncMock(return_value=[])) as orders:
+        await job.execute()
+        orders.assert_not_awaited()
+    db.execute_ddl.assert_not_awaited()
+    job._get_exchange_positions.assert_not_awaited()
+    job._cancel_order.assert_not_awaited()

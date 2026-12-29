@@ -22,7 +22,7 @@ from tests.test_ai_tuner_mvp.conftest import BASELINE_RESPONSES, FakeDB
 
 @pytest.fixture
 def auditor(config, fake_db):
-    """全达标基线审计器"""
+    """当前模型基线审计器"""
     return ReadinessAuditor(fake_db, config)
 
 
@@ -32,14 +32,14 @@ def auditor(config, fake_db):
 
 
 class TestConfigDrivenThresholds:
-    async def test_baseline_all_pass_selects_first_candidate(self, auditor, fake_db, as_of, config):
-        """基线数据下：aggressive 因快照 not_required 而全过门禁 → SELECT
-        （hrs 快照 required 但 coverage=0 → ineligible，不影响 aggressive 的选择）"""
+    async def test_baseline_two_regimes_cannot_meet_gate(self, auditor, as_of):
+        """覆盖激进版当前所有状态仍不足三类，未要求快照也不得放行。"""
         result = await auditor.run(as_of=as_of)
-        assert result.decision == "SELECT"
-        assert result.selected_strategy == config["purpose_driven_mvp"]["candidates"][0]
+        assert result.decision == "STOP"
+        assert result.selected_strategy is None
         assert result.window_days == 90
-        assert result.candidates["btc_eth_aggressive"].eligible
+        assert not result.candidates["btc_eth_aggressive"].eligible
+        assert result.candidates["btc_eth_aggressive"].failures == ["regime_count 2 < 3"]
         assert not result.candidates["hrs"].eligible
         # 验证 aggressive 的快照 requirement/reason
         aggr = result.candidates["btc_eth_aggressive"]
@@ -98,7 +98,7 @@ class TestConfigDrivenThresholds:
         config["purpose_driven_mvp"]["readiness"]["min_regime_count"] = 6
         result = await ReadinessAuditor(fake_db, config).run(as_of=as_of)
         failures = result.candidates["btc_eth_aggressive"].failures
-        assert any("regime_count 3 < 6" in f for f in failures)
+        assert any("regime_count 2 < 6" in f for f in failures)
 
     async def test_window_days_drives_kline_expectation(self, config, as_of):
         """window_days 真实生效：同样 actual=100，窗口 1 天达标、90 天不达标。

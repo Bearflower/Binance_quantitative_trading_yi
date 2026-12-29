@@ -53,6 +53,8 @@ async def test_policy_is_rechecked_after_rate_limit_wait(reduce_only):
     pool.acquire.side_effect = acquire
     db = MagicMock(pool=pool)
     store = RiskPolicyStore(db)
+    # 本例隔离限流与运输阶段，真实回撤授权由 test_hrs_drawdown_lock 覆盖。
+    store.authorize_hrs_drawdown = AsyncMock(return_value=None)
     valid = True
     async def policy(strategy, held_connection=None, *, submitting_client_id=None):
         assert held_connection is connection
@@ -96,6 +98,8 @@ async def test_proven_pre_http_denial_releases_only_when_no_attempt_was_ever_sen
     async def acquire():
         yield conn
     store = RiskPolicyStore(MagicMock(pool=MagicMock(acquire=MagicMock(side_effect=acquire))))
+    # 本例隔离限流与运输阶段，真实回撤授权由 test_hrs_drawdown_lock 覆盖。
+    store.authorize_hrs_drawdown = AsyncMock(return_value=None)
     valid = True
     async def policy(*args, **kwargs):
         if not valid:
@@ -209,6 +213,8 @@ async def test_pre_http_denial_resolution_commits_in_real_postgres():
                     ('intent','test-account','hrs','reserved','TESTUSDT',6,NULL,'{{}}');
                 INSERT INTO {schema}.position_claims VALUES ('TESTUSDT','hrs','PENDING',NULL,NULL);''')
         store = RiskPolicyStore(SimpleNamespace(pool=Pool()), account='test-account')
+        # 本例隔离限流与运输阶段，真实回撤授权由 test_hrs_drawdown_lock 覆盖。
+        store.authorize_hrs_drawdown = AsyncMock(return_value=None)
         valid = True
         async def policy(*args, **kwargs):
             if not valid: raise EntryDenied('equity_gate_stale_or_invalid')

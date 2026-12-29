@@ -2,7 +2,7 @@
 数据库管理
 PostgreSQL连接池管理
 """
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Callable
 import asyncpg
 import re
 import uuid
@@ -260,6 +260,22 @@ class DatabaseManager:
             
             return [dict(row) for row in rows]
     
+    async def consume_readonly(
+        self,
+        query: str,
+        *args,
+        consume: Callable[[asyncpg.Record], None],
+    ) -> None:
+        """在单个只读事务中按查询顺序同步消费各行，退出时归还连接。"""
+        self._validate_sql(query)
+        if not self.pool:
+            await self.connect()
+
+        async with self.pool.acquire() as conn:
+            async with conn.transaction(readonly=True):
+                async for row in conn.cursor(query, *args, prefetch=128):
+                    consume(row)
+
     async def execute_ddl(
         self,
         query: str,

@@ -11,7 +11,7 @@ import os
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Dict, Any, Optional, List, Set, Tuple
+from typing import Callable, Dict, Any, Optional, List, Set, Tuple
 
 import structlog
 
@@ -84,6 +84,19 @@ _POSITION_LIFECYCLE_COLUMNS = {
     "risk_stop_price": "DOUBLE PRECISION",  # 入场时的止损风险预算依据
     "exit_ratios": "JSONB",  # 小仓位精度自适应出场比例，重启后必须原样恢复
 }
+
+
+def _partition_signals(
+    signals: List[Dict], is_shadow: Callable[[str, Optional[str]], bool],
+) -> Tuple[List[Dict], List[Dict]]:
+    """单方向稳定分桶，保留信号字典引用供执行和汇总共用。"""
+    production, shadow = [], []
+    for signal in signals:
+        if is_shadow(signal.get("entry_mode", "standard"), signal.get("signal_origin")):
+            shadow.append(signal)
+        else:
+            production.append(signal)
+    return production, shadow
 
 
 def _ms_to_datetime(value: Any) -> Optional[datetime]:
@@ -1738,23 +1751,9 @@ class HRSStrategy(BaseStrategy):
                     passing[direction] = []
                 short_signals, long_signals = passing["short"], passing["long"]
 
-        # ===== R1+R9: 单次遍历分桶 production / shadow，方向分离 =====
-        # 只产出 prod_short/prod_long/shadow_short/shadow_long 四个列表，
-        # 供后续冲突消解与影子执行分别消费（一次遍历 O(n)，禁止两轮分桶重复）。
-        shadow_short, shadow_long = [], []
-        prod_short, prod_long = [], []
-        for s in short_signals:
-            if self._is_shadow_entry_mode(
-                s.get("entry_mode", "standard"), s.get("signal_origin")):
-                shadow_short.append(s)
-            else:
-                prod_short.append(s)
-        for s in long_signals:
-            if self._is_shadow_entry_mode(
-                s.get("entry_mode", "standard"), s.get("signal_origin")):
-                shadow_long.append(s)
-            else:
-                prod_long.append(s)
+        # 每个方向只分桶一次，保留原策略对入场来源的判定。
+        prod_short, shadow_short = _partition_signals(short_signals, self._is_shadow_entry_mode)
+        prod_long, shadow_long = _partition_signals(long_signals, self._is_shadow_entry_mode)
 
         # 4. production 走冲突消解（只影响生产信号，shadow 不抢占 slot）
         await self._resolve_conflicts(prod_short, prod_long)

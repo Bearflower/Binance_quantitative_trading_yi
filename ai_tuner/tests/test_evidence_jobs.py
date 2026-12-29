@@ -30,7 +30,7 @@ async def test_v1_notified_only_upgrade_requires_full_recovery_window(tmp_path, 
     m.NotificationState(tmp_path/'account-risk-notified.json').mark_delivered(
         signature, datetime.fromtimestamp(clock[0]-3600, BEIJING))
     for minute in range(16):
-        await obj._notify_risk(dict(status='VERIFIED', reasons=[], account_id='default',
+        await obj._notify_risk(dict(status='VERIFIED', reasons=[], account_id='default', budget_id='budget',
                                    as_of_ms=int(clock[0]*1000)))
         assert obj.messenger.send_alert.await_count == (1 if minute == 15 else 0)
         clock[0] += 60
@@ -56,9 +56,8 @@ async def test_breached_risk_blocks_activation_even_with_complete_profit_inputs(
                 window_key=f'monthly:{start}',publication_status='published',refresh_error=None,
                 report_version=REPORT_VERSION+'-derived-v1',account_coverage_complete=True,
                 strategy_attribution_complete=True,report_id='r',by_strategy={'hrs':{'net_usdt':'2'}})
-    monkeypatch.setattr(m,'read_published_report',AsyncMock(return_value=report))
-    monkeypatch.setattr(m,'read_capital_evidence',AsyncMock(return_value={'hrs':dict(common,average_capital_usdt='20')}))
-    monkeypatch.setattr(m,'read_activity_evidence',AsyncMock(return_value={'hrs':dict(common,owned_entry_fills=3)}))
+    monkeypatch.setattr(m.history_process, 'monthly_inputs', AsyncMock(return_value=(
+        report, {'hrs':dict(common,average_capital_usdt='20')}, {'hrs':dict(common,owned_entry_fills=3)})))
     result=await obj.run_allocation_shadow(now=now)
     assert result['status']=='PREVIEW'
     assert result['live_activation_eligible'] is False
@@ -71,9 +70,7 @@ async def test_breached_risk_blocks_activation_even_with_complete_profit_inputs(
 async def test_missing_risk_never_uses_configured_total_as_capital_pool(tmp_path,monkeypatch):
     obj=job(tmp_path)
     obj.config['capital_allocation']['total_capital']=1000
-    monkeypatch.setattr(m,'read_published_report',AsyncMock(return_value={}))
-    monkeypatch.setattr(m,'read_capital_evidence',AsyncMock(return_value={}))
-    monkeypatch.setattr(m,'read_activity_evidence',AsyncMock(return_value={}))
+    monkeypatch.setattr(m.history_process, 'monthly_inputs', AsyncMock(return_value=({}, {}, {})))
     result=await obj.run_allocation_shadow(now=datetime(2026,11,17,tzinfo=BEIJING))
     assert result['status']=='BLOCKED_DATA'
     assert result['allocation'] is None
@@ -247,9 +244,7 @@ async def test_classic_shadow_reports_live_approval_separately(tmp_path, monkeyp
     monkeypatch.setattr(m, 'read_history_acceptance', AsyncMock(return_value=policy))
     monkeypatch.setattr(obj, 'latest_risk', lambda: {'status': m.READY if ready else 'BLOCKED_DATA'})
     monkeypatch.setattr(m, 'risk_allows_allocation', lambda risk, actual, now: actual is policy and approved and ready)
-    monkeypatch.setattr(m, 'read_published_report', AsyncMock(return_value={}))
-    monkeypatch.setattr(m, 'read_capital_evidence', AsyncMock(return_value={}))
-    monkeypatch.setattr(m, 'read_activity_evidence', AsyncMock(return_value={}))
+    monkeypatch.setattr(m.history_process, 'monthly_inputs', AsyncMock(return_value=({}, {}, {})))
     result = await obj.run_allocation_shadow()
     assert obj._classic_policy is policy
     assert result['classic_live_allocation']['approved'] is approved
@@ -289,14 +284,24 @@ async def test_risk_recovery_is_delivered_once_and_failed_delivery_is_retried(tm
     obj = job(tmp_path)
     collect = AsyncMock(return_value=dict(status=ready, reasons=[]))
     monkeypatch.setattr(m, 'collect_account_risk', collect)
+    if ready == m.READY:
+        obj.classic = True
+        obj._classic_policy = SimpleNamespace(account_id='default', revision=2, receipt_sha256='a'*64)
+        monkeypatch.setattr(obj, '_capture_classic_risk', collect)
     await obj.sample_risk()
     obj.messenger.send_alert.assert_not_awaited()  # no initial recovery without an alert
     collect.return_value = dict(status='BLOCKED_DATA', reasons=['current_income_attribution_pending'])
     await obj.sample_risk()
-    collect.return_value = dict(status=ready, reasons=[], max_drawdown_ratio='0.0094', limit_ratio='0.05')
     obj.messenger.send_alert.side_effect = [False, True, True]
     for _ in range(4):
         clock[0]+=60
+        stamp = int(clock[0]*1000)
+        collect.return_value = dict(status=ready, reasons=[], max_drawdown_ratio='0.0094', limit_ratio='0.05',
+                                    account_id='default', as_of_ms=stamp, budget_id='budget')
+        if obj.classic:
+            collect.return_value.update(account_mode='classic', policy_revision=2, acceptance_sha256='a'*64,
+                budget_id='default-classic-2', financial_evidence_verified=True,
+                income_attribution=dict(ready=True, account_id='default', receipt_sha256='a'*64, coverage_end_ms=stamp))
         await obj.sample_risk()
     assert obj.messenger.send_alert.await_count == 3  # error, failed recovery, delivered recovery
     assert '恢复' in obj.messenger.send_alert.await_args.args[0]
@@ -352,7 +357,7 @@ async def test_transient_risk_does_not_flood_but_remains_blocked_across_restart(
     obj.messenger.send_alert.assert_awaited_once()
     for minute in range(16):
         clock[0] += 60
-        collect.return_value=dict(status='VERIFIED',reasons=[], account_id='default',
+        collect.return_value=dict(status='VERIFIED',reasons=[], account_id='default', budget_id='budget',
                                   as_of_ms=int(clock[0]*1000))
         await obj.sample_risk()
         if minute < 15:
@@ -379,14 +384,15 @@ async def test_upgrade_keeps_legacy_delivered_alert_until_stable_recovery(tmp_pa
     clock=[time.time()]
     monkeypatch.setattr(m.time,'time',lambda:clock[0])
     m.NotificationState(tmp_path/'account-risk-notified.json').mark_delivered(
-        json.dumps(['BLOCKED_DATA',['current_income_attribution_pending']]),datetime.now(BEIJING))
-    monkeypatch.setattr(m,'collect_account_risk',AsyncMock(return_value=dict(status='VERIFIED',reasons=[])))
+        json.dumps(['BLOCKED_DATA',['current_income_attribution_pending']]),
+        datetime.fromtimestamp(clock[0]-3600, BEIJING))
+    monkeypatch.setattr(m, 'collect_account_risk', AsyncMock(side_effect=lambda *_: dict(
+        status='VERIFIED', reasons=[], account_id='default', budget_id='budget', as_of_ms=int(clock[0]*1000))))
     obj=job(tmp_path)
-    await obj.sample_risk();obj.messenger.send_alert.assert_not_awaited()
-    clock[0]+=60
-    await obj.sample_risk();obj.messenger.send_alert.assert_awaited_once()
-    clock[0]+=60
-    await obj.sample_risk();obj.messenger.send_alert.assert_awaited_once()
+    for minute in range(17):
+        await obj.sample_risk()
+        assert obj.messenger.send_alert.await_count == (0 if minute < 15 else 1)
+        clock[0] += 60
 
 
 @pytest.mark.asyncio
@@ -408,6 +414,7 @@ async def test_classic_sample_deadline_cancels_work_and_persists_block_without_i
     assert result['status']=='BLOCKED_DATA'
     assert result['reasons']==['classic_risk_collection_failed:TimeoutError']
     assert cancelled==[True]
+    assert result['collection_stage']=='attribution'
     collect.assert_not_awaited()
     obj.messenger.send_alert.assert_not_awaited()
     assert json.loads((tmp_path/'account-risk-latest.json').read_text())['status']=='BLOCKED_DATA'
@@ -430,6 +437,7 @@ async def test_deadline_in_native_capture_preserves_known_breach(tmp_path,monkey
     result=await obj.sample_risk()
     assert result['status']=='SAFETY_REVIEW' and result['known_breach']=={'id':'breach'}
     assert result['max_drawdown_ratio']=='0.06' and cancelled==[True]
+    assert result['collection_stage']=='native'
     obj.messenger.send_alert.assert_awaited_once()
 
 
@@ -539,7 +547,8 @@ async def test_many_recovered_issues_send_one_account_recovery(tmp_path,monkeypa
     assert obj.messenger.send_alert.await_count==2
     for _ in range(2):
         clock[0]+=60
-        await obj._notify_risk(dict(status='VERIFIED',reasons=[]))
+        await obj._notify_risk(dict(status='VERIFIED', reasons=[], account_id='default',
+                                    budget_id='budget', as_of_ms=int(clock[0]*1000)))
     assert obj.messenger.send_alert.await_count==3
     checkpoint=json.loads((tmp_path/'account-risk-incident.json').read_text())
     assert all(row['recovery_delivered'] for row in checkpoint['incidents'].values())
@@ -619,7 +628,348 @@ async def test_classic_budget_yield_error_is_classified_as_binance_api_error(tmp
     # 关键断言：reason 应归类为 BinanceAPIError（异常族）而非 BudgetYieldError（具体类）
     assert result['status'] == 'BLOCKED_DATA'
     assert result['reasons'] == ['classic_risk_collection_failed:BinanceAPIError']
+    context = risk_incidents.notice_context(result)
+    assert '本地请求预算' in m._budget_notice(context)
+    assert 'API 错误码' not in m._budget_notice(context)
     # collection_error_code 仍保留 -1003（BudgetYieldError.code）
     assert result['collection_error_code'] == -1003
     # transient_failure 白名单应命中
     assert risk_incidents.transient_failure(result) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error', ['deadline', 'yield', 'db', 'cancel'])
+async def test_attribution_read_budget_preserves_native_capture_only_on_read_timeout(tmp_path, monkeypatch, error):
+    import asyncio
+    from shared.accounting import classic_attribution as a
+    from ai_tuner.engine import request_budget as budget
+    from ai_tuner.monitor.classic_account_risk import apply_attribution_gate
+    from ai_tuner.monitor.risk_incidents import notification_signature
+    obj = job(tmp_path)
+    obj.classic = True
+    policy = SimpleNamespace(receipt_sha256='a'*64, revision=3)
+    monkeypatch.setattr(m, 'read_history_acceptance', AsyncMock(return_value=policy))
+    before = time.monotonic()
+
+    async def reconcile(*args, read_deadline, **kwargs):
+        assert before < read_deadline <= time.monotonic() + 38
+        assert budget._REQUEST_DEADLINE.get() == read_deadline
+        if error == 'yield':
+            raise budget.BudgetYieldError(-1003, 'private')
+        if error == 'deadline':
+            raise a.AttributionReadTimeout('links')
+        if error == 'cancel':
+            raise asyncio.CancelledError()
+        raise asyncio.TimeoutError('private')
+
+    async def capture(*args, attribution, expected_receipt_sha256):
+        assert before + 44 < budget._REQUEST_DEADLINE.get() <= time.monotonic() + 45
+        assert expected_receipt_sha256 == policy.receipt_sha256
+        assert attribution['ready'] is False and not attribution.get('coverage_end_ms')
+        return apply_attribution_gate(dict(account_id='default', acceptance_sha256=policy.receipt_sha256,
+            as_of_ms=123456, financial_evidence_verified=True, status='BLOCKED_DATA',
+            unresolved_sampling_gap_through_ms=123, reasons=['classic_sampling_gap']), attribution)
+
+    monkeypatch.setattr(a, 'reconcile_classic_attribution', reconcile)
+    collect = AsyncMock(side_effect=capture)
+    monkeypatch.setattr(m, 'collect_classic_risk', collect)
+    if error == 'cancel':
+        with pytest.raises(asyncio.CancelledError):
+            await obj.sample_risk()
+        collect.assert_not_awaited()
+        return
+    result = await obj.sample_risk()
+    assert 'private' not in json.dumps(result) and result['status'] == 'BLOCKED_DATA'
+    if error == 'db':
+        collect.assert_not_awaited()
+        assert result['reasons'] == ['classic_risk_collection_failed:TimeoutError']
+    else:
+        assert result['financial_evidence_verified'] and result['as_of_ms'] == 123456
+        assert 'current_income_attribution_pending' in result['reasons']
+        assert result['income_attribution']['reason'] == 'classic_attribution_read_timeout'
+        assert notification_signature(result) == notification_signature(dict(result,
+            reasons=['classic_sampling_gap'], income_attribution=None))
+
+
+@pytest.mark.asyncio
+async def test_policy_unavailable_does_not_clear_breach(tmp_path, monkeypatch):
+    obj = job(tmp_path)
+    obj.classic = True
+    m.atomic_report(tmp_path / 'account-risk-latest.json', dict(
+        account_id='default', status='SAFETY_REVIEW', budget_id='default-classic-3',
+        as_of_ms=1, known_breach={'id':'b'}, max_drawdown_ratio='.06', limit_ratio='0.05'))
+    monkeypatch.setattr(m, 'read_history_acceptance', AsyncMock(return_value=None))
+    monkeypatch.setattr(m, 'collect_classic_risk', AsyncMock(return_value=m.classic_budget_block('default')))
+    for _ in range(2):
+        result = await obj.sample_risk()
+        assert result['status'] == 'SAFETY_REVIEW' and result['known_breach'] == {'id':'b'}
+        assert result['max_drawdown_ratio'] == '.06' and result['limit_ratio'] == '0.05'
+
+
+@pytest.mark.asyncio
+async def test_native_get_yields_if_cooldown_exceeds_entire_sample(tmp_path, monkeypatch):
+    import asyncio
+    from ai_tuner.engine import request_budget as budget
+    from shared.accounting import classic_attribution as a
+    obj = job(tmp_path)
+    obj.classic = True
+    policy = SimpleNamespace(receipt_sha256='a'*64, revision=3)
+    monkeypatch.setattr(m, 'read_history_acceptance', AsyncMock(return_value=policy))
+    monkeypatch.setattr(a, 'reconcile_classic_attribution', AsyncMock(return_value={'ready': True}))
+    blocked = budget.RequestBudget()
+    blocked.blocked_until = time.monotonic() + 61
+    entered = []
+
+    async def capture(*args, **kwargs):
+        async with blocked.slot("https://fapi.binance.com"):
+            entered.append(True)
+
+    monkeypatch.setattr(m, 'collect_classic_risk', capture)
+    result = await asyncio.wait_for(obj.sample_risk(), timeout=.4)
+    assert result['status'] == 'BLOCKED_DATA' and result['as_of_ms'] is None
+    assert result['collection_error_code'] == -1003
+    assert result['collection_stage'] == 'native_request_budget'
+    assert not entered and not blocked._waiters and budget._REQUEST_DEADLINE.get() is None
+    assert blocked.blocked_until > time.monotonic()
+    assert not result.get('financial_evidence_verified')
+    obj.messenger.send_alert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_flat_anchor_cooldown_keeps_completed_batch_and_no_signed_anchor(tmp_path, monkeypatch):
+    import asyncio
+    from ai_tuner.engine import request_budget as budget
+    obj = job(tmp_path)
+    obj.classic = True
+    blocked = budget.RequestBudget()
+    blocked.blocked_until = time.monotonic() + 61
+    async def anchor(*args):
+        async with blocked.slot("https://fapi.binance.com"):
+            raise AssertionError('unexpected admission')
+    monkeypatch.setattr(m, 'collect_flat_anchors', anchor)
+    monkeypatch.setattr(m, 'collect_entry_activity', AsyncMock(return_value={'batch_complete':True}))
+    result = await asyncio.wait_for(obj.sample_activity(), timeout=.4)
+    assert result['batch_complete'] and result['flat_anchors_observed'] is None
+    assert result['flat_anchor_error'] == 'BudgetYieldError'
+    assert not blocked._waiters and budget._REQUEST_DEADLINE.get() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cooldown', [37, 60])
+async def test_global_cooldown_skips_impossible_uid_without_claiming_readiness(tmp_path, monkeypatch, cooldown):
+    from ai_tuner.engine import request_budget as budget
+    from shared.accounting import classic_attribution as a
+    obj = job(tmp_path)
+    obj.classic = True
+    guard = budget.binance_api.GlobalRateLimitCooldown()
+    monkeypatch.setattr(budget.binance_api, '_global_cooldown', guard)
+    await guard.set_cooldown(cooldown)
+    monkeypatch.setattr(m, 'read_history_acceptance', AsyncMock(return_value=SimpleNamespace(receipt_sha256='a'*64)))
+    reconcile = AsyncMock(return_value={'ready': True})
+    monkeypatch.setattr(a, 'reconcile_classic_attribution', reconcile)
+    native = AsyncMock(return_value={'status': 'BLOCKED_DATA', 'reasons': ['no_data']})
+    monkeypatch.setattr(m, 'collect_classic_risk', native)
+    await obj._capture_classic_risk(obj.budget)
+    reconcile.assert_not_awaited()
+    native.assert_awaited_once()
+    attribution = native.await_args.kwargs['attribution']
+    assert not attribution['ready'] and attribution['stage'] == 'request_budget'
+    assert guard._remaining_seconds() > cooldown-1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('phase,v2', [('policy', False), ('attribution', True), ('native', False)])
+async def test_timeout_health_retains_only_stage_and_timings(tmp_path, monkeypatch, phase, v2):
+    import asyncio
+    from shared.accounting import classic_attribution as a
+    obj = job(tmp_path)
+    obj.classic = True
+    obj.config['account_risk']['event_notifications_v2'] = v2
+    policy = SimpleNamespace(receipt_sha256='a'*64)
+    def simulate(name, value):
+        return (AsyncMock(side_effect=asyncio.TimeoutError('sensitive-detail'))
+                if name == phase else AsyncMock(return_value=value))
+    monkeypatch.setattr(m, 'read_history_acceptance', simulate('policy', policy))
+    monkeypatch.setattr(a, 'reconcile_classic_attribution', simulate('attribution', {'ready': True}))
+    monkeypatch.setattr(m, 'collect_classic_risk', simulate('native', {}))
+    result = await obj.sample_risk()
+    health = json.loads(next(tmp_path.glob('risk-health/*/*.json')).read_text())
+    for row in (result, health):
+        assert row['status'] == 'BLOCKED_DATA' and row['collection_stage'] == phase
+        assert 0 <= row['sample_timing_ms'][phase] <= row['collection_elapsed_ms']
+        assert 'sensitive-detail' not in json.dumps(row)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['local', 'shared'])
+@pytest.mark.parametrize('mode', ['success', 'repeat', 'changed', 'expired', 'policy_error'])
+async def test_native_budget_yield_reserves_only_one_bound_cycle(tmp_path, monkeypatch, failure, mode):
+    from ai_tuner.engine.request_budget import BudgetYieldError
+    from shared.accounting import classic_attribution as a
+    obj = job(tmp_path)
+    obj.classic = True
+    policy = SimpleNamespace(receipt_sha256='a'*64, revision=3)
+    denied = BudgetYieldError(-1003, 'local') if failure == 'local' else m.egress_budget.Deferred('shared')
+    read = AsyncMock(side_effect=[denied if mode == 'policy_error' else policy, policy, policy])
+    monkeypatch.setattr(m, 'read_history_acceptance', read)
+    reconcile = AsyncMock(return_value={'ready': True})
+    monkeypatch.setattr(a, 'reconcile_classic_attribution', reconcile)
+    blocked = {'status': 'BLOCKED_DATA', 'reasons': ['pending']}
+    native = AsyncMock(side_effect=[blocked if mode == 'policy_error' else denied, denied if mode == 'repeat' else blocked, blocked])
+    monkeypatch.setattr(m, 'collect_classic_risk', native)
+    first = await obj.sample_risk()
+    assert first['status'] == 'BLOCKED_DATA'
+    assert first['collection_stage'] == ('policy' if mode == 'policy_error' else 'native_request_budget')
+    if mode == 'changed':
+        policy.receipt_sha256 = 'b'*64
+    if mode == 'expired':
+        original = time.monotonic
+        monkeypatch.setattr(m, 'time', SimpleNamespace(monotonic=lambda: original()+150, time=time.time))
+    assert (await obj.sample_risk())['status'] == 'BLOCKED_DATA'
+    second = native.await_args.kwargs['attribution']
+    if mode in ('success', 'repeat'):
+        assert second['ready'] is False and second['status'] == 'BLOCKED_DATA'
+        assert second['pending'] == ['classic_attribution_deferred_for_native']
+        assert second['receipt_sha256'] == 'a'*64 and second['account_id'] == 'default'
+        assert reconcile.await_count == 1
+        from ai_tuner.monitor.classic_account_risk import apply_attribution_gate
+        for breach, status in [(None, 'BLOCKED_DATA'), ({'id': 'b'}, 'SAFETY_REVIEW')]:
+            snapshot = dict(account_id='default', acceptance_sha256='a'*64, as_of_ms=123,
+                            status='VERIFIED', known_breach=breach)
+            gated = apply_attribution_gate(snapshot, second)
+            assert gated['status'] == status and gated['known_breach'] == breach
+            assert 'current_income_attribution_pending' in gated['reasons']
+    else:
+        assert second['ready']
+    await obj.sample_risk()
+    assert native.await_args.kwargs['attribution']['ready']
+
+
+def test_classic_health_only_tracks_verified_process_samples(tmp_path, monkeypatch):
+    obj = job(tmp_path)
+    assert obj.sampling_health() == 'not_applicable'
+    obj.classic = True
+    now = [1000]
+    monkeypatch.setattr(m.time, 'time', lambda: now[0])
+    for stamp in (None, True, -10, 0, 1000001, '999999'):
+        obj._record_sample(dict(as_of_ms=stamp, financial_evidence_verified=True))
+    obj._record_sample(dict(as_of_ms=999999, financial_evidence_verified=False))
+    assert obj.sampling_health() == 'missing'
+    obj._record_sample(dict(as_of_ms=1000000, financial_evidence_verified=True))
+    obj._record_sample(dict(as_of_ms=10, financial_evidence_verified=True))
+    obj._record_sample({})
+    now[0] = 1120
+    assert obj.sampling_health() == 'fresh'
+    now[0] += 1
+    assert obj.sampling_health() == 'stale'
+    now[0] = 999
+    assert obj.sampling_health() == 'stale'
+
+
+def test_four_classic_samples_leave_room_for_primary_capture(tmp_path,monkeypatch):
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    obj=job(tmp_path)
+    obj.classic=True
+    calls={}
+    def register(*args,**kw):
+        calls[kw['id']]=kw
+    m.register_evidence_jobs(SimpleNamespace(add_job=register),obj)
+    base=calls['account_risk']['next_run_time']
+    assert calls['account_risk']['minutes']==calls['classic_observation_shadow']['minutes']==1
+    assert calls['classic_equity_valuation']['minutes']==5
+    # Normal runs of the independent 40s read must finish before the next primary slot.
+    assert (calls['classic_observation_shadow']['next_run_time']-base).total_seconds()==15
+    assert (calls['classic_equity_valuation']['next_run_time']-base).total_seconds()==50
+    assert 'new_coin_recovery' in calls and 'entry_activity' in calls
+
+
+@pytest.mark.asyncio
+async def test_four_estimate_uses_auxiliary_lane(tmp_path,monkeypatch):
+    from ai_tuner.engine import request_budget as budget
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    obj=job(tmp_path)
+    obj.classic=True
+    seen=[]
+    async def capture(client):
+        seen.append(budget._REQUEST_PRIORITY.get())
+        return dict(status='BLOCKED_DATA')
+    monkeypatch.setattr(m,'observe_classic_equity',capture)
+    await obj.sample_equity_valuation()
+    assert seen==[budget.OBSERVATION_PRIORITY]
+    assert budget._REQUEST_PRIORITY.get()==budget.DEFAULT_PRIORITY
+
+
+@pytest.mark.asyncio
+async def test_expiry_read_only_retry_and_revision(tmp_path, monkeypatch):
+    from shared.live_portfolio import MAIN
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    obj=job(tmp_path)
+    obj.classic=True
+    now=datetime(2026,12,20,tzinfo=BEIJING)
+    rows=[dict(strategy_id=k,revision=6,checked_at=now,effective_at=now-m.timedelta(days=1),
+               expires_at=now+m.timedelta(hours=hours)) for k,hours in zip(MAIN,[168,169,24])]
+    obj.db=SimpleNamespace(fetch_all=AsyncMock(return_value=rows))
+    obj.messenger.send_alert.side_effect=[False,True,True,True,True,True]
+    states=await obj.check_entry_expiry()
+    assert set(states)=={MAIN[0],MAIN[2]}
+    assert obj.db.fetch_all.call_args.args[1:]==('default',list(MAIN))
+    await obj.check_entry_expiry()
+    await obj.check_entry_expiry()
+    assert obj.messenger.send_alert.await_count==3
+    rows[0]['revision']=7
+    await obj.check_entry_expiry()
+    assert obj.messenger.send_alert.await_count==4
+    rows[0]['checked_at']=now+m.timedelta(hours=120)
+    assert '48' in (await obj.check_entry_expiry())[MAIN[0]]['stage']
+    rows[0]['checked_at']=rows[0]['expires_at']
+    assert (await obj.check_entry_expiry())[MAIN[0]]['stage']=='已到期'
+    assert obj.messenger.send_alert.await_count==6
+
+
+@pytest.mark.asyncio
+async def test_expiry_missing_and_db_failure(tmp_path):
+    obj=job(tmp_path)
+    obj.db=SimpleNamespace(fetch_all=AsyncMock(return_value=[]))
+    assert len(await obj.check_entry_expiry())==3
+    obj.db.fetch_all.side_effect=TimeoutError()
+    assert 'database' in await obj.check_entry_expiry()
+    assert obj.messenger.send_alert.await_count==4
+
+
+@pytest.mark.asyncio
+async def test_expiry_one_failure_does_not_suppress_others(tmp_path):
+    obj=job(tmp_path)
+    obj.db=SimpleNamespace(fetch_all=AsyncMock(return_value=[]))
+    obj.messenger.send_alert.side_effect=[TimeoutError(),True,True,True]
+    with pytest.raises(RuntimeError, match='btc_eth'):
+        await obj.check_entry_expiry()
+    assert obj.messenger.send_alert.await_count==3
+    await obj.check_entry_expiry()
+    assert obj.messenger.send_alert.await_count==4
+
+
+def test_budget_notification_does_not_guess_source_or_expose_raw_error():
+    from ai_tuner.monitor.risk_incidents import notice_context
+    unknown=notice_context(dict(collection_error_code=-1003,local_budget_yield='raw error'))
+    assert '本地请求预算' not in m._budget_notice(unknown)
+    assert '-1003' in m._budget_notice(unknown) and 'raw error' not in str(unknown)
+    reason=dict(reason='classic_attribution_read_timeout',stage='request_budget')
+    assert '请求预算' in m._budget_notice(notice_context(dict(income_attribution=reason)))
+    reason['stage']='positions'
+    assert m._budget_notice(notice_context(dict(income_attribution=reason)))==''
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('v2',[False,True])
+@pytest.mark.parametrize('local',[False,True])
+async def test_safe_budget_origin_survives_health_report(tmp_path,v2,local):
+    obj=job(tmp_path)
+    obj.classic=True
+    obj.config['account_risk']['event_notifications_v2']=v2
+    await obj._notify_risk(dict(status='BLOCKED_DATA',account_id='default',budget_id='budget',
+        reasons=['classic_risk_collection_failed:BinanceAPIError'],collection_error_code=-1003,
+        local_budget_yield=local,raw_error='not_for_health_log'))
+    raw=next(tmp_path.glob('risk-health/*/*.json')).read_text()
+    row=json.loads(raw)
+    assert row['local_budget_yield'] is local and row['collection_error_code']==-1003
+    assert row['attribution_budget_yield'] is False and 'not_for_health_log' not in raw

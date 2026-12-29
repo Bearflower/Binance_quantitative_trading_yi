@@ -60,7 +60,8 @@ async def initialized_report_schema():
                      '2026-11-17-hrs-funding-publication.sql',
                      '2026-11-17-hrs-decision-evidence.sql',
                      '2026-11-17-hrs-frozen-exit-plan.sql',
-                     '2026-11-17-hrs-condition-account-scope.sql'):
+                     '2026-11-17-hrs-condition-account-scope.sql',
+                     '2026-12-02-dividend-funding-attribution.sql'):
             await connection.execute((root/'database/postgres/migrations'/name).read_text())
         yield
     finally:

@@ -2,10 +2,11 @@
 主流币种趋势回调确认策略（MTPCS）主入口
 类型：趋势跟踪 / 回调反弹入场 + 趋势确认
 负责加载配置、初始化客户端、执行策略逻辑
-支持定时调度（每小时整点执行）
+支持定时调度（每小时按配置执行）
 """
 import asyncio
 import os
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import structlog
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -205,13 +206,21 @@ async def run_strategy():
             # 条件单查询API已废弃，跳过每周期孤儿条件单清理
             # 孤儿条件单由第1层（平仓清理）和第2层（残留扫描）通过本地algoId处理
 
+            symbol_error = data_gap = downstream_error = False
             signals = []
             analysis_results = []  # 保存所有币种的分析结果
             
             for symbol in strategy.symbols:
+                analyzed = False
                 try:
                     # 分析市场
                     result = await strategy.analyze(symbol)
+                    if isinstance(result, dict):
+                        reason_text = result.get('reason')
+                        if isinstance(reason_text, str):
+                            symbol_error |= '异常' in reason_text
+                            data_gap |= '数据不完整' in reason_text or '数据获取失败' in reason_text
+                        analyzed = True
                     
                     # 保存分析结果（analyze()方法现在总是返回结果）
                     analysis_results.append(result)
@@ -281,6 +290,10 @@ async def run_strategy():
                         logger.info(f"{symbol} 未生成交易信号: {result.get('reason', '未知原因')}")
                 
                 except Exception as e:
+                    if analyzed:
+                        downstream_error = True
+                    else:
+                        symbol_error = True
                     logger.error(
                         f"{symbol} 策略执行失败",
                         error=str(e),
@@ -390,6 +403,17 @@ async def run_strategy():
                     await touch_strategy_state(strategy.db_manager, strategy.instance_id)
                     logger.warning("旧仓、入场时间或归属核验失败，仅刷新策略状态心跳")
 
+        # 仅表示本轮观察到的分析结果，不推断下单、成交或通知成功。
+        if symbol_error:
+            return 'symbol_error'
+        if downstream_error:
+            return 'downstream_error'
+        if data_gap:
+            return 'data_gap'
+        if not analysis_results:
+            return 'no_symbols'
+        return 'signal' if signals else 'no_signal'
+
     except Exception as e:
         logger.error(
             "策略执行失败",
@@ -410,7 +434,8 @@ async def run_strategy():
                 "发送错误通知失败",
                 error=str(notify_error)
             )
-    
+        return 'run_error'
+
     finally:
         logger.info("MTPCS激进版策略本次执行结束", timestamp=get_beijing_time().isoformat())
 
@@ -487,11 +512,15 @@ async def send_daily_report():
             )
 
 
+JOURNAL_PATH = Path("/app/logs/mtpcs-jobs.jsonl")
+
+
 async def main():
     """
     主函数
     初始化并启动调度器
     """
+    journal = None
     # 配置日志
     log_level = os.getenv("LOG_LEVEL", "INFO")
     log_format = os.getenv("LOG_FORMAT", "json")
@@ -514,6 +543,13 @@ async def main():
             replace_existing=True
         )
         
+        # 诊断不可影响定时任务、启动直接调用或仓位保护。
+        try:
+            from shared.job_journal import JobJournal
+            journal = JobJournal(JOURNAL_PATH)
+            journal.start(scheduler)
+        except Exception:
+            logger.warning("调度事件记录不可用")
         # 启动调度器
         scheduler.start()
         logger.info("调度器已启动", cron=cron_expr)
@@ -541,6 +577,12 @@ async def main():
             exc_info=True
         )
         raise
+    finally:
+        if journal is not None:
+            try:
+                await journal.close()
+            except Exception:
+                logger.warning("调度事件记录关闭失败")
 
 
 if __name__ == "__main__":

@@ -163,3 +163,54 @@ async def test_attribution_cancellation_cannot_cancel_independent_capture(monkey
     record = await capture
     assert record['status'] == 'PENDING_VERIFICATION'
     assert len(list(tmp_path.glob('**/*.json'))) == 1
+
+
+@pytest.mark.asyncio
+async def test_clock_precedes_account_and_is_recomputed(monkeypatch, tmp_path):
+    from scripts.risk_evidence_observation_report import _valid, build_report
+    module = prepare(monkeypatch)
+    client = Client()
+    client._classic_clock_probe = (999900, 999950, 900, 950, 999990)
+    request = client._request
+
+    async def concurrent_probe(method, path, *, signed):
+        if path == '/fapi/v3/account':
+            client._classic_clock_probe = (1000010, 1000030, 1010, 1030, 1000070)
+        return await request(method, path, signed=signed)
+
+    client._request = concurrent_probe
+    wall, mono = iter([1000.0, 1000.2]), iter([1000, 1200])
+    monkeypatch.setattr(module.time, 'time', lambda: next(wall))
+    monkeypatch.setattr(module, '_mono_ms', lambda: next(mono))
+    row = await module.capture_classic_observation(client, tmp_path, account_id='main', expected_uid_sha256=UID)
+    assert row['schema_version'] == 2 and _valid(row)
+    assert row['shadow_only'] and not row['financial_evidence_verified']
+    assert client.calls == ['/fapi/v1/accountConfig', '/fapi/v3/account']
+    bounds = row['clock_bounds']
+    assert bounds['measured_at_ms'] == 999950 and bounds['monotonic_elapsed_ms'] == 200
+    assert bounds['offset_lower_ms'] < 40 and bounds['offset_upper_ms'] > 90
+    report = build_report(tmp_path, start_ms=999000, end_ms=1002000, minimum_hours=24, now_ms=1002000)
+    assert report['v2_sample_count'] == 1 and report['v1_sample_count'] == 0
+    assert report['v2_max_local_spacing_seconds'] == 1.8
+    for key, value in [('offset_lower_ms', True), ('offset_upper_ms', 0), ('source_sha256', '0'*64)]:
+        altered = dict(row, clock_bounds={**bounds, key: value})
+        altered.pop('sample_id')
+        altered['sample_id'] = module._digest(altered)
+        assert not _valid(altered)
+    for change in (dict(schema_version=1), dict(clock_evidence={}), dict(schema_version=True)):
+        altered = {**row, **change}
+        altered.pop('sample_id')
+        altered['sample_id'] = module._digest(altered)
+        assert not _valid(altered)
+
+
+@pytest.mark.parametrize('probe', [
+    None, (1,), (999900, 999950, 900, 950, True), (999900, 999950, 900, 950, 0),
+    (999900, 1000001, 900, 1001, 999990), (90000, 91000, 900, 1900, 91000),
+    (997000, 999950, 7000, 9950, 999990), (999900, 999950, 8000, 9950, 999990),
+    (999900, 999950, 6900, 6950, 999990),
+])
+def test_no_clock_bounds_for_missing_stale_jump_or_slow_probe(probe):
+    from ai_tuner.monitor.observation_clock import clock_fields
+    assert clock_fields(probe, 1000000, 1000200, 10000, 10200) == {}
+    assert clock_fields((999900, 999950, 9900, 9950, 999990), 1000000, 1000200, 10000, 10301) == {}

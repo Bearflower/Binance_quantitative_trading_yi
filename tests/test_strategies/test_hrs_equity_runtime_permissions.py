@@ -19,6 +19,7 @@ import pytest_asyncio
 
 from shared.database import DatabaseManager
 from strategies.hrs.equity_service import HrsEquityService
+from tests.test_strategies.hrs_collector_fixture import collect_through_observation
 
 DSN = os.environ.get('HRS_TEST_POSTGRES_DSN')
 pytestmark = pytest.mark.skipif(not DSN, reason='isolated PostgreSQL administrator DSN required')
@@ -310,12 +311,25 @@ async def test_same_hrs_nav_segment_and_loss_gate_continue_across_cutover(runtim
                                   entry_at.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None))
     state.api.get_order.return_value = dict(symbol='BTCUSDT', orderId=1, side='BUY', status='FILLED',
                                            time=int(entry_at.timestamp()*1000), reduceOnly=False, executedQty='1')
+    # A scheduled cutover must not transfer responsibility for PM history to
+    # the Classic collector. The final PM read must reach the period origin and
+    # any earlier entry, while stopping strictly before the first Classic ms.
+    period = at.astimezone(timezone(timedelta(hours=8))).replace(day=1, hour=0)
+    period_ms = int(period.timestamp()*1000)
     first = await state.service.refresh()
-    assert first['ledger_version'] == 1
+    assert first['ledger_version'] == 1, first
+    for method in (state.api.get_income_history, state.api.get_user_trades):
+        calls = method.await_args_list
+        assert calls and all(c.kwargs['start_time'] <= c.kwargs['end_time'] < cutover for c in calls)
+        assert max(c.kwargs['end_time'] for c in calls) == cutover - 1
+    assert min(c.kwargs['start_time'] for c in state.api.get_income_history.await_args_list) == period_ms
+    if preperiod_entry:
+        assert min(c.kwargs['start_time'] for c in state.api.get_user_trades.await_args_list) <= int(entry_at.timestamp()*1000)
     async with state.pool.acquire() as app:
         anchor = dict(await app.fetchrow('SELECT segment_id,inception,opening_cash FROM trading.hrs_equity_segment WHERE account_id=$1',state.account))
     state.api.use_unified_account = False
     state.api.get_income_history.reset_mock()
+    state.api.get_user_trades.reset_mock()
     state.clock[0] += timedelta(seconds=30)
     state.api.get_order.reset_mock()
     from strategies.hrs.equity_evidence import canonical
@@ -352,10 +366,14 @@ async def test_same_hrs_nav_segment_and_loss_gate_continue_across_cutover(runtim
     restarted = HrsEquityService(state.db,state.api,state.service.capital_mgr,state.service.position_manager)
     restarted.clock = state.service.clock
     try:
+        await collect_through_observation(restarted)
         second = await restarted.refresh()
         assert second['ledger_version'] == 2, second
         assert second['reasons'] == first['reasons']
-        assert all(c.kwargs['start_time']>=cutover for c in state.api.get_income_history.await_args_list)
+        for method in (state.api.get_income_history, state.api.get_user_trades):
+            calls = method.await_args_list
+            assert calls and all(c.kwargs['start_time'] >= cutover for c in calls)
+            assert min(c.kwargs['start_time'] for c in calls) == cutover
         async with state.pool.acquire() as app:
             assert dict(await app.fetchrow('SELECT segment_id,inception,opening_cash FROM trading.hrs_equity_segment WHERE account_id=$1',state.account)) == anchor
             assert await app.fetchval('SELECT count(*) FROM trading.execution_fact_income WHERE account_id=$1',state.account)==3

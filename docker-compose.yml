@@ -122,6 +122,8 @@ services:
     profiles: [hrs-acceptance]
     env_file: [.secrets/hrs-acceptance.env]
     environment:
+      - HRS_EQUITY_STORAGE=${HRS_EQUITY_STORAGE:-legacy}
+      - HRS_PUBLIC_STORAGE=${HRS_PUBLIC_STORAGE:-legacy}
       - TRADE_ACCOUNT_ID=${TRADE_ACCOUNT_ID:-default}
       - BINANCE_CLASSIC_CUTOVER_MS=${BINANCE_CLASSIC_CUTOVER_MS:-}
       - HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES=${HRS_ACCEPTANCE_MAX_SOURCE_PAYLOAD_BYTES:-8388608}
@@ -149,8 +151,13 @@ services:
       - .env
       - .secrets/ai_tuner_snapshot.env
     environment:
+      - HRS_EQUITY_STORAGE=${HRS_EQUITY_STORAGE:-legacy}
+      - HRS_PUBLIC_STORAGE=${HRS_PUBLIC_STORAGE:-legacy}
       - STRATEGY_NAME=hrs
       - HRS_EVIDENCE_CAPTURE_ENABLED=${HRS_EVIDENCE_CAPTURE_ENABLED:-1}
+      # 仅在所有证据读取端升级并完成容量验收后启用
+      - HRS_COMPACT_FUNDING_INVENTORY=${HRS_COMPACT_FUNDING_INVENTORY:-0}
+      - HRS_COMPACT_PUBLIC_EVIDENCE=${HRS_COMPACT_PUBLIC_EVIDENCE:-0}
       - HRS_ENTRY_PROTOCOL_SLOT=${HRS_ENTRY_PROTOCOL_SLOT:-a5af8994-9a12-5d87-bbd8-4b1963a8a5df}
       - HRS_EQUITY_GATE_ENABLED=${HRS_EQUITY_GATE_ENABLED:-1}
       - ENTRY_EQUITY_GATE_STRATEGIES=${ENTRY_EQUITY_GATE_STRATEGIES:-hrs}
@@ -174,7 +181,7 @@ services:
       - ./logs/hrs:/app/logs
       - ./strategies/hrs/tuning_overrides:/app/strategies/hrs/tuning_overrides:ro
       - ./data/hrs:/app/data
-      - ./strategies/hrs/config.yaml:/app/strategies/hrs/config.yaml:rw
+      - ./strategies/hrs/config.yaml:/app/strategies/hrs/config.yaml:ro
     networks:
       - trading-network
     depends_on:
@@ -588,6 +595,7 @@ services:
       - GRID_SUBACCOUNT_API_SECRET=${GRID_SUBACCOUNT_API_SECRET:-}
       - GRID_EXECUTION_DB=${GRID_EXECUTION_DB:-/app/data/grid_execution.sqlite3}
       - TZ=Asia/Shanghai
+      - GRID_EXECUTION_HEARTBEAT=/app/data/grid_execution_heartbeat.json
     volumes:
       - ./data/grid:/app/data:ro
       - ./data/grid-dashboard:/app/output
@@ -640,6 +648,8 @@ services:
     restart: unless-stopped
     user: "0:0"   # 使用 root，与其他策略容器一致，解决 bind mount UID 不匹配
     environment:
+      - HRS_EQUITY_STORAGE=${HRS_EQUITY_STORAGE:-legacy}
+      - HRS_PUBLIC_STORAGE=${HRS_PUBLIC_STORAGE:-legacy}
       - TZ=Asia/Shanghai
       - TRADE_ACCOUNT_ID=${TRADE_ACCOUNT_ID:-default}
       - AI_TUNER_WRITE_TOKEN=${AI_TUNER_WRITE_TOKEN:-}
@@ -702,6 +712,8 @@ services:
     env_file:
       - .secrets/ai_tuner_snapshot.env
     environment:
+      - HRS_EQUITY_STORAGE=${HRS_EQUITY_STORAGE:-legacy}
+      - HRS_PUBLIC_STORAGE=${HRS_PUBLIC_STORAGE:-legacy}
       - TZ=Asia/Shanghai
       - DB_HOST=${DB_HOST}
       - DB_PORT=${DB_PORT:-5432}

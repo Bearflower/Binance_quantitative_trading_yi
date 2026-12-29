@@ -129,11 +129,8 @@ class FakeProcess:
         import queue
         self.argv=argv; self.mode=mode; self.sent=[];self.closed=False
         self.events=queue.Queue(); self.stdout=self; self.stdin=self
-    def __iter__(self): return self
-    def __next__(self):
-        value=self.events.get()
-        if value is None: raise StopIteration
-        return value
+    def readline(self, size):
+        return (self.events.get() or "").encode()[:size]
     def write(self, sql):
         self.sent.append(sql)
         if self.mode=='eof': self.events.put(None);return
@@ -469,11 +466,8 @@ class _FakeCopyProcess:
         self.events = queue.Queue()
         self.stdout = self; self.stdin = self
         self.closed = False; self.sent = []
-    def __iter__(self): return self
-    def __next__(self):
-        value = self.events.get()
-        if value is None: raise StopIteration
-        return value
+    def readline(self, size):
+        return (self.events.get() or "").encode()[:size]
     def write(self, sql):
         self.sent.append(sql)
         # 可选注入写入失败，覆盖 copy_json_stream 的泛化异常路径（生产 L446-448）
@@ -764,14 +758,10 @@ def test_copy_json_stream_invalid_json_payload_fails_closed():
     assert proc[0].closed
 
 
-def test_copy_json_stream_row_with_nul_triggers_csv_exception():
-    """COPY 输出行内含 \\x00 → csv.reader 抛 Error → HostAdapterError(malformed row)。
-
-    覆盖：模块级 _copy_row_fields（生产 L320-321）的 except 分支。
-    Python csv.reader 检测到 NUL 字符会抛 csv.Error('line contains NUL')。
-    """
+def test_copy_json_stream_row_with_nul_is_rejected():
+    """即使运行时 csv.reader 接受 NUL，仍应关闭连接。"""
     h = host()
-    rows = ['facts\x00,{}']  # 行内含 NUL，csv.reader 会抛 Error
+    rows = ['facts\x00,{}']
     proc = []
     def factory(argv, **kwargs):
         proc.append(_FakeCopyProcess(argv, data_rows=rows))
@@ -952,3 +942,88 @@ def test_copy_json_stream_generator_exit_closes_process_but_does_not_close_on_no
     gen.close()
     assert proc[0].closed is True, '提前 close 生成器后 psql 进程必须被关闭'
     session.close()
+
+
+def test_full_reader_queue_stops_before_wait():
+    h = host()
+    proc = _FakeCopyProcess([], data_rows=[_copy_row('facts', {})] * 200)
+    with h.PsqlSession(popen=lambda *a, **kw: proc) as session:
+        stream = session.copy_json_stream('COPY (...) TO STDOUT')
+        next(stream)
+        assert session._lines.maxsize == 64
+        with session._lines.not_empty:
+            assert session._lines.not_empty.wait_for(lambda: session._lines._qsize() == 64, 1)
+        stopped = []
+        def wait(timeout):
+            session._reader.join(.5)
+            stopped.append(not session._reader.is_alive())
+        proc.wait = wait
+        stream.close()
+        assert stopped == [True]
+
+
+def test_copy_timeout_includes_queued_end(monkeypatch):
+    h = host()
+    proc = _FakeCopyProcess([], data_rows=[_copy_row('facts', {})])
+    now = [0]
+    monkeypatch.setattr(h.time, 'monotonic', lambda: now[0])
+    with h.PsqlSession(popen=lambda *a, **kw: proc, timeout=1) as session:
+        stream = session.copy_json_stream('COPY (...) TO STDOUT')
+        next(stream)
+        now[0] = 1
+        with pytest.raises(h.HostAdapterError, match='timeout'):
+            next(stream)
+        assert proc.closed
+
+
+@pytest.mark.parametrize('limit', ['bytes', 'rows'])
+def test_copy_budget_closes_on_first_excess_row(monkeypatch, limit):
+    h = host()
+    line = _copy_row('facts', {'name': '中文'})
+    monkeypatch.setattr(h, '_MAX_COPY_BYTES', len((line + '\n').encode()) * 2 - (limit == 'bytes'))
+    monkeypatch.setattr(h, '_MAX_COPY_ROWS', 1 if limit == 'rows' else 2)
+    proc = _FakeCopyProcess([], data_rows=[line, line])
+    with h.PsqlSession(popen=lambda *a, **kw: proc) as session:
+        stream = session.copy_json_stream('COPY (...) TO STDOUT')
+        assert next(stream)[1]['name'] == '中文'
+        with pytest.raises(h.CopyLimitError, match=limit):
+            next(stream)
+        assert proc.closed
+
+
+def test_stdout_read_is_bounded_before_enqueue(monkeypatch):
+    h = host()
+    monkeypatch.setattr(h, '_MAX_LINE_BYTES', 64)
+    proc = FakeProcess([])
+    proc.stdout = io.BytesIO(b'x' * 1000)
+    with h.PsqlSession(popen=lambda *a, **kw: proc) as session:
+        with pytest.raises(h.CopyLimitError, match='line'):
+            list(session.copy_json_stream('COPY (...) TO STDOUT'))
+        assert proc.stdout.tell() == 65
+        assert proc.closed
+
+
+def test_copy_reader_error_fails_closed_without_diagnostics():
+    h = host()
+    proc = FakeProcess([])
+    def broken(size):
+        raise OSError('private data')
+    proc.readline = broken
+    with h.PsqlSession(popen=lambda *a, **kw: proc) as session:
+        with pytest.raises(h.HostAdapterError, match='^database reader failed$'):
+            list(session.copy_json_stream('COPY (...) TO STDOUT'))
+        assert proc.closed and not session._reader.is_alive()
+
+
+def test_large_rows_apply_backpressure_and_release_on_close(monkeypatch):
+    h = host()
+    monkeypatch.setattr(h, '_LARGE_LINE_BYTES', 8)
+    proc = _FakeCopyProcess([], data_rows=[_copy_row('facts', {'id': i}) for i in range(100)])
+    with h.PsqlSession(popen=lambda *a, **kw: proc) as session:
+        stream = session.copy_json_stream('COPY (...) TO STDOUT')
+        assert [next(stream)[1]['id'] for _ in range(3)] == [0, 1, 2]
+        with session._lines.not_empty:
+            assert session._lines.not_empty.wait_for(lambda: session._lines._qsize() > 0, 1)
+        assert session._lines.qsize() == 1
+        stream.close()
+        assert not session._reader.is_alive()

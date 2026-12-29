@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 import structlog
 
-from shared.binance_api import BinanceClient, BinanceAPIError
+from shared.binance_api import BinanceClient, BinanceAPIError, UnknownOrderResultError
 from shared.database import DatabaseManager
 from shared.notification import NotificationClient
 from shared.kline_service import KLineService, KLineServiceError
@@ -675,6 +675,11 @@ class TradingExecutor:
 
             return order, ""
 
+        except UnknownOrderResultError as exc:
+            # The transport already retried the lookup by the original client ID.
+            # No second submission or early claim release on ambiguous writes.
+            logger.error("订单回执待核对，保留占位", symbol=symbol, client_order_id=exc.client_order_id)
+            return None, "订单回执待核对，保留占位"
         except Exception as e:
             logger.error(
                 f"执行做空失败: {symbol}",
@@ -777,6 +782,10 @@ class TradingExecutor:
                 f"{float(self.min_notional):.6f}，拒绝开仓"
             )
 
+        from shared.live_portfolio import four_live
+        if four_live():
+            from shared.classic_entry_guard import bind_intent
+            bind_intent(self.capital_mgr, symbol, 'SELL', quantity, price)
         return quantity, ""
     # ------------------------------------------------------------------ R8
 
@@ -1632,7 +1641,9 @@ class TradingExecutor:
         try:
             if use_market_order:
                 # 高分：直接用市价单，确保成交
-                order = await self.binance_api.place_order(
+                from shared.classic_entry_guard import capped_order
+                order = await capped_order(
+                    getattr(self, 'capital_mgr', None), 'new_coin', self.binance_api.place_order,
                     symbol=symbol,
                     side='SELL',
                     quantity=quantity,
@@ -1650,7 +1661,9 @@ class TradingExecutor:
             # 做空开仓是 SELL，限价略高于实时市价，等待轻微反弹即可成交
             market_price = await self.binance_api.get_ticker_price(symbol)
             limit_price = market_price * (Decimal('1') + self.limit_order_slippage)
-            order = await self.binance_api.place_order(
+            from shared.classic_entry_guard import capped_order
+            order = await capped_order(
+                getattr(self, 'capital_mgr', None), 'new_coin', self.binance_api.place_order,
                 symbol=symbol,
                 side='SELL',
                 order_type='LIMIT',
@@ -1670,6 +1683,8 @@ class TradingExecutor:
 
             return order
 
+        except UnknownOrderResultError:
+            raise
         except Exception as e:
             logger.error(f"开空仓失败: {e}")
             return None

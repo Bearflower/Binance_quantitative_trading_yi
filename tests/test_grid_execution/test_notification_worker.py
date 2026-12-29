@@ -174,3 +174,25 @@ def test_notification_health_requires_recent_successful_cycle(tmp_path):
     assert healthcheck(path, now_ms=100_000) == 0
     path.write_text('{"updated_at_ms":90000,"status":"error"}')
     assert healthcheck(path, now_ms=100_000) == 1
+
+
+@pytest.mark.asyncio
+async def test_deferred_cycles_move_off_minute_without_refreshing_success(tmp_path):
+    from strategies.grid.execution import notification_worker as worker
+    from types import SimpleNamespace
+    import asyncio
+    hb=tmp_path/'heartbeat'
+    worker.write_heartbeat(hb,'ok')
+    old=hb.read_bytes()
+    retry=AsyncMock(side_effect=[worker.GridObserverDeferred('budget') for _ in range(3)]+[0,asyncio.CancelledError()])
+    waits=[]
+    async def sleep(seconds):
+        waits.append(seconds)
+        if len(waits)<=3:
+            assert hb.read_bytes()==old
+    with pytest.raises(asyncio.CancelledError):
+        await worker.poll_notifications(SimpleNamespace(run_once=retry),hb,sleep)
+    assert all(60<=n<=75 for n in waits[:3])
+    assert len({sum(waits[:i])%60 for i in range(4)})==4
+    assert waits[3]==5
+    assert healthcheck(hb)==0

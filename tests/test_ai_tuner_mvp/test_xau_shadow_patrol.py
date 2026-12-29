@@ -100,3 +100,26 @@ async def test_daily_patrol_checks_current_due_hour():
     await XAUShadowPatrol(db, notifier, now=lambda: now).run_once()
     gap_call = next(call for call in db.calls if "generate_series" in call[0])
     assert gap_call[1][1] == (now-timedelta(minutes=20)).replace(minute=0,second=0,microsecond=0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("total,recent,expected", [
+    (11, 0, "历史跨 run 重复超出基线"),
+    (2, 1, "过去24小时新增跨 run 重复事件"),
+    (11, None, "重复事件时间未核验"),
+])
+async def test_duplicate_window(total, recent, expected):
+    now = datetime(2026, 12, 17, 0, 0, tzinfo=UTC)
+    db = FakeDB(now)
+    original = db.fetch_one
+
+    async def read(query, *args):
+        if "duplicate_hours" in query:
+            assert args[-2:] == (now - timedelta(days=1), now)
+            return dict(duplicate_hours=total, recent_duplicates=recent)
+        return await original(query, *args)
+
+    db.fetch_one = read
+    result = await XAUShadowPatrol(db, AsyncMock(), now=lambda: now).run_once()
+    assert expected in result["message"]
+    assert ("新增跨 run 重复事件" in result["message"]) == bool(recent)

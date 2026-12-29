@@ -6,10 +6,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
 from typing import Dict, List, Optional, Tuple
-import pandas as pd
 import structlog
 
-from shared.indicators import TechnicalIndicators
 from shared.kline_service import KLineService
 
 
@@ -479,7 +477,9 @@ class MarketStateDetector:
         if adx_period is None:
             adx_period = self.adx_period
 
-        # 转换为DataFrame
+        import pandas as pd
+        from shared.indicators import TechnicalIndicators
+
         df = pd.DataFrame(klines)
 
         # 确保列名正确
@@ -534,7 +534,9 @@ class MarketStateDetector:
             logger.warning(f"K线数据不足，无法计算平滑ATR，返回默认值")
             return Decimal('0')
 
-        # 转换为DataFrame
+        import pandas as pd
+        from shared.indicators import TechnicalIndicators
+
         df = pd.DataFrame(klines)
 
         # 计算ATR序列

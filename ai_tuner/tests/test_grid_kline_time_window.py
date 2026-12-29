@@ -37,3 +37,31 @@ async def test_warmup_uses_same_utc_mapping_and_complete_pg_avoids_latest_fallba
     bars=await adapter._fetch_klines_for_backtest(start,end,['ETHUSDT'])
     assert len(bars)==167
     adapter._fetch_klines.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_collection_never_reuses_prior_week_or_other_symbol(monkeypatch):
+    adapter = GridAdapter(MagicMock())
+    adapter._comparison_input = (['old'], object())
+    monkeypatch.setattr(adapter, '_read_config', MagicMock(side_effect=ValueError('unavailable')))
+    await adapter.collect()
+    assert adapter._comparison_input is None
+    fetch = AsyncMock(return_value=[])
+    monkeypatch.setattr(adapter, '_fetch_klines_from_pg', fetch)
+    monkeypatch.setattr(adapter, '_get_kline_service_url', lambda: None)
+    assert not await adapter._fetch_klines_for_backtest(datetime(2026, 12, 7),
+                                                       datetime(2026, 12, 14), ['BTCUSDT'])
+    fetch.assert_not_awaited()
+
+
+def test_first_bad_grid_hour_in_utc_for_166_of_167_and_duplicate():
+    start = datetime(2026, 12, 7)
+    end = start + timedelta(hours=167)
+    left = datetime(2026, 12, 6, 16, tzinfo=timezone.utc)
+    rows = [dict(open_time=left + timedelta(hours=i)) for i in range(167)]
+    assert GridAdapter._first_bad_hour(rows, start, end) is None
+    assert GridAdapter._first_bad_hour(rows[:-1], start, end) == left + timedelta(hours=166)
+    rows[50] = rows[49]
+    assert GridAdapter._first_bad_hour(rows, start, end) == left + timedelta(hours=50)
+    rows.pop(50)
+    assert GridAdapter._first_bad_hour(rows, start, end) == left + timedelta(hours=50)

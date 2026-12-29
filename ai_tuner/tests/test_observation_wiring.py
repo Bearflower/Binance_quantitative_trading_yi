@@ -58,7 +58,7 @@ async def test_bound_account_change_cannot_reuse_uid(monkeypatch, tmp_path):
 async def test_risk_timeout_does_not_stop_shadow_sampler(monkeypatch, tmp_path):
     jobs, policy, capture = prepare(monkeypatch, tmp_path)
     started = asyncio.Event()
-    async def attribution_stall(budget):
+    async def attribution_stall(budget, *, stages):
         started.set()
         await asyncio.Event().wait()
     monkeypatch.setattr(jobs, '_capture_classic_risk', attribution_stall)

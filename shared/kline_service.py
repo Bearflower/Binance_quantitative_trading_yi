@@ -72,7 +72,8 @@ class KLineService:
         self,
         symbol: str,
         interval: str,
-        limit: int = 100
+        limit: int = 100,
+        *, closed_before_ms: Optional[int] = None,
     ) -> List[Dict]:
         """
         获取K线数据
@@ -111,6 +112,11 @@ class KLineService:
             "limit": min(limit, 100),  # K线服务API限制最大100
         }
         
+        if closed_before_ms is not None:
+            if type(closed_before_ms) is not int or closed_before_ms <= 0:
+                raise ValueError("历史截止毫秒无效")
+            params["closed_before_ms"] = closed_before_ms
+
         logger.debug(
             "获取K线数据",
             symbol=symbol,
@@ -136,6 +142,10 @@ class KLineService:
                         data.get('message', '未知错误')
                     )
                 
+                if closed_before_ms is not None and (
+                        type(data.get('closed_before_ms')) is not int
+                        or data['closed_before_ms'] != closed_before_ms):
+                    raise KLineServiceError("行情服务未确认历史截止时刻")
                 klines_data = data.get('data', [])
                 
                 if not isinstance(klines_data, list):
@@ -143,6 +153,11 @@ class KLineService:
                 
                 klines = []
                 for kline in klines_data:
+                    if closed_before_ms is not None and (
+                            kline.get("symbol") != params["symbol"] or kline.get("interval") != interval
+                            or type(kline.get("close_time")) is not int or kline["close_time"] >= closed_before_ms
+                            or not all(k in kline for k in ("open_price","high_price","low_price","close_price","volume"))):
+                        raise KLineServiceError("历史行情标的、时间或字段不符")
                     klines.append({
                         'open_time': kline.get('open_time'),
                         'open': Decimal(str(kline.get('open_price', 0))),

@@ -53,7 +53,12 @@ def test_acceptance_reports_only_the_five_selected_lifecycles(monkeypatch):
 
 def test_scan_boundary_displays_only_due_windows(monkeypatch):
     now = dt.datetime(2026, 12, 1, 7, 35, tzinfo=digest_outbox.TZ)
-    def read(args, timeout):
+    monkeypatch.setattr(hrs, "_scan_runtime", lambda: ("reader","start","image","live","time"))
+    def read(args, timeout=None):
+        if "/usr/bin/sha256sum" in args:
+            return hrs.REPORT_PYTHON_SHA256 + " " + hrs.REPORT_PYTHON
+        assert args[2:5] == ["--user","65532:65532","reader"]
+        assert "hrs_acceptance_reader" in args[-3] and "readonly=True" in args[-3]
         assert args[-2:] == ["2026-11-24", "2026-12-01"]
         return json.dumps({"2026-11-24": ["2026-11-23T16:01:04+00:00", "scan-a"], "2026-12-01": None})
     monkeypatch.setattr(hrs, "output", read)

@@ -55,15 +55,16 @@ def test_stale_file_counts_as_missing(tmp_path, monkeypatch):
     assert "HRS 生产只读巡检】本次未生成" in message
 
 
-def test_oversized_digest_splits_into_two_messages():
+def test_oversized_digest_splits_without_exceeding_any_payload():
     entries = all_entries()
     entries["logs"] = entry("logs", "字" * 30000)
 
     messages = daily_digest.build_messages(entries, NOW)
 
-    assert len(messages) == 2
-    assert daily_digest.payload_bytes(messages[0]) <= daily_digest.MAX_PAYLOAD_BYTES
-    assert "续 2/2" in messages[1]
+    assert len(messages) > 2
+    assert all(daily_digest.payload_bytes(m) <= daily_digest.MAX_PAYLOAD_BYTES for m in messages)
+    assert f"续 2/{len(messages)}" in messages[1]
+    assert sum(m.count("字") for m in messages) == 30000
     assert "6/8 生产容器日志巡检（07:34）" in messages[1]
 
 
@@ -114,3 +115,24 @@ def test_successful_send_archives_used_sections(monkeypatch, tmp_path):
     assert len(sent) == 1
     assert not (tmp_path / "hrs.json").exists()
     assert (tmp_path / "archive" / dt.datetime.now(outbox.TZ).strftime("%Y-%m-%d") / "hrs.json").exists()
+
+
+def test_optional_research_failure_cannot_cancel_main_report(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv('TRADING_PORTFOLIO', 'four-v1')
+    def broken(**kwargs):
+        raise OSError('private details')
+    monkeypatch.setattr(daily_digest.mtpcs_observation, 'prepare_digest', broken)
+    assert daily_digest.prepare_missing((tmp_path,), NOW, dry_run=False) == {}
+    err = capsys.readouterr().err
+    assert 'mtpcs' in err and 'OSError' in err and 'private details' not in err
+
+
+@pytest.mark.parametrize('other', [1, False, None, '0'])
+def test_conflicting_receipts_do_not_archive(tmp_path, monkeypatch, other):
+    import io, json
+    hook = tmp_path / 'hook'
+    hook.write_text('https://open.feishu.cn/open-apis/bot/v2/hook/example')
+    monkeypatch.setattr(daily_digest.urllib.request, 'urlopen',
+                        lambda *a, **kw: io.BytesIO(json.dumps(dict(code=0, StatusCode=other)).encode()))
+    with pytest.raises(RuntimeError):
+        daily_digest.send(hook, 'test')

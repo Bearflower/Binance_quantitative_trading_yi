@@ -469,3 +469,32 @@ def test_event_and_outbox_rollback_together(conn, cfg, research):
     conn.execute('DROP TRIGGER broken')
     assert record(event, 'payload', 1000)
     assert conn.execute('SELECT count(*) FROM outbox').fetchone()[0] == 1
+
+
+async def test_g_slow_send_rechecks_frequency_and_expiry(conn, cfg):
+    delivery = Delivery(conn, {**cfg, 'shadow_research': {
+        'enabled': True, 'notice_interval_seconds': 1800}})
+    now = [1000]
+    delivery.record_research(make_event('one'), 'first', now[0])
+    delivery.record(make_event('old'), 'expired', now[0])
+    async def slow(text):
+        assert text == 'first'
+        now[0] += cfg['delivery']['event_ttl_seconds'] * 1000 + 1
+        assert delivery.record_research(make_event('two'), 'second', now[0])
+        await asyncio.sleep(0)
+        return True
+    assert await delivery.pump(slow, now[0], clock=lambda: now[0]) == 1
+    assert await delivery.pump(slow, now[0], clock=lambda: now[0]) == 0
+    assert dict(conn.execute("SELECT event_id,status FROM outbox")) == {
+        'one': SENT, 'two': CANCELLED, 'old': CANCELLED}
+
+
+async def test_g_restart_missing_advice_preserves_latch(conn, cfg):
+    from strategies.grid.realtime.main import RealtimeService
+    delivery = Delivery(conn, cfg)
+    delivery.record(make_event('advice'), 'old', 1000)
+    delivery.record(make_event('fact', level='BOUNDARY_REACHED'), 'fact', 1000)
+    svc = RealtimeService(cfg, conn=conn)
+    sender = _track_sender([True])
+    assert await delivery.pump(sender, 1100, condition_holds=svc._condition_holds) == 1
+    assert sender.texts == ['fact']

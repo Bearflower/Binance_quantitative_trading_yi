@@ -66,7 +66,11 @@ async def setup(monkeypatch):
                     FROM (VALUES('audit','hrs'),('audit','mtpc'),('other','hrs')) AS scopes(account,strategy);
                 INSERT INTO {schema}.entry_risk_reservation VALUES('intent','audit','hrs',6,'reserved','TESTUSDT',clock_timestamp()-interval '5 seconds','{{}}');
                 INSERT INTO {schema}.position_claims VALUES('TESTUSDT','hrs','PENDING',NULL,NULL);''')
-        yield RiskPolicyStore(SimpleNamespace(pool=wrapped), account='audit'), wrapped, schema, pool
+        store = RiskPolicyStore(SimpleNamespace(pool=wrapped), account='audit')
+        # 简化表仅模拟投影。单独的回撤授权拒绝与真实写入由 test_hrs_drawdown_lock 验证。
+        from unittest.mock import AsyncMock
+        store.authorize_hrs_drawdown = AsyncMock(return_value=None)
+        yield store, wrapped, schema, pool
     finally:
         async with pool.acquire() as c:
             await c.execute(f'DROP SCHEMA IF EXISTS {schema} CASCADE')
@@ -97,7 +101,7 @@ async def test_any_attempt_invalidates_and_commits_before_return_or_error(setup,
                 await asyncio.Event().wait()
     task = asyncio.create_task(submit())
     if outcome == 'cancel':
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=5)
         task.cancel()
     if outcome == 'success':
         await task
@@ -209,7 +213,7 @@ async def test_repeated_cancellation_waits_for_invalidation_commit(setup,monkeyp
             await authorize_submission(*POST)
             mark_transport_started(*POST)
     task = asyncio.create_task(submit())
-    await paused.wait()
+    await asyncio.wait_for(paused.wait(), timeout=5)
     task.cancel()
     await asyncio.sleep(0)
     task.cancel()

@@ -1,5 +1,47 @@
 # Binance_quantitative_trading 知识库索引
 
+2026-12-15 08:30　[采样预算、查询索引与真实恢复验证](../reports/2026-12-15-preflight.md)。备份恢复通过，未发布四策略。
+
+2026-12-14 21:30　[晚间上线复核](../reports/2026-12-14-evening-readiness.md)。归因超时仍出现，候选重新打包，暂缓发布。
+
+2026-12-14 17:32　[历史故障复测与整改](../reports/2026-12-14-history-regression.md)。1,142 项通过，存量保护根因待现场验证，未发布。
+
+2026-12-14 17:18　[五日巡检、日报与风险通知复核](../reports/2026-12-14-five-day-satisfaction.md)。五日回放，336 项通过，未发布。
+
+2026-12-14 17:09　[新旧架构对比](../reports/2026-12-14-architecture.html) · [本地技术评审](../reports/2026-12-14-architecture-review.md)。入场复核及错峰修复，未发布。
+
+2026-12-14 16:33　[三项续期与历史容缺](../reports/2026-12-14-entry-renewal.md)。历史第 5 版，开仓第 6 版，月度规则已批，未改资金。
+
+2026-12-14 16:18　[受控验证及网格维护](../reports/2026-12-14-controlled-validation.md)。网格已对账，19 段补充交易所证据，24 小时观察开始，未放行。
+
+2026-12-14 15:53　[六阶段上线前复核](../reports/2026-12-14-six-stage-review.md)。19 段待核，三项分配仅试算，暂缓上线。
+
+2026-12-14 15:20　[经典账户、AI Tuner 清理、真实恢复和影子回放](../reports/2026-12-14-classic-focus.md)。725 表恢复通过，主账户另有 17 段缺口，未发布。
+
+2026-12-14 14:48　[四策略问题取舍与验证](../reports/2026-12-14-issue-triage.md)。停用 HRS 三项专属定时器，网格隔离回放和研究行情离线校验完成，正式发布仍阻断。
+
+2026-12-14 14:30　[HRS 大表回收与四策略内测](../reports/2026-12-14-hrs-retirement.md)。根盘 84% 降至 61%，下期三策略只读试算，未发布。
+
+2026-12-14 12:05　[HRS 实盘停机与末次增量归档](../reports/2026-12-14-hrs-stop.md)。三服务停用，21 张表隔离验证，旧账本保留。生产大表未缩量，四策略未发布。
+
+2026-12-14 11:44　[四策略候选与 HRS 退出审查](../reports/2026-12-14-four-live.md)。本地 four-v1 已禁用 HRS 新增风险和旧分配回写，线上尚未切换，最新补丁在 four。
+
+2026-12-14 11:28　[HRS 逐日归档、退出评估与采样事件](../reports/2026-12-14-hrs-tier.md)。每日本机归档已启用，线上未减容，新增第七段缺口，最新本地补丁在 tier。
+
+2026-12-14 10:53　[HRS 冷归档、去重与内存验证](../reports/2026-12-14-hrs-growth.md)。最新候选在 growth/verified，生产未切换，容量与实盘门禁仍阻断。
+
+2026-12-14 10:32　[HRS、磁盘维护及六段补核](../reports/2026-12-14-hrs-capacity.md)。已转存旧临时包、压缩归档日志并核对收入。最新补丁使用 blockers-20261214/capacity，仍暂缓上线。
+
+2026-12-14　[自动备份、正式采样及上线阻断复核](../reports/2026-12-14-release-blockers.md)。异机恢复通过，六段未批准缺口，继续暂缓上线。
+
+2026-12-13　[真实数据库恢复与上线阻断复核](../reports/2026-12-13-database-recovery.md)及[故障记录](issues/Binance_quantitative_trading-20261213-postgres-empty-backup.md)。首份已验证，备份维护已生效，业务仍暂缓。
+
+2026-12-13　[统一上线评估及恢复演练](../reports/2026-12-13-unified-preflight.md)结论为暂缓。定时备份产物为空、宿主预检摘要不匹配，实盘交接和异地恢复仍待验证。
+
+2026-12-13　[四项本地续作及累计验证](../reports/2026-12-13-four-local.md)，包含发布中断核对、订单未知、证据传输与共享读预算。
+
+2026-12-13　[本地重构变更](changelog/2026-12-13.md)与[架构决策和独立复核](decisions/Binance_quantitative_trading-20261213-local-refactor.md)，本轮仅做本地验证。
+
 2026-12-09 增量补充：execution-facts 采集器健康心跳被巡检误判为 error 修复，记录[当日变更](changelog/2026-12-09.md)与[问题条目](issues/Binance_quantitative_trading-20261209-execution-facts-heartbeat-false-positive.md)；已推送 main 并完成镜像重建（Run 48199684771，deploy job 因既有 income-attribution 固定发布步骤失败而标红，非本次引入），24h 回归 error 1669→33；本轮未重跑全库巡检。
 
 2026-12-09 增量补充（AI Tuner 告警噪音）：新增[问题条目](issues/Binance_quantitative_trading-20261209-ai-tuner-alert-noise-nightly-exit.md)（遗留 PM 游标致切点前成交反复告警 + 本地预算让路被当可重试错误记 error）与[决策条目](decisions/Binance_quantitative_trading-20261209-local-budget-yield-retryable-false.md)（本地让路子类 `retryable=False` 契约），并追加[当日变更](changelog/2026-12-09.md)段落；相关 5 个测试文件本机复测 132 passed；**已于 `355abb24` 发布（Run 48203132489）**，容器 `GIT_SHA=355abb24` 已落地，`gap_rows=0`、重启后 0 error/0 warning；deploy job 受既有 `income-attribution` 步骤失败影响（非本次引入）；本轮未重跑全库巡检，条目统计仅按本次实际新增量 +1 问题 / +1 决策修正，未重算历史存量。

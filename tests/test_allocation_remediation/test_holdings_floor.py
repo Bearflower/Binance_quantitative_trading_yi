@@ -349,3 +349,49 @@ async def test_legacy_row_without_this_strategy_never_authorizes_close(manager):
     close=AsyncMock(return_value=True)
     assert not await manager.enforce_existing_positions({'ETHUSDT':80},close)
     close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('index,stage', [(1, 'allocation'), (2, 'approval'), (3, 'provenance')])
+async def test_holdings_timeout_diagnosed_and_rechecked(manager, monkeypatch, index, stage):
+    import asyncio
+    from unittest.mock import Mock
+    import shared.capital_manager as capital
+    log = Mock()
+    monkeypatch.setattr(capital, 'logger', log)
+    fetch = manager.db.fetch_one
+
+    async def stalled(sql, *args):
+        if len(manager.db.reads) + 1 == index:
+            await asyncio.sleep(2)
+        return await fetch(sql, *args)
+
+    manager.db.fetch_one = stalled
+    manager._get_db_query_timeout = lambda: 0.05
+    close = AsyncMock(return_value=True)
+    assert not await manager.enforce_existing_positions({'ETHUSDT':110}, close)
+    close.assert_not_awaited()
+    fields = log.error.call_args.kwargs
+    assert fields['stage'] == stage and fields['error_type'] == 'TimeoutError'
+    assert fields['elapsed_ms'] >= 0
+    manager.db.fetch_one = fetch
+    assert await manager.enforce_existing_positions({'ETHUSDT':110}, close)
+    close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_holdings_missing_private_error_and_cancellation(manager, monkeypatch):
+    import asyncio
+    from unittest.mock import Mock
+    import shared.capital_manager as capital
+    log = Mock()
+    monkeypatch.setattr(capital, 'logger', log)
+    manager.db.fetch_one = AsyncMock(side_effect=[None, ValueError('private'), asyncio.CancelledError()])
+    close = AsyncMock()
+    assert not await manager.enforce_existing_positions({'ETHUSDT':110}, close)
+    assert log.error.call_args.kwargs['error_type'] == 'MissingAllocation'
+    assert not await manager.enforce_existing_positions({'ETHUSDT':110}, close)
+    assert 'private' not in str(log.mock_calls)
+    with pytest.raises(asyncio.CancelledError):
+        await manager.enforce_existing_positions({'ETHUSDT':110}, close)
+    close.assert_not_awaited()

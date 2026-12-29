@@ -53,7 +53,7 @@ def daily_report(monkeypatch, tmp_path):
                                  checked_at=now.isoformat(), valid_until=(now+timedelta(seconds=120)).isoformat(),
                                  reasons=[]))
     monkeypatch.setattr(inspector, 'read_journal', lambda since, window: ([], [], [], [], True))
-    monkeypatch.setattr(inspector, 'read_shadow', lambda: {'status': 'PREVIEW', 'allocation': {}})
+    monkeypatch.setattr(inspector, 'read_shadow', lambda: {'status': 'PREVIEW', 'allocation': {}, 'as_of': now.isoformat()})
     monkeypatch.setattr(inspector.subprocess, 'run',
                         lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=json.dumps(data)))
     outbox = SimpleNamespace(publish=Mock())

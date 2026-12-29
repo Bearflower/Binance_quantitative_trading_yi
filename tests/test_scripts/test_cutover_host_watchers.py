@@ -13,13 +13,14 @@ def test_pack_contains_only_reviewed_host_sources(tmp_path):
     installer.package(Path(__file__).resolve().parents[2], target)
     with zipfile.ZipFile(target) as archive:
         assert set(archive.namelist()) == {"__main__.py", *installer.manifest("all")}
-        assert len(installer.manifest("all")) == 11
+        assert len(installer.manifest("all")) == 12
         assert installer.manifest("dashboard") == {
             installer.MONTHLY: (".deploy_tmp/dashboard-monthly-facts-host.py", installer.MONTHLY_HASH)
         }
 
 
 def test_apply_and_retry_are_atomic_per_file_and_preserve_unrelated_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(installer, "AI_DEPENDENCIES", {})
     entries = [(name, ("old=yes\n#"+name).encode(), ("new=yes\n#"+name).encode()) for name in ('a', 'b')]
     originals = {name: hashlib.sha256(old).hexdigest() for name, old, _ in entries}
     monkeypatch.setattr(installer, "AI_SOURCES", originals)
@@ -54,3 +55,91 @@ def test_apply_and_retry_are_atomic_per_file_and_preserve_unrelated_data(tmp_pat
         with pytest.raises(ValueError, match="新修订"):
             installer.install(archive, tmp_path, "ai", True)
     assert separate.read_bytes() == b"existing"
+
+
+def test_checked_dependencies_and_current_predecessors(tmp_path):
+    from scripts.release_inputs import COMMON
+    assert not set(COMMON).intersection(installer.manifest('all'))
+    assert 'trading-server-inspection' in installer.AI_TIMERS
+    assert installer.AI_SOURCES['hrs_acceptance'].startswith('24e96d7b')
+    assert installer.AI_SOURCES['inspection_log_severity'].startswith('d1ed60cd')
+    ops=tmp_path/'ai_tuner/ops'
+    ops.mkdir(parents=True)
+    for name in installer.AI_DEPENDENCIES:
+        (ops/(name+'.py')).write_bytes(b'unreviewed')
+    with pytest.raises(ValueError,match='依赖'):
+        installer.inspect(None,tmp_path,'ai')
+
+
+def test_deterministic_package_and_pinned_invocation(tmp_path):
+    import subprocess
+    import sys
+    from scripts.render_remote_deploy import render_remote_deploy
+    root=Path(__file__).resolve().parents[2]
+    out=tmp_path/'remote.sh'
+    pkg=tmp_path/'watch.pyz'
+    installer.package(root,pkg)
+    assert installer.bundle(root)==pkg.read_bytes()
+    render_remote_deploy(source=root/'scripts/remote_deploy_runtime.sh',output=out,
+                         mode='full',commit_sha='a'*40,deploy_id='FACEBEEF',funding_action='rotate')
+    runtime=out.read_text()
+    assert installer.digest(pkg.read_bytes()) in runtime
+    assert 'python3 "$ACCOUNT_MODE_DIR/cutover-host-watchers.pyz"' not in runtime
+    loader=runtime.split("<<'PY_WATCHERS'\n")[1].split('\nPY_WATCHERS')[0]
+    with zipfile.ZipFile(pkg,'w') as z:
+        z.writestr('__main__.py','raise SystemExit(0)')
+    r=subprocess.run([sys.executable,'-I','-',str(pkg),'--check'],input=loader,capture_output=True,text=True)
+    assert r.returncode!=0 and '制品摘要' in r.stderr
+
+
+def test_host_install_does_not_overwrite_a_concurrent_revision(tmp_path,monkeypatch):
+    monkeypatch.setattr(installer,'AI_DEPENDENCIES',{})
+    monkeypatch.setattr(installer,'AI_SOURCES',{'a':installer.digest(b'old=1')})
+    p=tmp_path/'ai_tuner/ops/a.py'
+    p.parent.mkdir(parents=True)
+    (tmp_path/'.deploy_tmp').mkdir()
+    p.write_bytes(b'old=1')
+    z=io.BytesIO()
+    with zipfile.ZipFile(z,'w') as archive:
+        archive.writestr('ai_tuner/ops/a.py',b'new=1')
+    def conflict(dest,body):
+        dest.write_bytes(b'third=1')
+        raise RuntimeError('conflict')
+    monkeypatch.setattr(installer,'replace',conflict)
+    with zipfile.ZipFile(z) as archive, pytest.raises(RuntimeError):
+        installer.install(archive,tmp_path,'ai',True)
+    assert p.read_bytes()==b'third=1'
+
+
+def test_restart_failure_keeps_durable_timer_record_for_retry(tmp_path,monkeypatch):
+    import subprocess
+    root=tmp_path.resolve()
+    (root/'.deploy_tmp').mkdir()
+    monkeypatch.setattr(installer,'HOST',root)
+    monkeypatch.setattr(installer,'AI_SOURCES',{})
+    monkeypatch.setattr(installer,'AI_DEPENDENCIES',{})
+    active={'trading-daily-digest.timer'}
+    calls=[]
+    def show(args,**kw):
+        if args[2].endswith('.service'):
+            return 'inactive'
+        return 'LoadState=loaded\nActiveState='+('active' if args[2] in active else 'inactive')
+    def command(args,**kw):
+        calls.append(args[1:])
+        if args[1]=='stop':
+            active.clear()
+        elif len(calls)==2:
+            raise subprocess.CalledProcessError(1,args)
+        else:
+            active.update(args[2:])
+    monkeypatch.setattr(installer.subprocess,'check_output',show)
+    monkeypatch.setattr(installer.subprocess,'run',command)
+    with pytest.raises(subprocess.CalledProcessError):
+        with installer.quiesce(installer.AI_TIMERS,root):
+            pass
+    assert not active
+    with pytest.raises(RuntimeError):
+        installer.install(None,root,'ai',False)
+    assert not installer.install(None,root,'ai',True)['changes']
+    assert active=={'trading-daily-digest.timer'}
+    assert len(calls)==3

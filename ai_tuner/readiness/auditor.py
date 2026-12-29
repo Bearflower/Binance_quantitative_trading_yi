@@ -30,7 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import structlog
 
 from . import db_probe
-from .models import CandidateReadiness, ReadinessResult
+from .models import CandidateReadiness, ReadinessResult, RegimeEvidence
 
 logger = structlog.get_logger()
 
@@ -55,6 +55,10 @@ def format_ratio(value: float) -> str:
 
 
 # ---------- 模块常量 ----------
+
+# 对应激进版 MarketState 枚举；新增状态需先审定实验口径，契约测试核对漂移。
+# 审计运行时不导入策略包，以免加载实盘入口及客户端依赖。
+_AGGRESSIVE_LABELS = ("STRONG_TREND", "RANGING")
 
 # 信号表候选时间列名（按固定优先级匹配）
 _SIGNAL_TS_CANDIDATES = ["created_at", "signal_time", "triggered_at", "executed_at"]
@@ -150,6 +154,10 @@ def _init_from_config(config: Dict[str, Any]) -> Dict[str, Any]:
     missing = [k for k in _REQUIRED_READINESS_KEYS if k not in readiness_cfg]
     if missing:
         raise ValueError(f"purpose_driven_mvp.readiness 缺键: {missing}")
+
+    minimum = readiness_cfg["min_regime_count"]
+    if type(minimum) is not int or minimum < 0:
+        raise ValueError("purpose_driven_mvp.readiness.min_regime_count 必须是非负整数")
 
     per_strategy: Dict[str, dict] = {}
     per_cfg = readiness_cfg.get("per_strategy", {}) or {}
@@ -329,6 +337,14 @@ class ReadinessAuditor:
 
         return table_name, ts_col, []
 
+    def _signal_status_filter(self, strategy_id: str) -> str:
+        """有效信号计数与标签审计共用同一状态口径，未声明的策略保留全部信号。"""
+        statuses = self.effective_signal_statuses.get(strategy_id)
+        if not statuses:
+            return ""
+        quoted = ",".join(f"'{s}'" for s in statuses)
+        return f" AND status IN ({quoted})"
+
     async def _query_signal_count(
         self,
         strategy_id: str,
@@ -345,19 +361,9 @@ class ReadinessAuditor:
             return 0, gap
 
         try:
-            # 按 strategy_id 查表决定是否追加状态过滤：
-            #   - 已声明 → AND status IN (s1, s2, ...)
-            #   - 未声明（如 hrs，其 status 域为 triggered/executed/timeout/conflict 独立口径）
-            #     → 走纯 COUNT(*)，保持原有计数口径不变
-            statuses = self.effective_signal_statuses.get(strategy_id)
-            extra_condition = ""
-            if statuses:
-                quoted = ",".join(f"'{s}'" for s in statuses)
-                extra_condition = f" AND status IN ({quoted})"
-
             cnt = await self._count_rows_in_window(
                 strategy_id, table_name, ts_col, window_start, window_end,
-                extra_condition=extra_condition,
+                extra_condition=self._signal_status_filter(strategy_id),
             )
             return cnt, []
         except Exception as exc:
@@ -464,7 +470,7 @@ class ReadinessAuditor:
         signals_count, signal_gaps = await self._query_signal_count(
             strategy_id, window_start, window_end
         )
-        regime_count, regime_gaps = await self._query_regime_coverage(
+        regime_evidence = await self._query_regime_coverage(
             strategy_id, window_start, window_end
         )
         kline_coverage, kline_gaps, kline_symbols = await self._query_kline_coverage(
@@ -477,7 +483,7 @@ class ReadinessAuditor:
             strategy_id=strategy_id,
             closed_trades=closed_trades, complete_ratio=complete_ratio, identity_ratio=identity_ratio,
             signals_count=signals_count, signal_gaps=signal_gaps,
-            regime_count=regime_count, regime_gaps=regime_gaps,
+            regime_evidence=regime_evidence,
             kline_coverage=kline_coverage, kline_gaps=kline_gaps,
             kline_symbols=kline_symbols,
             snapshot_coverage=snapshot_result.coverage,
@@ -491,7 +497,7 @@ class ReadinessAuditor:
         strategy_id: str,
         closed_trades: int, complete_ratio: float, identity_ratio: float,
         signals_count: int, signal_gaps: List[str],
-        regime_count: int, regime_gaps: List[str],
+        regime_evidence: RegimeEvidence,
         kline_coverage: float, kline_gaps: List[str],
         kline_symbols: list,
         snapshot_coverage: float, snapshot_gaps: List[str],
@@ -500,13 +506,14 @@ class ReadinessAuditor:
         """把各查询结果组装成 CandidateReadiness（门禁判定 + gaps 汇总 + 返回）"""
         snap_threshold, snap_requirement = self._resolve_snapshot_policy(strategy_id)
 
+        regime_count = len(regime_evidence.observed_labels)
         failures, snap_reason = self._apply_gate_thresholds(
             closed_trades, signals_count, complete_ratio,
             identity_ratio, kline_coverage, snapshot_coverage,
             regime_count, snap_threshold, snap_requirement,
         )
         gaps = self._build_gaps_list(
-            signal_gaps, kline_gaps, snapshot_gaps, regime_gaps,
+            signal_gaps, kline_gaps, snapshot_gaps, regime_evidence.gaps(),
             identity_ratio, snapshot_coverage, snap_requirement,
         )
         return CandidateReadiness(
@@ -514,6 +521,8 @@ class ReadinessAuditor:
             closed_trades=closed_trades,
             effective_signals=signals_count,
             regime_count=regime_count,
+            regime_status=regime_evidence.gate_status,
+            regime_evidence=regime_evidence,
             complete_trade_ratio=round(complete_ratio, 4),
             config_identity_ratio=round(identity_ratio, 4),
             kline_coverage=round(kline_coverage, 4),
@@ -666,28 +675,47 @@ class ReadinessAuditor:
         strategy_id: str,
         window_start: datetime,
         window_end: datetime,
-    ) -> tuple:
-        """按当时记录的市场状态计数，缺少标签时保留证据缺口。"""
+    ) -> RegimeEvidence:
+        """只认可当时写入且属于当前模型的标签，旧标签和缺失行保留数量。"""
+        required = self.readiness_cfg["min_regime_count"]
+        if strategy_id == "hrs":
+            # hrs.hrs_signals 的实际写入列中没有市场状态，不能拿方向或评分代替。
+            return RegimeEvidence(required, None, "not_collected")
         if strategy_id != "btc_eth_aggressive":
-            return 0, ["当前策略尚无可验证的历史行情状态标签"]
-        sql = """
-        SELECT COUNT(DISTINCT metadata->>'market_state') AS regimes
-        FROM btc_eth_aggressive.trade_signals
-        WHERE created_at >= $1 AND created_at < $2
-          AND metadata->>'market_state' IN ('STRONG_TREND','WEAK_TREND','RANGING')
+            return RegimeEvidence(required, None, "unknown_source")
+
+        labels = list(_AGGRESSIVE_LABELS)
+        source = "btc_eth_aggressive.trade_signals.metadata.market_state"
+        sql = f"""
+        WITH signals AS (
+            SELECT NULLIF(metadata->>'market_state', '') AS label
+            FROM btc_eth_aggressive.trade_signals
+            WHERE created_at >= $1 AND created_at < $2
+            {self._signal_status_filter(strategy_id)}
+        )
+        SELECT COALESCE(
+                   ARRAY_AGG(DISTINCT label) FILTER (WHERE label = ANY($3::text[])),
+                   ARRAY[]::text[]
+               ) AS regimes,
+               COUNT(*) FILTER (WHERE label IS NULL) AS missing_rows,
+               COUNT(*) FILTER (WHERE label <> ALL($3::text[])) AS excluded_rows
+        FROM signals
         """
         try:
             start, end = await db_probe.bind_bounds(
                 self.db, strategy_id, "trade_signals", "created_at", window_start, window_end,
             )
-            row = await self.db.fetch_one(sql, start, end)
-            count = int((row or {}).get("regimes") or 0)
-            gaps = [] if count else ["信号中无已识别的市场状态"]
-            if count < self.readiness_cfg["min_regime_count"] and self.readiness_cfg["min_regime_count"] > 2:
-                gaps.append("激进版当前仅产生 STRONG_TREND/RANGING 两类状态，当前配置的门禁无法仅靠积累新信号达到")
-            return count, gaps
+            row = await self.db.fetch_one(sql, start, end, labels)
+            if not row or not isinstance(row.get("regimes"), list):
+                raise ValueError("缺少可核验的市场状态标签集合")
+            observed = [label for label in labels if label in row["regimes"]]
+            return RegimeEvidence(
+                required, source, "observed" if observed else "empty", labels, observed,
+                missing_rows=int(row["missing_rows"]), excluded_rows=int(row["excluded_rows"]),
+            )
         except Exception as exc:
-            return 0, [f"市场状态查询失败：{exc}"]
+            logger.warning("市场状态查询失败", strategy_id=strategy_id, error=str(exc))
+            return RegimeEvidence(required, source, "query_failed", labels)
 
     async def _query_external_snapshot(
         self, strategy_id: str, window_start: datetime, window_end: datetime

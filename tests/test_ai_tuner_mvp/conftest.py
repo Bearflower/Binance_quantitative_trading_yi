@@ -122,9 +122,9 @@ def as_of():
 # BASELINE_RESPONSES 覆盖所有正常路径下 auditor 会发起的查询。
 # 键设计：用 SQL 中足够独特的子串定位唯一路由，避免误命中。
 
-# 全达标基线数据（对照 ai_tuner/config.yaml 的 readiness 阈值）：
+# 基线数据（激进版覆盖当前全部两类状态，仍未达到配置要求的三类）：
 # closed=100(>=20) signals=200(>=100) complete=1.0(>=0.95)
-# identity=0.90(>=0.90) kline=2160/2160(>=0.98) snapshot=0.0(>=0.0) regime=5(>=3)
+# identity=0.90(>=0.90) kline=2160/2160(>=0.98) snapshot=0.0(>=0.0) regime=2(<3)
 # 主力合约: BTCUSDT；K线表: btc_eth.kline_btcusdt_1h（90 天 * 24 bar = 2160）
 #
 # 路由键说明：
@@ -209,7 +209,11 @@ BASELINE_RESPONSES = {
     "AS closed_trades": {"closed_trades": 100, "complete_ratio": 1.0, "identity_ratio": 0.9},
 
     # 信号记录中实际观测到的不同市场状态
-    "AS regimes": {"regimes": 3},
+    "AS regimes": {
+        "regimes": ["STRONG_TREND", "RANGING"],
+        "missing_rows": 0,
+        "excluded_rows": 0,
+    },
 
     # 主力合约查询（GROUP BY symbol + COUNT(*) DESC LIMIT 1）
     # 用于 K 线表定位；所有策略共享同一模板 → 返回同一 BTCUSDT
@@ -299,5 +303,5 @@ class FakeDB:
 
 @pytest.fixture
 def fake_db():
-    """全达标基线 FakeDB"""
+    """按现有策略能力生成基线 FakeDB。"""
     return FakeDB()

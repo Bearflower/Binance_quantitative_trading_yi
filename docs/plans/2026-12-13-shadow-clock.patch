@@ -1,0 +1,617 @@
+diff --git a/ai_tuner/engine/request_budget.py b/ai_tuner/engine/request_budget.py
+index 24bb717a..9a72cd44 100644
+--- a/ai_tuner/engine/request_budget.py
++++ b/ai_tuner/engine/request_budget.py
+@@ -19,6 +19,7 @@ from yarl import URL
+ import aiohttp
+ import structlog
+ 
++from ai_tuner.monitor.observation_clock import TIME_URL
+ from shared import binance_api
+ from shared.binance_api import BinanceAPIError, BinanceClient
+ from shared.readonly_client import ReadOnlyBinanceClient
+@@ -74,10 +75,18 @@ def _remaining_timeout():
+         0.0, min(MAX_WAIT_SECONDS, deadline - time.monotonic()))
+ 
+ 
++def global_cooldown_remaining():
++    # Current base waits inside _request_once, after dispatch. Check the same
++    # guard before taking the HTTP lock, without ever clearing or shortening it.
++    guard = getattr(binance_api, '_global_cooldown', None)
++    read = getattr(guard, '_remaining_seconds', None)
++    return max(0.0, read()) if callable(read) else 0.0
++
++
+ def legacy_cooldown_remaining(url):
+     """Honor the deployed transport guard too, when present in the base image."""
+     guard = getattr(binance_api, 'binance_cooldown', None)
+-    return guard.remaining(url) if guard is not None else 0.0
++    return max(global_cooldown_remaining(), guard.remaining(url) if guard is not None else 0.0)
+ 
+ 
+ class RequestBudget:
+@@ -247,6 +256,11 @@ class _BudgetedRequests:
+     async def _observe_response(self, session, context, params):
+         self.request_budget(str(params.url)).observe(
+             params.response.status, params.response.headers)
++        scope = _GET_TRANSPORT_SCOPE.get()
++        if (scope and scope[2] is not None and params.method == 'GET'
++                and params.response.status == 200 and not params.response.history
++                and str(params.response.url) == TIME_URL):
++            scope[2].append(True)
+         if params.method != 'GET' or params.response.status != 400:
+             return
+         try:
+@@ -279,9 +293,23 @@ class _BudgetedRequests:
+         async with budget.slot(url):
+             # Preserve the original dispatch scope across redirects, even if Location
+             # strips every query parameter; the key must never follow another origin.
+-            token = _GET_TRANSPORT_SCOPE.set((URL(url).origin(), bool(signed)))
++            # Observe only an existing public read. Trace confirms the final URL
++            # and absence of redirects. No additional request or response read.
++            probe = (isinstance(self, ReadOnlyBinanceClient) and not self.testnet
++                     and not self.use_unified_account and method == 'GET'
++                     and signed is False and not params and url == TIME_URL)
++            direct = [] if probe else None
++            token = _GET_TRANSPORT_SCOPE.set((URL(url).origin(), bool(signed), direct))
+             try:
+-                return await super()._request_once(method, endpoint, params, signed)
++                if probe:
++                    sent, mono = time.time_ns()//1_000_000, time.monotonic_ns()//1_000_000
++                data = await super()._request_once(method, endpoint, params, signed)
++                if direct == [True] and isinstance(data, dict):
++                    received, end = time.time_ns()//1_000_000, time.monotonic_ns()//1_000_000
++                    stamp = data.get('serverTime')
++                    if type(stamp) is int and stamp > 0:
++                        self._classic_clock_probe = (sent, received, mono, end, stamp)
++                return data
+             finally:
+                 _GET_TRANSPORT_SCOPE.reset(token)
+ 
+diff --git a/ai_tuner/monitor/classic_observation.py b/ai_tuner/monitor/classic_observation.py
+index 87d4787a..2cce623e 100644
+--- a/ai_tuner/monitor/classic_observation.py
++++ b/ai_tuner/monitor/classic_observation.py
+@@ -17,11 +17,16 @@ from datetime import datetime, timezone
+ from decimal import Decimal
+ from pathlib import Path
+ 
++from ai_tuner.monitor.observation_clock import clock_fields
+ from shared.accounting.equity_bridge import signed_spot_uid_sha256
+ from shared.binance_account_mode import verify_trading_mode
+ from shared.readonly_client import ReadOnlyBinanceClient
+ 
+ 
++def _mono_ms():
++    return time.monotonic_ns()//1_000_000
++
++
+ def _canonical(value):
+     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+ 
+@@ -126,9 +131,12 @@ async def capture_classic_observation(client, state_dir, *, account_id, expected
+             uid = await signed_spot_uid_sha256(client, require_classic_trading=True)
+             if uid != expected_uid_sha256:
+                 raise ValueError('classic_account_identity_mismatch')
++            probe = getattr(client, '_classic_clock_probe', None)
++            start_mono = _mono_ms()
+             started = int(time.time()*1000)
+             snapshot = await client._request('GET', '/fapi/v3/account', signed=True)
+             observed = int(time.time()*1000)
++            end_mono = _mono_ms()
+             if not isinstance(snapshot, dict):
+                 raise ValueError('classic_snapshot_response_invalid')
+             values, reasons = _snapshot_checks(snapshot)
+@@ -143,6 +151,7 @@ async def capture_classic_observation(client, state_dir, *, account_id, expected
+                 raw_snapshot_sha256=_digest(snapshot), status='PENDING_VERIFICATION',
+                 shadow_only=True, financial_evidence_verified=False,
+                 snapshot_checks_passed=not reasons, reasons=reasons, **values)
++            record.update(clock_fields(probe, started, observed, start_mono, end_mono))
+             record['sample_id'] = _digest(record)
+             append_classic_observation(state_dir, record)
+             return record
+diff --git a/ai_tuner/monitor/evidence_jobs.py b/ai_tuner/monitor/evidence_jobs.py
+index da9e1073..1107772e 100644
+--- a/ai_tuner/monitor/evidence_jobs.py
++++ b/ai_tuner/monitor/evidence_jobs.py
+@@ -113,13 +113,22 @@ class EvidenceJobs:
+         if self.classic:
+             previous = self.latest_risk()
+             sample_started = time.monotonic()
++            # Owned by this invocation, including the child cancelled by wait_for.
++            stages = []
+             try:
+-                result = await asyncio.wait_for(self._capture_classic_risk(budget),
++                result = await asyncio.wait_for(self._capture_classic_risk(budget, stages=stages),
+                                                 timeout=CLASSIC_SAMPLE_TIMEOUT_SECONDS)
+             except Exception as exc:
+                 from ai_tuner.engine.request_budget import BudgetYieldError
+                 result = classic_budget_block(budget['account_id'])
+-                result['collection_elapsed_ms'] = round((time.monotonic()-sample_started)*1000)
++                finished = time.monotonic()
++                result['collection_elapsed_ms'] = round((finished-sample_started)*1000)
++                if stages and isinstance(exc, (asyncio.TimeoutError, TimeoutError, BudgetYieldError)):
++                    result['collection_stage'] = stages[-1][0]
++                    timing = {}
++                    for (stage, start), (_, end) in zip(stages, stages[1:]+[(None, finished)]):
++                        timing[stage] = timing.get(stage, 0.0) + end-start
++                    result['sample_timing_ms'] = {k: round(v*1000) for k, v in timing.items()}
+                 if isinstance(exc, BudgetYieldError):
+                     result['collection_stage'] = 'native_request_budget'
+                 family = ('BinanceAPIError' if isinstance(exc, BinanceAPIError)
+@@ -155,20 +164,29 @@ class EvidenceJobs:
+         await self._notify_risk(summary)
+         return summary
+ 
+-    async def _capture_classic_risk(self, budget):
++    async def _capture_classic_risk(self, budget, *, stages=None):
+         from ai_tuner.monitor.classic_account_risk import ClassicPolicyChanged
+         from shared.accounting.classic_attribution import (
+             AttributionReadTimeout, ClassicAttributionBlocked, reconcile_classic_attribution,
+         )
+-        from ai_tuner.engine.request_budget import request_priority, BACKGROUND_PRIORITY, BudgetYieldError
++        from ai_tuner.engine.request_budget import (
++            request_priority, BACKGROUND_PRIORITY, BudgetYieldError, global_cooldown_remaining)
++        stages = [] if stages is None else stages
+         started = time.monotonic()
+         read_deadline = started + CLASSIC_ATTRIBUTION_READ_SECONDS
+         for attempt in range(2):
+             try:
++                stages.append(('policy', time.monotonic()))
+                 self._classic_policy = await read_history_acceptance(self.db, budget['account_id'])
+                 attribution = None
+                 if self._classic_policy is not None:
+                     try:
++                        stages.append(('attribution', time.monotonic()))
++                        # The spot UID probe uses its own unbudgeted read-only
++                        # client. Only the process-wide guard applies across hosts.
++                        remaining = global_cooldown_remaining()
++                        if remaining > 0 and time.monotonic() + remaining + 1 >= read_deadline:
++                            raise BudgetYieldError(-1003, 'process cooldown exceeds attribution deadline')
+                         with request_priority(BACKGROUND_PRIORITY, deadline=read_deadline):
+                             attribution = await reconcile_classic_attribution(
+                                 self.db, self.pm, acceptance=self._classic_policy, read_deadline=read_deadline)
+@@ -181,6 +199,7 @@ class EvidenceJobs:
+                             receipt_sha256=self._classic_policy.receipt_sha256,
+                             stage=exc.args[0] if isinstance(exc, AttributionReadTimeout) else 'request_budget')
+                 capture_started = time.monotonic()
++                stages.append(('native', capture_started))
+                 # A 61s IP cooldown cannot fit in this sample. Let admission
+                 # reject it before waiting on the native account transaction.
+                 with request_priority(deadline=started + CLASSIC_SAMPLE_TIMEOUT_SECONDS):
+diff --git a/ai_tuner/monitor/observation_clock.py b/ai_tuner/monitor/observation_clock.py
+new file mode 100644
+index 00000000..222b3de5
+--- /dev/null
++++ b/ai_tuner/monitor/observation_clock.py
+@@ -0,0 +1,53 @@
++"""Offline reconstruction of shadow clock intervals. No I/O or risk decisions."""
++import hashlib
++import json
++
++TIME_URL = 'https://fapi.binance.com/fapi/v1/time'
++_PROBE_KEYS = ('sent_ms', 'received_ms', 'sent_mono_ms', 'received_mono_ms', 'server_time_ms')
++_MAX_RTT_MS = 2000
++_MAX_AGE_MS = 120000
++_MAX_CLOCK_STEP_MS = 100
++
++
++def _canonical(value):
++    return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
++
++
++def clock_fields(probe, started, observed, start_mono, end_mono):
++    """Return no augmentation when the prior, same-client time probe is unusable."""
++    if not isinstance(probe, tuple) or len(probe) != len(_PROBE_KEYS):
++        return {}
++    if any(type(t) is not int or t <= 0 for t in (*probe, started, observed, start_mono, end_mono)):
++        return {}
++    sent, received, mono_sent, mono_received, exchange = probe
++    wall = (sent, received, started, observed)
++    mono = (mono_sent, mono_received, start_mono, end_mono)
++    for i, limit in enumerate((_MAX_RTT_MS, _MAX_AGE_MS, _MAX_AGE_MS)):
++        if not (0 <= wall[i+1]-wall[i] <= limit and 0 <= mono[i+1]-mono[i] <= limit):
++            return {}
++    # Check every pair, so opposing steps cannot cancel over the whole interval.
++    deltas = [w-m for w, m in zip(wall, mono)]
++    if max(deltas)-min(deltas) > _MAX_CLOCK_STEP_MS:
++        return {}
++    evidence = dict(zip(_PROBE_KEYS, probe), url=TIME_URL,
++                    account_start_mono_ms=start_mono, account_end_mono_ms=end_mono,
++                    account_started_ms=started, account_received_ms=observed)
++    # No symmetric latency assumption. Allow observed wall/monotonic divergence,
++    # millisecond rounding and a 1 ms/s drift allowance. This is shadow data only.
++    pad = max(deltas)-min(deltas) + 2 + (end_mono-mono_sent+999)//1000
++    bounds = dict(source='public:GET /fapi/v1/time', measured_at_ms=received,
++                  monotonic_elapsed_ms=end_mono-start_mono,
++                  offset_lower_ms=exchange-received-pad, offset_upper_ms=exchange-sent+pad,
++                  source_sha256=hashlib.sha256(_canonical(evidence)).hexdigest())
++    return dict(schema_version=2, clock_evidence=evidence, clock_bounds=bounds)
++
++
++def valid_clock(row):
++    """Re-derive all v2 fields. A new outer hash cannot repair inconsistent timing."""
++    evidence = row.get('clock_evidence')
++    if not isinstance(evidence, dict):
++        return False
++    fields = clock_fields(tuple(evidence.get(k) for k in _PROBE_KEYS),
++                          row.get('request_started_at_ms'), row.get('observed_at_ms'),
++                          evidence.get('account_start_mono_ms'), evidence.get('account_end_mono_ms'))
++    return bool(fields) and all(_canonical(row.get(k)) == _canonical(v) for k, v in fields.items())
+diff --git a/ai_tuner/tests/test_classic_observation.py b/ai_tuner/tests/test_classic_observation.py
+index 3007f149..c35195aa 100644
+--- a/ai_tuner/tests/test_classic_observation.py
++++ b/ai_tuner/tests/test_classic_observation.py
+@@ -163,3 +163,54 @@ async def test_attribution_cancellation_cannot_cancel_independent_capture(monkey
+     record = await capture
+     assert record['status'] == 'PENDING_VERIFICATION'
+     assert len(list(tmp_path.glob('**/*.json'))) == 1
++
++
++@pytest.mark.asyncio
++async def test_clock_precedes_account_and_is_recomputed(monkeypatch, tmp_path):
++    from scripts.risk_evidence_observation_report import _valid, build_report
++    module = prepare(monkeypatch)
++    client = Client()
++    client._classic_clock_probe = (999900, 999950, 900, 950, 999990)
++    request = client._request
++
++    async def concurrent_probe(method, path, *, signed):
++        if path == '/fapi/v3/account':
++            client._classic_clock_probe = (1000010, 1000030, 1010, 1030, 1000070)
++        return await request(method, path, signed=signed)
++
++    client._request = concurrent_probe
++    wall, mono = iter([1000.0, 1000.2]), iter([1000, 1200])
++    monkeypatch.setattr(module.time, 'time', lambda: next(wall))
++    monkeypatch.setattr(module, '_mono_ms', lambda: next(mono))
++    row = await module.capture_classic_observation(client, tmp_path, account_id='main', expected_uid_sha256=UID)
++    assert row['schema_version'] == 2 and _valid(row)
++    assert row['shadow_only'] and not row['financial_evidence_verified']
++    assert client.calls == ['/fapi/v1/accountConfig', '/fapi/v3/account']
++    bounds = row['clock_bounds']
++    assert bounds['measured_at_ms'] == 999950 and bounds['monotonic_elapsed_ms'] == 200
++    assert bounds['offset_lower_ms'] < 40 and bounds['offset_upper_ms'] > 90
++    report = build_report(tmp_path, start_ms=999000, end_ms=1002000, minimum_hours=24, now_ms=1002000)
++    assert report['v2_sample_count'] == 1 and report['v1_sample_count'] == 0
++    assert report['v2_max_local_spacing_seconds'] == 1.8
++    for key, value in [('offset_lower_ms', True), ('offset_upper_ms', 0), ('source_sha256', '0'*64)]:
++        altered = dict(row, clock_bounds={**bounds, key: value})
++        altered.pop('sample_id')
++        altered['sample_id'] = module._digest(altered)
++        assert not _valid(altered)
++    for change in (dict(schema_version=1), dict(clock_evidence={}), dict(schema_version=True)):
++        altered = {**row, **change}
++        altered.pop('sample_id')
++        altered['sample_id'] = module._digest(altered)
++        assert not _valid(altered)
++
++
++@pytest.mark.parametrize('probe', [
++    None, (1,), (999900, 999950, 900, 950, True), (999900, 999950, 900, 950, 0),
++    (999900, 1000001, 900, 1001, 999990), (90000, 91000, 900, 1900, 91000),
++    (997000, 999950, 7000, 9950, 999990), (999900, 999950, 8000, 9950, 999990),
++    (999900, 999950, 6900, 6950, 999990),
++])
++def test_no_clock_bounds_for_missing_stale_jump_or_slow_probe(probe):
++    from ai_tuner.monitor.observation_clock import clock_fields
++    assert clock_fields(probe, 1000000, 1000200, 10000, 10200) == {}
++    assert clock_fields((999900, 999950, 9900, 9950, 999990), 1000000, 1000200, 10000, 10301) == {}
+diff --git a/ai_tuner/tests/test_evidence_jobs.py b/ai_tuner/tests/test_evidence_jobs.py
+index ed853bea..4c098cea 100644
+--- a/ai_tuner/tests/test_evidence_jobs.py
++++ b/ai_tuner/tests/test_evidence_jobs.py
+@@ -408,6 +408,7 @@ async def test_classic_sample_deadline_cancels_work_and_persists_block_without_i
+     assert result['status']=='BLOCKED_DATA'
+     assert result['reasons']==['classic_risk_collection_failed:TimeoutError']
+     assert cancelled==[True]
++    assert result['collection_stage']=='attribution'
+     collect.assert_not_awaited()
+     obj.messenger.send_alert.assert_not_awaited()
+     assert json.loads((tmp_path/'account-risk-latest.json').read_text())['status']=='BLOCKED_DATA'
+@@ -430,6 +431,7 @@ async def test_deadline_in_native_capture_preserves_known_breach(tmp_path,monkey
+     result=await obj.sample_risk()
+     assert result['status']=='SAFETY_REVIEW' and result['known_breach']=={'id':'breach'}
+     assert result['max_drawdown_ratio']=='0.06' and cancelled==[True]
++    assert result['collection_stage']=='native'
+     obj.messenger.send_alert.assert_awaited_once()
+ 
+ 
+@@ -740,3 +742,49 @@ async def test_flat_anchor_cooldown_keeps_completed_batch_and_no_signed_anchor(t
+     assert result['batch_complete'] and result['flat_anchors_observed'] is None
+     assert result['flat_anchor_error'] == 'BudgetYieldError'
+     assert not blocked._waiters and budget._REQUEST_DEADLINE.get() is None
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('cooldown', [37, 60])
++async def test_global_cooldown_skips_impossible_uid_without_claiming_readiness(tmp_path, monkeypatch, cooldown):
++    from ai_tuner.engine import request_budget as budget
++    from shared.accounting import classic_attribution as a
++    obj = job(tmp_path)
++    obj.classic = True
++    guard = budget.binance_api.GlobalRateLimitCooldown()
++    monkeypatch.setattr(budget.binance_api, '_global_cooldown', guard)
++    await guard.set_cooldown(cooldown)
++    monkeypatch.setattr(m, 'read_history_acceptance', AsyncMock(return_value=SimpleNamespace(receipt_sha256='a'*64)))
++    reconcile = AsyncMock(return_value={'ready': True})
++    monkeypatch.setattr(a, 'reconcile_classic_attribution', reconcile)
++    native = AsyncMock(return_value={'status': 'BLOCKED_DATA', 'reasons': ['no_data']})
++    monkeypatch.setattr(m, 'collect_classic_risk', native)
++    await obj._capture_classic_risk(obj.budget)
++    reconcile.assert_not_awaited()
++    native.assert_awaited_once()
++    attribution = native.await_args.kwargs['attribution']
++    assert not attribution['ready'] and attribution['stage'] == 'request_budget'
++    assert guard._remaining_seconds() > cooldown-1
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('phase,v2', [('policy', False), ('attribution', True), ('native', False)])
++async def test_timeout_health_retains_only_stage_and_timings(tmp_path, monkeypatch, phase, v2):
++    import asyncio
++    from shared.accounting import classic_attribution as a
++    obj = job(tmp_path)
++    obj.classic = True
++    obj.config['account_risk']['event_notifications_v2'] = v2
++    policy = SimpleNamespace(receipt_sha256='a'*64)
++    def simulate(name, value):
++        return (AsyncMock(side_effect=asyncio.TimeoutError('sensitive-detail'))
++                if name == phase else AsyncMock(return_value=value))
++    monkeypatch.setattr(m, 'read_history_acceptance', simulate('policy', policy))
++    monkeypatch.setattr(a, 'reconcile_classic_attribution', simulate('attribution', {'ready': True}))
++    monkeypatch.setattr(m, 'collect_classic_risk', simulate('native', {}))
++    result = await obj.sample_risk()
++    health = json.loads(next(tmp_path.glob('risk-health/*/*.json')).read_text())
++    for row in (result, health):
++        assert row['status'] == 'BLOCKED_DATA' and row['collection_stage'] == phase
++        assert 0 <= row['sample_timing_ms'][phase] <= row['collection_elapsed_ms']
++        assert 'sensitive-detail' not in json.dumps(row)
+diff --git a/ai_tuner/tests/test_observation_wiring.py b/ai_tuner/tests/test_observation_wiring.py
+index 81f63a42..9afd5162 100644
+--- a/ai_tuner/tests/test_observation_wiring.py
++++ b/ai_tuner/tests/test_observation_wiring.py
+@@ -58,7 +58,7 @@ async def test_bound_account_change_cannot_reuse_uid(monkeypatch, tmp_path):
+ async def test_risk_timeout_does_not_stop_shadow_sampler(monkeypatch, tmp_path):
+     jobs, policy, capture = prepare(monkeypatch, tmp_path)
+     started = asyncio.Event()
+-    async def attribution_stall(budget):
++    async def attribution_stall(budget, *, stages):
+         started.set()
+         await asyncio.Event().wait()
+     monkeypatch.setattr(jobs, '_capture_classic_risk', attribution_stall)
+diff --git a/ai_tuner/tests/test_request_budget.py b/ai_tuner/tests/test_request_budget.py
+index 410732ea..058c1a27 100644
+--- a/ai_tuner/tests/test_request_budget.py
++++ b/ai_tuner/tests/test_request_budget.py
+@@ -497,3 +497,54 @@ async def test_scoped_get_yields_behind_an_existing_cooldown_waiter():
+         release.set()
+         assert await asyncio.wait_for(first, .5) == 61
+     assert not b._waiters
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('signed,history,status,stamp,capture', [
++    (False, (), 200, 1234567, True), (True, (), 200, 1234567, False),
++    (False, (1,), 200, 1234567, False), (False, (), 503, 1234567, False),
++    (False, (), 200, True, False), (False, (), 200, -1, False)])
++async def test_only_direct_public_time_populates_instance_probe(monkeypatch, signed, history, status, stamp, capture):
++    from types import SimpleNamespace
++    m = load()
++    client = m.BudgetedReadOnlyBinanceClient('test', 'secret', use_unified_account=False, testnet=False)
++    other = m.BudgetedReadOnlyBinanceClient('test', 'secret', use_unified_account=False, testnet=False)
++
++    async def read(self, method, endpoint, params, signed):
++        url = m.URL(self.base_url + endpoint)
++        response = SimpleNamespace(url=url, status=status, history=history, headers={})
++        args = SimpleNamespace(method=method, url=url, response=response)
++        ctx = SimpleNamespace()
++        await self._request_started(None, ctx, args)
++        await self._observe_response(None, ctx, args)
++        return {'serverTime': stamp}
++
++    monkeypatch.setattr(m.ReadOnlyBinanceClient, '_request_once', read)
++    assert await client._request_once('GET', '/fapi/v1/time', signed=signed) == {'serverTime': stamp}
++    probe = getattr(client, '_classic_clock_probe', None)
++    assert (probe is not None) is capture
++    if capture:
++        assert probe[0] <= probe[1] and probe[2] <= probe[3] and probe[4] == stamp
++    assert getattr(other, '_classic_clock_probe', None) is None
++
++
++@pytest.mark.asyncio
++async def test_real_process_cooldown_is_seen_before_dispatch_and_combines_with_legacy(monkeypatch):
++    from types import SimpleNamespace
++    m = load()
++    b, clock = budget(m)
++    guard = m.binance_api.GlobalRateLimitCooldown(clock.monotonic)
++    monkeypatch.setattr(m.binance_api, '_global_cooldown', guard)
++    monkeypatch.delattr(m.binance_api, 'binance_cooldown', raising=False)
++    await guard.set_cooldown(60)
++    url = 'https://fapi.binance.com/fapi/v3/account'
++    with m.request_priority(deadline=45), pytest.raises(m.BudgetYieldError):
++        async with b.slot(url):
++            pytest.fail('must not hold dispatch lock inside process cooldown')
++    assert not b.lock.locked() and not b._waiters and not clock.sleeps
++    assert b._delay(url) == 61 and guard._remaining_seconds() == 60
++    monkeypatch.setattr(m.binance_api, 'binance_cooldown', SimpleNamespace(remaining=lambda _: 70), raising=False)
++    assert b._delay(url) == 71
++    monkeypatch.delattr(m.binance_api, 'binance_cooldown')
++    clock.now = 62
++    assert b._delay(url) == 0
+diff --git a/scripts/audit_classic_sampling_gaps.py b/scripts/audit_classic_sampling_gaps.py
+index 73c57942..ce0ba37c 100644
+--- a/scripts/audit_classic_sampling_gaps.py
++++ b/scripts/audit_classic_sampling_gaps.py
+@@ -13,14 +13,16 @@ if '_valid' not in globals():
+ _DAY_MS = 86_400_000
+ 
+ 
+-def _matches(path, at, account_id, expected_uid_sha256):
++def _matching_version(path, at, account_id, expected_uid_sha256):
+     try:
+         if path.is_symlink() or not path.is_file():
+             return False
+         row = json.loads(path.read_text(encoding='utf-8'))
+-        return (_valid(row) and type(row['schema_version']) is int
++        if (_valid(row) and type(row['schema_version']) is int
+                 and row['account_id'] == account_id and row['uid_sha256'] == expected_uid_sha256
+-                and row['observed_at_ms'] == at and path.name == f"{at}-{row['sample_id']}.json")
++                and row['observed_at_ms'] == at and path.name == f"{at}-{row['sample_id']}.json"):
++            return row['schema_version']
++        return False
+     except (OSError, ValueError, RecursionError):
+         return False
+ 
+@@ -53,6 +55,7 @@ def audit_gaps(state_dir, intervals, *, account_id, expected_uid_sha256):
+ 
+     root = Path(state_dir) / 'classic-observations'
+     times = [set() for gap in gaps]
++    clock_times = [set() for gap in gaps]
+     for day in sorted(days):
+         directory = root / datetime.fromtimestamp(day*86400, timezone.utc).date().isoformat()
+         if root.is_symlink() or directory.is_symlink():
+@@ -67,16 +70,23 @@ def audit_gaps(state_dir, intervals, *, account_id, expected_uid_sha256):
+                 if index < 0 or not starts[index] < at < gaps[index]['end_ms']:
+                     continue
+                 gap = gaps[index]
+-                if at//_DAY_MS != day or not _matches(path, at, account_id, expected_uid_sha256):
++                version = at//_DAY_MS == day and _matching_version(path, at, account_id, expected_uid_sha256)
++                if not version:
+                     gap['invalid_sample_count'] += 1
+-                elif at in times[index]:
++                    continue
++                if version == 2:
++                    clock_times[index].add(at)
++                if at in times[index]:
+                     gap['duplicate_count'] += 1
+                 else:
+                     times[index].add(at)
+         except FileNotFoundError:
+             continue
+ 
+-    for gap, seen in zip(gaps, times):
++    for gap, seen, timed in zip(gaps, times, clock_times):
++        gap['v2_distinct_times'] = len(timed)
++        edges = [gap['start_ms'], *sorted(timed), gap['end_ms']]
++        gap['v2_max_local_spacing_seconds'] = max(b-a for a, b in zip(edges, edges[1:]))/1000
+         gap['valid_sample_count'] = len(seen)
+         bounds = [gap['start_ms'], *sorted(seen), gap['end_ms']]
+         gap['max_remaining_seconds'] = max(b-a for a, b in zip(bounds, bounds[1:]))/1000
+@@ -87,4 +97,6 @@ def audit_gaps(state_dir, intervals, *, account_id, expected_uid_sha256):
+                 invalid_sample_count=sum(g['invalid_sample_count'] for g in gaps),
+                 duplicate_count=sum(g['duplicate_count'] for g in gaps),
+                 max_remaining_seconds=max((g['max_remaining_seconds'] for g in gaps), default=None),
++                v2_distinct_times=sum(len(seen) for seen in clock_times),
++                v2_max_local_spacing_seconds=max((g['v2_max_local_spacing_seconds'] for g in gaps), default=None),
+                 intervals=gaps)
+diff --git a/scripts/risk_evidence_observation_report.py b/scripts/risk_evidence_observation_report.py
+index 72e2993e..77986e10 100644
+--- a/scripts/risk_evidence_observation_report.py
++++ b/scripts/risk_evidence_observation_report.py
+@@ -20,11 +20,25 @@ def _digest(value):
+                                     allow_nan=False).encode()).hexdigest()
+ 
+ 
++# A standalone stdin bundle can prepend the same pure verifier verbatim.
++if 'valid_clock' not in globals():
++    def valid_clock(row):
++        from ai_tuner.monitor.observation_clock import valid_clock as verify
++        return verify(row)
++
++
+ def _valid(row):
+     try:
+         if not isinstance(row, dict):
+             return False
+-        if (row['schema_version'] != 1 or row['account_mode'] != 'classic'
++        version = row['schema_version']
++        if type(version) is not int or version not in (1, 2):
++            return False
++        if version == 1 and ('clock_bounds' in row or 'clock_evidence' in row):
++            return False
++        if version == 2 and not valid_clock(row):
++            return False
++        if (row['account_mode'] != 'classic'
+                 or not isinstance(row['account_id'], str) or not row['account_id'].strip()
+                 or row['status'] != 'PENDING_VERIFICATION' or row['shadow_only'] is not True
+                 or row['financial_evidence_verified'] is not False
+@@ -104,6 +118,9 @@ def build_report(state_dir, *, start_ms, end_ms, minimum_hours, now_ms=None):
+     rows.sort(key=lambda r: (r['observed_at_ms'], r['sample_id']))
+     identities = sorted({(r['account_id'], r['uid_sha256']) for r in rows})
+     times = sorted({r['observed_at_ms'] for r in rows})
++    v2 = [r['observed_at_ms'] for r in rows if r['schema_version'] == 2]
++    v2_edges = [start_ms, *v2, end_ms]
++    v2_spacing = max(b-a for a, b in zip(v2_edges, v2_edges[1:]))/1000
+     intervals = []
+     boundaries = [start_ms] + times + [end_ms]
+     for index, (left, right) in enumerate(zip(boundaries, boundaries[1:])):
+@@ -162,6 +179,8 @@ def build_report(state_dir, *, start_ms, end_ms, minimum_hours, now_ms=None):
+         status='fail' if failures else 'insufficient' if insufficient else 'pass',
+         start_ms=start_ms, end_ms=end_ms, generated_at_ms=now_ms, minimum_hours=minimum_hours,
+         requested_duration_hours=(end_ms-start_ms)/3600000, observed_span_hours=span/3600000,
++        v1_sample_count=len(rows)-len(v2), v2_sample_count=len(v2),
++        v2_max_local_spacing_seconds=v2_spacing,
+         valid_sample_count=len(rows), distinct_observation_times=len(times), duplicate_count=duplicates,
+         invalid_sample_count=len(invalid), invalid_samples=invalid, account_identities=identities,
+         intervals=dict(count=len(intervals), p99_seconds=p99, observed_p99_seconds=observed_p99,
+@@ -179,6 +198,9 @@ def build_report(state_dir, *, start_ms, end_ms, minimum_hours, now_ms=None):
+ 
+ 
+ def main():
++    # Direct execution outside the project must load the same stdlib-only verifier.
++    import sys
++    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('--state-dir', type=Path, required=True)
+     parser.add_argument('--start-ms', type=int, required=True)
+diff --git a/tests/test_scripts/test_audit_classic_sampling_gaps.py b/tests/test_scripts/test_audit_classic_sampling_gaps.py
+index 99dd6b06..0d9952c9 100644
+--- a/tests/test_scripts/test_audit_classic_sampling_gaps.py
++++ b/tests/test_scripts/test_audit_classic_sampling_gaps.py
+@@ -62,9 +62,9 @@ def test_reads_only_strict_interior_across_utc_midnight(tmp_path, monkeypatch):
+     assert report['max_remaining_seconds'] == 400
+     assert report['intervals'] == [
+         dict(GAP, valid_sample_count=2, invalid_sample_count=0, duplicate_count=0,
+-             max_remaining_seconds=250),
++             max_remaining_seconds=250, v2_distinct_times=0, v2_max_local_spacing_seconds=500),
+         dict(second, valid_sample_count=0, invalid_sample_count=0, duplicate_count=0,
+-             max_remaining_seconds=400)]
++             max_remaining_seconds=400, v2_distinct_times=0, v2_max_local_spacing_seconds=400)]
+     assert report['shadow_only'] is True
+     assert report['financial_evidence_verified'] is False
+     encoded = json.dumps(report, allow_nan=False)
+@@ -109,3 +109,33 @@ def test_empty_spool_is_read_only_and_counts_leading_boundary(tmp_path):
+ def test_rejects_ambiguous_inputs(tmp_path, intervals, identity):
+     with pytest.raises(ValueError):
+         audit(tmp_path, intervals, **identity)
++
++
++def test_clock_spacing_kept_separate_even_with_same_millisecond_and_stdin_bundle(tmp_path):
++    from ai_tuner.monitor.observation_clock import clock_fields
++    import subprocess
++    import sys
++    at = MIDNIGHT
++    write(tmp_path, at-100_000)
++    write(tmp_path, at)
++    write(tmp_path, at, **clock_fields((at-200, at-180, 800, 820, at-180), at-100, at, 900, 1000))
++    write(tmp_path, at+100_000)
++    result = audit(tmp_path)
++    assert result['valid_sample_count'] == 3 and result['duplicate_count'] == 1
++    assert result['max_remaining_seconds'] == 200
++    assert result['v2_distinct_times'] == 1 and result['v2_max_local_spacing_seconds'] == 300
++    assert result['intervals'][0]['v2_max_local_spacing_seconds'] == 300
++    project = Path(__file__).parents[2]
++    parts = [project/'ai_tuner/monitor/observation_clock.py',
++             project/'scripts/risk_evidence_observation_report.py',
++             project/'scripts/audit_classic_sampling_gaps.py']
++    code = "\n".join(p.read_text().split("if __name__ == '__main__':")[0] for p in parts)
++    code += f"\nprint(json.dumps(audit_gaps({str(tmp_path)!r}, {[GAP]!r}, **{IDENTITY!r})))"
++    out = subprocess.check_output([sys.executable, '-I', '-'], input=code, cwd=tmp_path, text=True)
++    assert json.loads(out) == result
++    out = subprocess.check_output([sys.executable, '-I', str(parts[1]), '--state-dir', str(tmp_path),
++        '--start-ms', str(GAP['start_ms']), '--end-ms', str(GAP['end_ms']), '--minimum-hours', '24'],
++        cwd=tmp_path, text=True)
++    report = json.loads(out)
++    assert report['v1_sample_count'] == 3 and report['v2_sample_count'] == 1
++    assert report['v2_max_local_spacing_seconds'] == 300 and not report['financial_evidence_verified']

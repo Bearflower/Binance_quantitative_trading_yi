@@ -229,3 +229,29 @@ async def test_newer_authorized_parent_clock_denial_keeps_exact_locked_gate_meta
     assert datetime.fromisoformat(context['checked_at'])>=new_at
     assert context['hrs_symbols'] is None
     assert r.store.reservation_audit is None
+
+
+@pytest.mark.asyncio
+async def test_hrs_small_lot_reservation_is_durable_and_revision_bound(runtime):
+    """小额单真实走回撤父证据、风险评估器和原有提交门禁。"""
+    from strategies.hrs.risk_budget import assess_entry
+    r = runtime
+    decision = assess_entry(allocation=D('52.36'), entry_price=D('.24'), stop_price=D('.235'),
+        direction='long', existing_open_risk=D(0), leverage=D(2), remaining_margin=D('3.6'),
+        qty_step=D(1), min_qty=D(1), min_notional=D(5), fee_rate=D('.0005'),
+        pressure_slippage=D('.02'), take_profit_prices=(D('.28'),D('.32')), drawdown_risk_limit=D(300))
+    assert decision.allowed and decision.quantity == D(30) and decision.exit_ratios == (D(1),D(0))
+    sized = SizedEntry(D(30),D(30),D('.24'),D(2),D('3.6'),decision.worst_loss,
+                       decision.worst_loss,decision.exit_ratios)
+    geometry = dict(hrs_risk_budget_version=decision.budget_version, exit_ratios=['1','0'],
+                    hrs_budget_inputs=decision.budget_inputs, hrs_budget_decision=asdict(decision),
+                    hrs_budget_source='hrs_live_assessor_v1')
+    cid = await r.store.reserve('hrs','A','signal-1',sized,1,r.snapshot,geometry=geometry)
+    async with r.store.submitting('hrs',cid) as row:
+        assert row['symbol'] == 'A'
+        assert row['quantity'] == D(30)
+        assert json.loads(row['geometry'])['exit_ratios'] == ['1','0']
+    assert await r.admin.fetchval('SELECT state FROM trading.entry_risk_reservation WHERE client_order_id=$1',
+                                  cid) == 'submitting'
+    with pytest.raises(EntryDenied):
+        await r.store.reserve('hrs','B','signal-2',sized,2,r.snapshot,geometry=geometry)

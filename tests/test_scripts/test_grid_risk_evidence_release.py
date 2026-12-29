@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,27 @@ def load(name, filename):
     return module
 
 
-def test_plan_is_exact_single_ai_tuner_scope_and_hashes_are_real():
+@pytest.fixture
+def reviewed_source(tmp_path):
+    # A historical image overlay must only accept the original reviewed sources.
+    revision = '7cd8e231d099700de825b9c46d0018d3ad835df6'
+    root = tmp_path / 'reviewed'
+    for path in FILES:
+        data = subprocess.check_output(['git', '--no-lazy-fetch', 'show', f'{revision}:{path}'], cwd=ROOT)
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(data)
+    return root
+
+
+def test_changed_adapter_cannot_enter_historical_release(reviewed_source, tmp_path):
+    prepare = load('grid_risk_evidence_drift', 'prepare.py')
+    (reviewed_source / 'ai_tuner/adapters/grid_adapter.py').write_bytes(b'# drift')
+    with pytest.raises(ValueError, match='source drift'):
+        prepare.prepare(reviewed_source, tmp_path, PLAN, {})
+    assert not (tmp_path / 'ai-tuner').exists()
+
+
+def test_plan_is_exact_single_ai_tuner_scope_and_hashes_are_real(reviewed_source):
     assert PLAN['services'][0]['name'] == 'ai-tuner'
     assert PLAN['services'][0]['container'] == 'ai-tuner'
     assert PLAN['services'][0]['base_image'] == (
@@ -51,13 +72,13 @@ def test_plan_is_exact_single_ai_tuner_scope_and_hashes_are_real():
     assert PLAN['permission_manifest_sha256'] == hashlib.sha256(
         (ROOT / 'database/postgres/permissions.json').read_bytes()).hexdigest()
     assert set(PLAN['services'][0]['files']) == FILES
-    assert {path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for path in FILES} == NEW
+    assert {path: hashlib.sha256((reviewed_source / path).read_bytes()).hexdigest() for path in FILES} == NEW
 
 
-def test_prepare_emits_predecessor_guards_and_ci_version(tmp_path):
+def test_prepare_emits_predecessor_guards_and_ci_version(tmp_path, reviewed_source):
     prepare = load('grid_risk_evidence_prepare', 'prepare.py')
     env = dict(GITHUB_RUN_NUMBER='123', GITHUB_RUN_ATTEMPT='2', GITHUB_RUN_ID='456', GITHUB_SHA='a' * 40)
-    prepare.prepare(ROOT, tmp_path, PLAN, env)
+    prepare.prepare(reviewed_source, tmp_path, PLAN, env)
     folder = tmp_path / 'ai-tuner'
     dockerfile = (folder / 'Dockerfile').read_text()
     assert dockerfile.splitlines()[0] == 'FROM ' + PLAN['services'][0]['base_image']

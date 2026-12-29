@@ -99,6 +99,17 @@ class ReadOnlyBinanceClient(BinanceClient):
             idempotency_key=idempotency_key, idempotent=idempotent,
         )
 
+    _trade_lookup_exempt = False
+
+    def _egress_lane(self, name):
+        return 'background'
+
+    async def _request_once(self, method, endpoint, params=None, signed=True):
+        """网格等适配器会直接调用单次传输，同样必须执行只读约束。"""
+        if (method or "").upper() != "GET":
+            raise ReadOnlyViolationError(method, endpoint, instance_id=self.instance_id)
+        return await super()._request_once(method, endpoint, params, signed)
+
     # --- 6 个公开写方法显式覆写：在调用处直接失败 ---
 
     async def place_order(self, *args, symbol: str = "", **kwargs) -> Dict:

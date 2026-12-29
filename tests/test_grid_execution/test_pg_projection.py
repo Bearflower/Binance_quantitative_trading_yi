@@ -222,3 +222,71 @@ async def test_stop_child_reaches_notice_pg_and_dashboard_once(tmp_path):
     assert Decimal(snapshot['net_qty']) == 0
     worker.close()
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_paused_pair_full_reason_survives_failed_batch_retry(tmp_path):
+    from strategies.grid.execution.fills import FillCoordinator
+    journal=tmp_path/'journal'
+    notices=tmp_path/'notices'
+    migrate(journal)
+    store=DecisionStore(journal)
+    epoch=store.create_epoch('signal')
+    source='eg-'+'s'*24
+    store.prepare_order(epoch,1,'ENTRY','BUY',Decimal('1950'),Decimal('.02'),source)
+    store.record_order(source,'1','FILLED',Decimal('.02'))
+    store.record_fill(source,'1','1',Decimal('.02'),Decimal('1950'))
+    store.set_engine_state('PAUSED')
+    pair=FillCoordinator(store).prepare_reverse(
+        source,tuple(map(Decimal,('1900','1950','2000'))),Decimal('.001'),Decimal('.001'),Decimal('5'),
+        max_quantity=Decimal('.0119'),reduce_only=True)
+    store.close()
+    conn=sqlite3.connect(notices)
+    conn.execute('CREATE TABLE fact(order_id,trade_id,created_at_ms)')
+    conn.close()
+    pg=RecordingPg()
+    projection=GridPgProjector(journal,notices,'grid_classic',AsyncMock(),pg)
+    write=pg.execute
+    async def old_schema(sql,*args):
+        if args[-1] and len(args[-1])>20:
+            raise ValueError('varchar(20)')
+        return await write(sql,*args)
+    pg.execute=old_schema
+    with pytest.raises(ValueError,match='varchar'):
+        await projection.run_once()
+    assert not projection._projected
+    pg.rows.clear()
+    pg.execute=write
+    assert await projection.run_once()==(2,0)
+    reason=pg.rows[('grid_classic',pair.client_order_id)][-1]
+    assert reason=='grid_pause_reduce_only;source='+source and len(reason)==57
+    assert await projection.run_once()==(2,0)
+    assert len(pg.rows)==2
+
+
+def test_trade_record_schema_never_truncates_source():
+    from pathlib import Path
+    root=Path(__file__).resolve().parents[2]
+    sql=root/'database/postgres/init-scripts'
+    assert 'close_reason TEXT' in (sql/'03-create-trade-records.sql').read_text()
+    assert 'ADD COLUMN IF NOT EXISTS close_reason TEXT' in (root/'shared/trade_logger.py').read_text()
+    migration=(sql/'20-grid-close-reason.sql').read_text()
+    assert 'ACCESS EXCLUSIVE MODE NOWAIT' in migration
+    assert 'ALTER COLUMN close_reason TYPE text' in migration
+    assert 'SET LOCAL lock_timeout' in migration
+    assert 'SET LOCAL statement_timeout' in migration
+
+
+@pytest.mark.asyncio
+async def test_projector_quota_delay_does_not_write_success_or_add_poll_interval(tmp_path):
+    from strategies.grid.execution import pg_projection as module
+    from unittest.mock import MagicMock
+    import asyncio
+    projector=MagicMock()
+    projector.run_once=AsyncMock(side_effect=[module.GridObserverDeferred('budget'),asyncio.CancelledError()])
+    sleep=AsyncMock()
+    heartbeat=tmp_path/'hb'
+    with pytest.raises(asyncio.CancelledError):
+        await module.poll_projection(projector,MagicMock(),heartbeat,sleep)
+    sleep.assert_awaited_once_with(71)
+    assert not heartbeat.exists()

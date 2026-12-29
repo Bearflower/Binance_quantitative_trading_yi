@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -33,7 +34,27 @@ def load(name, filename):
     return module
 
 
-def test_plan_is_exact_single_executor_scope_and_hashes_are_real():
+@pytest.fixture
+def reviewed_source(tmp_path):
+    # 用不可变提交验证原始发布，工作树可能已包含后续网格保护修复。
+    revision = '1a7ee32dd5e6c048c411b4649cd795e3e37f0b1f'
+    root = tmp_path / 'reviewed'
+    for path in FILES:
+        data = subprocess.check_output(['git', '--no-lazy-fetch', 'show', f'{revision}:{path}'], cwd=ROOT)
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(data)
+    return root
+
+
+def test_prepare_rejects_drift_before_creating_layer(reviewed_source, tmp_path):
+    prepare = load('grid_executor_prepare_drift', 'prepare.py')
+    (reviewed_source / 'strategies/grid/execution/main.py').write_bytes(b'# drift')
+    with pytest.raises(ValueError, match='source drift'):
+        prepare.prepare(reviewed_source, tmp_path, PLAN, {})
+    assert not (tmp_path / 'grid').exists()
+
+
+def test_plan_is_exact_single_executor_scope_and_hashes_are_real(reviewed_source):
     assert PLAN['services'][0]['name'] == 'grid'
     assert PLAN['services'][0]['container'] == 'trading_system-grid-executor'
     assert PLAN['services'][0]['base_image'] == (
@@ -42,13 +63,13 @@ def test_plan_is_exact_single_executor_scope_and_hashes_are_real():
     assert PLAN['permission_manifest_sha256'] == hashlib.sha256(
         (ROOT / 'database/postgres/permissions.json').read_bytes()).hexdigest()
     assert set(PLAN['services'][0]['files']) == FILES
-    assert {path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for path in FILES} == NEW
+    assert {path: hashlib.sha256((reviewed_source / path).read_bytes()).hexdigest() for path in FILES} == NEW
 
 
-def test_prepare_emits_predecessor_guards_and_ci_version(tmp_path):
+def test_prepare_emits_predecessor_guards_and_ci_version(tmp_path, reviewed_source):
     prepare = load('grid_executor_prepare', 'prepare.py')
     env = dict(GITHUB_RUN_NUMBER='7', GITHUB_RUN_ATTEMPT='3', GITHUB_RUN_ID='999', GITHUB_SHA='b' * 40)
-    prepare.prepare(ROOT, tmp_path, PLAN, env)
+    prepare.prepare(reviewed_source, tmp_path, PLAN, env)
     folder = tmp_path / 'grid'
     dockerfile = (folder / 'Dockerfile').read_text()
     assert dockerfile.splitlines()[0] == 'FROM ' + PLAN['services'][0]['base_image']

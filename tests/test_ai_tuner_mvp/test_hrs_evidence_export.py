@@ -874,3 +874,100 @@ async def test_archived_inventory_projection_scope_is_bound_to_sealed_portal_ide
     tables=json.loads((path/'hrs_state_tables.json').read_text())
     with pytest.raises(DataBlocked,match='funding_inventory_scope'):
         run_replay(changed,HrsAdapter(lambda at:tables),broker())
+
+
+class _PublicRows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def transaction(self, **kwargs):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+    async def fetchval(self, *args):
+        return None
+
+    async def fetch(self, query, *args):
+        return self.rows if 'FROM hrs.hrs_decision_evidence' in query else []
+
+    async def fetchrow(self, query, *args):
+        rows = await self.fetch(query)
+        return dict(expected_count=len(rows), first_event=AT, last_event=AT)
+
+    async def cursor(self, query, *args, **options):
+        for row in await self.fetch(query):
+            yield row
+
+
+def _public_fixture(as_text):
+    from strategies.hrs.decision_capture import compact_public_payload
+    payload = dict(path='/fapi/v1/klines', params={}, response=['行情'] * 850)
+    raw = canonical_payload(payload)[0]
+    compact = compact_public_payload(raw)
+    assert compact != raw
+    before = envelope('a', 'public_market_response', payload, AT)
+    after = envelope('b', 'public_market_response', payload, AT)
+    if as_text:
+        before['payload'] = after['payload'] = raw
+    return [before, after], [before, dict(after, payload=compact if as_text else json.loads(compact))]
+
+
+@pytest.mark.parametrize('as_text', [True, False])
+@pytest.mark.parametrize('archive', [True, False])
+async def test_compact_mixed_sources_match_legacy(tmp_path, as_text, archive):
+    from ai_tuner.hrs_evidence_export import read_evidence_sources
+    from ai_tuner.replay.hrs_evidence_archive import EvidenceArchive
+    plain, mixed = _public_fixture(as_text)
+    async def read(rows, root):
+        return await read_evidence_sources(_PublicRows(rows), 'test', window_start=AT,
+            as_of=AT+timedelta(hours=1), archive_root=tmp_path/root if archive else None)
+    expected = await read(plain, 'legacy')
+    actual = await read(mixed, 'mixed')
+    if archive:
+        assert actual['evidence_archive']['manifest_sha256'] == expected['evidence_archive']['manifest_sha256']
+        with EvidenceArchive.open(actual['evidence_archive']['path']) as opened:
+            assert len(list(opened.iter_records('decision_evidence'))) == 2
+    else:
+        assert actual == expected
+    mixed[1]['payload_sha256'] = '0' * 64
+    from ai_tuner.replay.models import DataBlocked
+    with pytest.raises(DataBlocked):
+        await read(mixed, 'bad')
+    # 归档器可能保留未封存的工作目录，失败时不得发布清单。
+    from ai_tuner.replay.hrs_evidence_archive import INVENTORY_NAME
+    assert not (tmp_path/'bad'/INVENTORY_NAME).exists()
+
+
+@pytest.mark.parametrize('as_text', [True, False])
+async def test_compact_enforces_remaining_budget_before_expansion(monkeypatch, as_text):
+    import bz2
+    from ai_tuner import hrs_evidence_export as export
+    plain, mixed = _public_fixture(as_text)
+    size = len(canonical_payload(plain[:1])[0].encode())
+    monkeypatch.setattr(export, 'MAX_BYTES', size + 1000)
+    monkeypatch.setattr(bz2, 'BZ2Decompressor', lambda: pytest.fail('本行已超出剩余预算'))
+    with pytest.raises(export.DataBlocked, match='source_byte_limit'):
+        await export.read_evidence_sources(_PublicRows(mixed), 'test', window_start=AT,
+                                           as_of=AT+timedelta(hours=1))
+
+
+@pytest.mark.asyncio
+async def test_compacted_hrs_history_requires_full_restore():
+    from ai_tuner.hrs_evidence_export import DataBlocked, read_evidence_sources
+
+    class Compacted(_PublicRows):
+        async def fetchval(self, query, *args):
+            return True if 'obj_description' in query else None
+
+        async def fetch(self, *args):
+            pytest.fail('incomplete replay must stop before loading evidence')
+
+    with pytest.raises(DataBlocked) as blocked:
+        await read_evidence_sources(Compacted([]), 'test', window_start=AT,
+                                    as_of=AT+timedelta(hours=3))
+    assert 'hrs_full_archive_required' in str(blocked.value)

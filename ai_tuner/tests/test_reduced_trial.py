@@ -776,3 +776,47 @@ def test_classic_compatibility_retains_actual_entry_protocol_gap():
     assert result['status'] == 'BLOCKED_DATA'
     assert result['reasons'] == ['entry_activity_unverified']
     assert result['entry_activity_reasons'] == ['missing_protocol_cutover']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('pressure', [True,False])
+async def test_daily_cursor_stream_never_truncates_or_falls_back(monkeypatch, pressure):
+    from ai_tuner.monitor import reduced_trial as trial, history_process
+    from shared.accounting import report_reader as reader
+    seen=[]
+    class Conn:
+        async def fetch(self, query,*args):
+            assert 'execution_fact_cursor' not in query
+            return []
+        async def cursor(self,query,*args,prefetch):
+            assert query==reader._CURSOR_SQL and prefetch<=512
+            for i in range(1050):
+                seen.append(i)
+                yield dict(account_id='default',source='fapi/income',
+                           window_start_ms=i,covered_until_ms=i+1,
+                           income_type='COMMISSION',symbol=None,
+                           request_status='ok',page_complete=i!=400)
+    monkeypatch.setattr(history_process,'_pressure',lambda *a:pressure and len(seen)>500)
+    db=trial._DailySnapshotDB(Conn())
+    if pressure:
+        with pytest.raises(trial.TrialMemoryPressure):
+            await reader.read_monthly_economic_report(db,'default',1,1050)
+        assert len(seen)<1050
+    else:
+        rows=await db.fetch_report_cursors(reader._CURSOR_SQL,'default',1,1050)
+        for _ in range(2):
+            assert [r['window_start_ms'] for r in rows]==list(range(1050))
+            assert rows[400].get('page_complete') is False
+
+
+@pytest.mark.asyncio
+async def test_income_pressure_stops_further_trial_readers():
+    from ai_tuner.monitor import reduced_trial as trial
+    from unittest.mock import AsyncMock
+    later=AsyncMock()
+    income=AsyncMock(side_effect=trial.TrialMemoryPressure('income_cursors'))
+    with pytest.raises(trial.TrialMemoryPressure):
+        await collect_snapshot(AsyncMock(), None, 'default','btc_eth_aggressive',
+                               *daily_window(NOW), income_reader=income,
+                               protective_exit_reader=later,activity_reader=later)
+    later.assert_not_awaited()

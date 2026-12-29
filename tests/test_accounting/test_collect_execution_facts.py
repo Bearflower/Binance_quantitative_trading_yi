@@ -195,3 +195,90 @@ async def test_pending_rotation_gives_other_symbols_budget_after_permanent_failu
         exporter=Exporter();await collect_window(exporter,DB(),start,start+hour*3600000,pause_seconds=0)
         seen.update(s for s,left,right in exporter.fill_calls if left<start)
     assert seen=={'AUSDT','BUSDT','CUSDT'}
+
+
+@pytest.mark.asyncio
+async def test_monthly_writer_yields_between_streams(monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+    from scripts import collect_execution_facts as m
+    db = FakeDb()
+    held = []
+    entries = []
+    pauses = []
+
+    @asynccontextmanager
+    async def lease(database, account, *, wait_seconds):
+        assert database is db and account == 'default' and not held
+        held.append(account)
+        entries.append(account)
+        try:
+            yield
+        finally:
+            held.pop()
+
+    async def export(self, *args, **kwargs):
+        assert held and not self._cursor_store
+        self._cursor_store['stale'] = True
+        return SimpleNamespace(records=[], page_complete=True, errors=[])
+
+    async def pause(seconds):
+        pauses.append((seconds, bool(held)))
+
+    monkeypatch.setenv('EXECUTION_FACTS_DB_WRITE', 'true')
+    monkeypatch.setenv('TRADE_ACCOUNT_ID', 'default')
+    monkeypatch.setattr(m, 'collector_writer_lock', lease)
+    monkeypatch.setattr(m, '_maybe_open_sink', AsyncMock(return_value=(object(), db)))
+    monkeypatch.setattr(m, '_maybe_close_sink', AsyncMock())
+    monkeypatch.setattr(m, 'verify_collector_ledger', AsyncMock(return_value=None))
+    monkeypatch.setattr(m, 'account_cutover_ms', lambda _: None)
+    client = SimpleNamespace(use_unified_account=True, close=AsyncMock())
+    monkeypatch.setattr(m, '_build_client_from_env', lambda **kw: (client, 0))
+    monkeypatch.setattr(m.CollectorExporter, 'export_income', export)
+    monkeypatch.setattr(m.CollectorExporter, 'export_fills', export)
+    monkeypatch.setattr(m.asyncio, 'sleep', pause)
+    args = SimpleNamespace(start_ms=1000, end_ms=2000, account_id='default',
+                           pause_seconds=.5, page_limit=1000)
+    assert await m._run(args) == 0
+    assert len(entries) == len(pauses) > 1 and not held
+    assert set(pauses) == {(.5, False)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('operation', ['timeout', 'cancel'])
+async def test_monthly_writer_releases_only_after_export_stops(monkeypatch, operation):
+    import asyncio
+    from contextlib import asynccontextmanager
+    from scripts import collect_execution_facts as m
+
+    events = []
+    ready = asyncio.Event()
+
+    @asynccontextmanager
+    async def lease(*args, **kwargs):
+        events.append('locked')
+        try:
+            yield
+        finally:
+            events.append('released')
+
+    async def stalled(*args):
+        try:
+            ready.set()
+            await asyncio.Event().wait()
+        finally:
+            events.append('stopped')
+
+    monkeypatch.setattr(m, 'collector_writer_lock', lease)
+    monkeypatch.setattr(m.CollectorExporter, 'export_fills', stalled)
+    exporter = m.MonthlyCollectorExporter(writer_db=FakeDb(), account_id='default',
+                                          api_client=None)
+    if operation == 'timeout':
+        exporter.stream_timeout = .05
+    task = asyncio.create_task(exporter.export_fills('ETHUSDT', 1, 2))
+    await asyncio.wait_for(ready.wait(), 1)
+    if operation == 'cancel':
+        task.cancel()
+    with pytest.raises(asyncio.CancelledError if operation == 'cancel' else asyncio.TimeoutError):
+        await task
+    assert events == ['locked', 'stopped', 'released']

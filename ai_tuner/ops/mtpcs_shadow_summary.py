@@ -47,11 +47,14 @@ def summarize(rows, checked_at):
     overheat_decisions = Counter()
     overheat_blocked_returns = []
     incomplete = []
+    replayed = []
+    last_state = None
     day_hours = defaultdict(set)
     day_returns = defaultdict(list)
     daily = dict(date=yesterday.isoformat(), covered_hours=0, trend_candidates=0,
                  reversion_closed=0, alignment_passed=0, alignment_blocked=0, bands=[0, 0])
-    for stamp, _, payload in rows:
+    for stamp, row_state, payload in rows:
+        last_state = None
         at = datetime.fromisoformat(stamp)
         slots.append(at)
         day = at.replace(tzinfo=timezone.utc).astimezone(BEIJING).date()
@@ -59,6 +62,12 @@ def summarize(rows, checked_at):
         if len(records) != 10 or len({(r["variant"], r["symbol"]) for r in records}) != 10:
             incomplete.append(stamp)
             continue
+        if any(r.get("replay") is True for r in records):
+            if not all(r.get("replay") is True for r in records):
+                raise ValueError("同一小时回放标签不一致")
+            replayed.append(stamp)
+            continue
+        last_state = row_state
         complete_slots.append(at)
         day_hours[day].add(at)
         aggressive = [r for r in records if r["variant"] == VARIANTS[1]]
@@ -95,6 +104,8 @@ def summarize(rows, checked_at):
                     if day == yesterday:
                         daily["alignment_blocked"] += 1
             for arm, exit in record["exits"].items():
+                if exit.get("replay"):
+                    continue
                 # Both arms use the same set of complete hours from the study.
                 if arm in OVERHEAT_ARMS and (not study or variant != VARIANTS[1]):
                     continue
@@ -126,14 +137,15 @@ def summarize(rows, checked_at):
         }
     recent_days = {d for d, hours in day_hours.items()
                    if today - timedelta(days=7) <= d < today and len(hours) == 24}
-    state = json.loads(rows[-1][1])["positions"] if rows else {}
+    state = json.loads(last_state)["positions"] if last_state else {}
     arms = []
     for variant in VARIANTS:
         for arm in (*BASE_ARMS, *(("mean_reversion_aligned",) if variant == VARIANTS[1] else ())):
             pnl = returns[variant, arm]
             series = [x for x in pnl if math.isfinite(x)]
             current = [value for key, value in state.items()
-                       if key.startswith(variant + ":") and key.endswith(":" + arm)]
+                       if key.startswith(variant + ":") and key.endswith(":" + arm)
+                       and not any(v.get("replay") for v in value.values())]
             arms.append(dict(
                 variant=variant, arm=arm, candidates=candidates[variant, arm],
                 recent_closed=sum(len(day_returns[d, variant, arm]) for d in recent_days),
@@ -159,6 +171,7 @@ def summarize(rows, checked_at):
         checked_at_utc=checked_at.isoformat(), first_utc=slots[0].isoformat() if slots else None,
         last_utc=slots[-1].isoformat() if slots else None, expected_latest_utc=expected.isoformat(),
         hours=len(slots), missing_count=len(missing), missing_hours_utc=missing[-48:],
+        first_missing_utc=missing[0] if missing else None, replayed_hours=len(replayed),
         incomplete_hours_utc=incomplete, regimes=[(v, s, n) for (v, s), n in states.items()],
         trend_rejections=[(v, r, n) for (v, r), n in rejects.most_common()],
         arms=arms, alignment=dict(alignment),
@@ -168,8 +181,8 @@ def summarize(rows, checked_at):
 def main():
     ledger = Path(sys.argv[1]).resolve()
     with sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True) as conn:
-        rows = conn.execute("SELECT at, state, records FROM hours ORDER BY at").fetchall()
-    report = summarize(rows, datetime.now(timezone.utc))
+        rows = conn.execute("SELECT at, state, records FROM hours ORDER BY at")
+        report = summarize(rows, datetime.now(timezone.utc))
     print(json.dumps(report, ensure_ascii=False, allow_nan=False))
 
 

@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS trading.trade_records (
     executed_at TIMESTAMP NOT NULL DEFAULT NOW(),
     realized_pnl DECIMAL(20,8),
     pnl_source VARCHAR(32),
-    close_reason VARCHAR(20)
+    close_reason TEXT
 );
 
 -- 策略+日期联合索引（日报按策略按日期查询）

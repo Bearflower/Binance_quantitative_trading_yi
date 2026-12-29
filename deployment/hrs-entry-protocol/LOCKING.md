@@ -63,3 +63,9 @@ HRS receives the four equity modules; the acceptance reporter retains its own
 compatible helper versions. The host publisher must also be switched to the
 reviewed release bundle, while leaving its 30-second timer unchanged. Container
 rebuilds alone do not update that host process.
+
+## 2026-12-13 本地观察快照
+
+第一阶段在同一条 MVCC 语句中返回每个槽位、代次按事件时刻排序的最后一次存活记录，以及全部其他生命周期记录。事件时间相同时用 id 决定顺序。最大存活时刻足以回答最近何时存活、终止后是否有存活这两个问题。停机、缺失、来源拒绝、连续性缺口仍逐行读取。校验唯一哨兵、原始事件总数、非存活记录数、存活分组数与返回行身份，围栏内仍按原始总数检查迟交。健康或身份不合格后的首次恢复延长负证据到该健康点。随后可继续观察。
+
+第二阶段完整输入、每次调用对最近证书的重新验算和第三阶段提交前校验保持原样。第一阶段的投影不进入签发摘要。此改动减少传输和 Python 物化，数据库计数、分组和第二阶段历史校验仍有随历史增长的成本。

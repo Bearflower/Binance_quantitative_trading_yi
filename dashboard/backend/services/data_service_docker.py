@@ -20,7 +20,7 @@ from shared.readonly_client import ReadOnlyBinanceClient as BinanceClient
 from shared.binance_account_mode import verify_trading_mode
 from shared.accounting.collector_recovery import verify_collector_ledger, collector_flat_observation
 from shared.accounting.account_cutover import classic_cutover_ms
-from shared.accounting.equity_bridge import classic_daily_equity, classic_position_owner, money, read_anchors
+from shared.accounting.equity_bridge import classic_daily_equity, classic_position_owner, money, read_financial_anchors
 from shared.trade_logger import TradeLogger
 from shared.performance_metrics import annualized_sharpe, max_drawdown_ratio
 from shared.strategy_ids import PERFORMANCE_STRATEGY_IDS
@@ -1012,7 +1012,8 @@ class DataService(ExchangeLedgerDashboardMixin):
         pnl = f"{equity_float - period_start_equity:.2f}"
         if cut_date and start_date < cut_date:
             try:
-                pm_final, classic_open = await read_anchors(self._db_manager, cutover)
+                pm_final, classic_open = await read_financial_anchors(
+                    self._db_manager, cutover, purpose="dashboard_returns")
             except Exception:
                 return self._build_returns_unavailable(period, equity_str, "缺少已核对的账户切换权益锚点")
             payout = (float(pm_final) / period_start_equity * equity_float / float(classic_open) - 1) * 100
@@ -2760,8 +2761,10 @@ class DataService(ExchangeLedgerDashboardMixin):
         if not recent:
             return []
         try:
-            pm_final, classic_open = await read_anchors(self._db_manager, cutover)
-        except ValueError:
+            pm_final, classic_open = await read_financial_anchors(
+                self._db_manager, cutover, purpose="dashboard_history")
+        except Exception:
+            logger.warning("未能核验切换权益凭据，仅保留经典期净值")
             return recent
         return [dict(row, total_equity=money(row["total_equity"]) * classic_open / pm_final)
                 for row in pm] + list(recent)

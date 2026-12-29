@@ -16,6 +16,8 @@
 .env
 .env.local
 .secrets/
+.release-transactions/
+.deploy_tmp/
 .env.*.local
 *.pem
 *.key

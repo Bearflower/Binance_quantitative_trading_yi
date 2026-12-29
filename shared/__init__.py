@@ -6,22 +6,31 @@
 __version__ = "1.0.0"
 __author__ = "Trading System Team"
 
-from .binance_api import BinanceClient
-from .config_loader import load_strategy_config, deep_merge
-from .kline_service import KLineService
-from .notification import NotificationClient
-from .database import DatabaseManager
-from .indicators import TechnicalIndicators
-from .trade_logger import TradeLogger, TradeRecord
+from importlib import import_module
 
-__all__ = [
-    "BinanceClient",
-    "KLineService",
-    "NotificationClient",
-    "DatabaseManager",
-    "TechnicalIndicators",
-    "TradeLogger",
-    "TradeRecord",
-    "load_strategy_config",
-    "deep_merge",
-]
+# Lightweight workers should not initialize indicator or trading dependencies.
+_EXPORTS = {
+    "BinanceClient": "binance_api",
+    "KLineService": "kline_service",
+    "NotificationClient": "notification",
+    "DatabaseManager": "database",
+    "TechnicalIndicators": "indicators",
+    "TradeLogger": "trade_logger",
+    "TradeRecord": "trade_logger",
+    "load_strategy_config": "config_loader",
+    "deep_merge": "config_loader",
+}
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name):
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(import_module(f".{module}", __name__), name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))

@@ -238,7 +238,15 @@ class CapitalManager:
         Returns:
             (是否允许开仓, 拒绝原因；允许时原因为空串)
         """
+        if self.strategy_id == 'hrs':
+            from shared.live_portfolio import four_live
+            if four_live():
+                return False, "HRS 已退出实盘"
         if self.strategy_id in ('btc_eth', 'new_coin'):
+            from shared.live_portfolio import four_live
+            if four_live():
+                from shared.classic_entry_guard import remember
+                remember(self, None)
             # Entry-only overlay: never feed this smaller limit to holdings enforcement.
             from shared.entry_risk_policy import RiskPolicyStore, number
             try:
@@ -280,6 +288,8 @@ class CapitalManager:
             )
             return False, f"总持仓保证金超限({total:.2f}/{limit:.2f})"
 
+        if self.strategy_id in ('btc_eth', 'new_coin') and four_live():
+            remember(self, policy['revision'], limit - occupied_margin, new_margin)
         return True, ""
 
     async def enforce_existing_positions(
@@ -300,14 +310,25 @@ class CapitalManager:
         if not remaining:
             return True
         if self.db is not None and isinstance(self.strategy_id, str) and self.strategy_id:
+            started = time.monotonic()
+            trace = {'stage': 'allocation'}
+
+            def unavailable(error_type):
+                logger.error("存量持仓额度及保护来源不可验证，停止额度强平",
+                             strategy_id=self.strategy_id, stage=trace['stage'],
+                             error_type=error_type,
+                             elapsed_ms=round((time.monotonic() - started) * 1000))
+
             try:
                 limit, source = await asyncio.wait_for(
-                    self._fetch_existing_position_limit(),
+                    self._fetch_existing_position_limit(trace),
                     timeout=self._get_db_query_timeout(),
                 )
             except Exception as exc:
-                logger.error("存量持仓额度及保护来源不可验证，停止额度强平",
-                             strategy_id=self.strategy_id, error=str(exc))
+                unavailable(type(exc).__name__)
+                return False
+            if limit is None:
+                unavailable('MissingAllocation')
                 return False
         else:
             limit, source = await self.get_effective_margin_limit()
@@ -339,7 +360,7 @@ class CapitalManager:
             del remaining[symbol]
         return total <= limit + 1e-8
 
-    async def _fetch_existing_position_limit(self) -> Tuple[Optional[float], str]:
+    async def _fetch_existing_position_limit(self, trace=None) -> Tuple[Optional[float], str]:
         """Read the amount and its protection from one current allocation row.
 
         Receipt lookup intentionally uses the original approval hash. Revoking
@@ -355,6 +376,8 @@ class CapitalManager:
             "ORDER BY created_at DESC LIMIT 1", self._current_month())
         if not row:
             return None, SOURCE_NONE
+        if trace is not None:
+            trace['stage'] = 'approval'
         # Keep the immutable historical anchor even after a newer revocation.
         # A row stripped of all protection fields cannot masquerade as legacy.
         receipt = await self.db.fetch_one(
@@ -364,6 +387,8 @@ class CapitalManager:
         policy = validate_history_acceptance(receipt, 'default') if receipt else None
         if receipt is not None and policy is None:
             raise ValueError('holdings_allocation_historical_approval_invalid')
+        if trace is not None:
+            trace['stage'] = 'provenance'
         limits = await validate_allocation_chain(self.db, row, policy=policy)
         if self.strategy_id not in limits:
             raise ValueError('holdings_allocation_strategy_scope_invalid')
@@ -628,6 +653,10 @@ class CapitalManager:
         Returns:
             bool: True 表示可以开仓，False 表示总仓位超限
         """
+        if self.strategy_id == 'hrs':
+            from shared.live_portfolio import four_live
+            if four_live():
+                return False
         self._warn_deprecated("can_open_position")
         allocated = self.get_allocated_capital()
         if allocated is None:

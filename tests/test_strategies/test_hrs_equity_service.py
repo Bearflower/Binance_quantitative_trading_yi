@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 
 from strategies.hrs.equity_service import HrsEquityService
+from tests.test_strategies.hrs_collector_fixture import collect_through_observation
 
 DSN = os.environ.get('HRS_TEST_POSTGRES_DSN')
 pytestmark = pytest.mark.skipif(not DSN, reason='isolated PostgreSQL DSN required')
@@ -48,9 +49,8 @@ async def setup(monkeypatch):
         await c.execute('''CREATE TABLE IF NOT EXISTS trading.income_ingestion_attempt
             (attempt_id text PRIMARY KEY,account_id text,observations jsonb,state text DEFAULT 'pending',
              created_at timestamptz DEFAULT now(),finished_at timestamptz)''')
-        await c.execute('''CREATE TABLE IF NOT EXISTS trading.reviewed_income_attribution
-            (account_id text,income_type text,tran_id bigint,strategy text,symbol text,income numeric,
-             asset text,event_time_utc timestamptz,evidence jsonb,reviewed_by text)''')
+        reviewed = Path(__file__).resolve().parents[2]/'database/postgres/init-scripts/16-reviewed-income-attribution.sql'
+        await c.execute(reviewed.read_text().split('GRANT SELECT')[0])
         await c.execute('''CREATE TABLE IF NOT EXISTS public.capital_allocation
             (id serial PRIMARY KEY, month text,entries jsonb,status text,created_at timestamp)''')
         await c.execute('ALTER TABLE public.capital_allocation ADD COLUMN IF NOT EXISTS total_capital numeric')
@@ -1101,6 +1101,25 @@ async def test_accepted_history_preserves_persisted_known_loss_latch(setup,monke
 
 
 @pytest.mark.asyncio
+async def test_accepted_history_still_needs_independent_classic_cursor_before_fresh_tail(setup, monkeypatch):
+    service, account, pool, api, clock = setup
+    await _approve_history_for_existing_segment(setup, monkeypatch)
+    assert (await service.refresh())['allowed']
+    clock[0] += timedelta(hours=23, minutes=58)
+    api.get_income_history.reset_mock()
+    blocked = await service.refresh()
+    assert not blocked['ready'] and not blocked['allowed']
+    assert 'source_collection_incomplete' in blocked['reasons']
+    api.get_income_history.assert_not_awaited()
+    async with pool.acquire() as c:
+        assert not await c.fetchval(
+            "SELECT EXISTS(SELECT 1 FROM trading.execution_fact_cursor "
+            "WHERE account_id=$1 AND source='fapi/income')", account)
+    await collect_through_observation(service)
+    assert (await service.refresh())['allowed']
+
+
+@pytest.mark.asyncio
 async def test_current_collection_failure_still_denies_after_accepted_history(setup,monkeypatch):
     service, account, pool, api, clock=setup
     await _approve_history_for_existing_segment(setup,monkeypatch)
@@ -1161,6 +1180,7 @@ async def test_accepted_live_gap_with_second_entry_reconstructs_from_closed_mark
     assert (await service.refresh())['allowed']
     if scenario=='midnight':
         clock[0]+=timedelta(hours=23,minutes=58)
+        await collect_through_observation(service)
         before_entry=await service.refresh()
         assert before_entry['allowed'],before_entry
     first_at=clock[0]+timedelta(seconds=10)
@@ -1213,6 +1233,8 @@ async def test_accepted_live_gap_with_second_entry_reconstructs_from_closed_mark
         return funding_source_response(path)
     api._request.side_effect=request
     clock[0]+=timedelta(seconds=30)
+    if scenario=='midnight':
+        await collect_through_observation(service)
     parent=await service.refresh()
     assert parent['ready'] and parent['allowed'],parent
     parent_version=parent['ledger_version']
@@ -1245,6 +1267,8 @@ async def test_accepted_live_gap_with_second_entry_reconstructs_from_closed_mark
             snapshot['accepted_live_gap']['parent_ledger_version']-=1
         monkeypatch.setattr(service,'_prepare_accepted_live_gap',changed_parent)
     clock[0]+=timedelta(minutes=3,seconds=15)
+    if scenario in ('midnight', 'other_strategy'):
+        await collect_through_observation(service)
     result=await service.refresh()
     if scenario=='parent_changed':
         assert not result['ready'] and not result['allowed']
@@ -1311,6 +1335,7 @@ async def test_accepted_month_missing_continues_ledger_but_denies_entry(rollover
     async with pool.acquire() as c:
         await c.execute('UPDATE trading.strategy_risk_policy SET expires_at=$2 WHERE account_id=$1',account,boundary+timedelta(days=2))
     clock[0]=boundary-timedelta(seconds=30)
+    await collect_through_observation(service)
     before=await service.refresh()
     assert before['allowed'],before
     assert before['valid_until']==boundary
@@ -1359,6 +1384,7 @@ async def test_accepted_nonflat_month_rollover_samples_then_publishes(rollover_s
         await c.execute('UPDATE trading.strategy_risk_policy SET expires_at=$2 WHERE account_id=$1',account,boundary+timedelta(days=2))
         parent=await c.fetchrow('SELECT id,entries FROM public.capital_allocation WHERE id=$1',payload['allocation_anchor_id'])
     clock[0]=boundary-timedelta(seconds=60)
+    await collect_through_observation(service)
     first=await service.refresh();assert first['ready'],first
     opened=boundary-timedelta(seconds=45)
     trade=dict(symbol='BTCUSDT',id=811,orderId=811,side='BUY',qty='1',price='100',quoteQty='100',
@@ -1368,7 +1394,8 @@ async def test_accepted_nonflat_month_rollover_samples_then_publishes(rollover_s
             account,opened.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None))
         schedule_id=uuid.uuid4();service._test_schedule_ids.append(schedule_id)
         await c.execute("INSERT INTO public.ai_tuner_funding_schedule_observations(attempt_id,symbol,source_time,received_at,next_funding_time,funding_interval_hours,payload_hash,raw_payload) VALUES($1,'BTCUSDT',$2,$2,$3,8,'test','{}')",schedule_id,opened,opened+timedelta(hours=8))
-    api.get_user_trades.return_value=[trade]
+    api.get_user_trades.side_effect=lambda symbol,**kw: [trade] if (
+        symbol==trade['symbol'] and kw['start_time']<=trade['time']<=kw['end_time']) else []
     inventory=[dict(symbol='BTCUSDT',positionAmt='1',entryPrice='100',positionSide='BOTH')]
     api.get_position.return_value=inventory;api.get_um_account_positions.return_value=inventory
     service.position_manager.get_all_positions=lambda:{'BTCUSDT':dict(direction='long',remaining_quantity='1',position_id='month-held')}
@@ -1383,6 +1410,8 @@ async def test_accepted_nonflat_month_rollover_samples_then_publishes(rollover_s
     api._request.side_effect=response
     for instant in (boundary-timedelta(seconds=30),boundary,boundary+timedelta(seconds=60)):
         clock[0]=instant
+        if instant < boundary:
+            await collect_through_observation(service)
         result=await service.refresh()
         assert result['ready'],result
         if instant>=boundary:

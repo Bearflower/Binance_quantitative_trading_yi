@@ -72,7 +72,7 @@ async def setup_risk_pool():
 
 
 @pytest.mark.asyncio
-async def test_hrs_small_lot_reservation_is_durable_and_revision_bound():
+async def test_hrs_small_lot_without_drawdown_evidence_is_rejected():
     pool = await setup_risk_pool()
     try:
         admin = await asyncpg.connect(DSN)
@@ -95,18 +95,10 @@ async def test_hrs_small_lot_reservation_is_durable_and_revision_bound():
                            D('.5'), D('.5'), (D(1), D(0)))
         async def snapshot():
             return D(0), D(1000), D('26.18'), set(), 3
-        cid = await store.reserve('hrs', 'ONUSDT', 'signal-1', sized, 3,
-                                  snapshot, geometry={'exit_ratios':['1','0']})
-        async with store.submitting('hrs', cid) as row:
-            assert row['symbol'] == 'ONUSDT'
-            assert row['quantity'] == D(30)
-            assert json.loads(row['geometry'])['exit_ratios'] == ['1','0']
-        async with pool.acquire() as conn:
-            assert await conn.fetchval(
-                'SELECT state FROM trading.entry_risk_reservation WHERE client_order_id=$1',
-                cid) == 'submitting'
-        with pytest.raises(EntryDenied):
-            await store.reserve('hrs', 'ONUSDT', 'signal-2', sized, 2, snapshot)
+        with pytest.raises(EntryDenied) as caught:
+            await store.reserve('hrs', 'ONUSDT', 'signal-1', sized, 3,
+                                snapshot, geometry={'exit_ratios':['1','0']})
+        assert caught.value.reason_code == 'hrs_budget_evidence_invalid'
     finally:
         await pool.close()
 
@@ -460,3 +452,59 @@ async def test_policy_expiry_while_waiting_account_lock_rejects_submission():
         with pytest.raises(EntryDenied,match='expired'):
             await task
     finally:await admin.close();await pool.close()
+
+
+@pytest.mark.asyncio
+async def test_four_policy_uses_latest_point_and_receipt(monkeypatch):
+    """Use the real SQL and the same receipt parser used by the collector."""
+    from runpy import run_path
+    from shared.accounting.history_tolerance import acceptance_digest
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS','1795582464000')
+    monkeypatch.setenv('TRADE_ACCOUNT_ID','default')
+    pool = await setup_risk_pool()
+    admin = await asyncpg.connect(DSN)
+    tx = admin.transaction()
+    await tx.start()
+    try:
+        async with admin.transaction():
+            await admin.execute("""CREATE TABLE IF NOT EXISTS trading.account_risk_breach(account_id text);
+            CREATE TABLE IF NOT EXISTS trading.historical_risk_acceptance(account_id text,revision bigint,payload jsonb,receipt_sha256 text);
+            CREATE TABLE IF NOT EXISTS trading.classic_account_risk_point(account_id text,policy_revision bigint,sample_time_ms bigint,payload jsonb);
+            GRANT SELECT ON trading.historical_risk_acceptance,trading.classic_account_risk_point,trading.account_risk_breach TO risk_runtime""")
+        history=run_path(str(Path(__file__).parents[1]/'test_accounting/test_history_tolerance.py'))['payload']()
+        history['automatic_allocation']=False
+        sha=acceptance_digest(history)
+        store=RiskPolicyStore(SimpleNamespace(pool=pool),'default')
+        conn=admin
+        async with conn.transaction():
+                # Only the test database uses a fixed observation time.
+                from shared import classic_entry_guard as guard
+                monkeypatch.setattr(guard,'LATEST',guard.LATEST.replace('clock_timestamp() AS checked_at',
+                         "'2026-11-27 08:01:00+00'::timestamptz AS checked_at"))
+                stamp=1795766460000
+                await admin.execute("INSERT INTO trading.historical_risk_acceptance VALUES('default',1,$1::jsonb,$2)",json.dumps(history),sha)
+                point=dict(account_id='default',account_mode='classic',policy_revision=1,
+                           status='VERIFIED_WITH_ACCEPTED_HISTORY',as_of_ms=stamp,
+                           method=history['classic_risk_method'],acceptance_sha256=sha,
+                           baseline=dict(uid_sha256='a'*64),observation=dict(uid_sha256='a'*64),
+                           financial_evidence_verified=True,known_breach=None,reasons=[],
+                           limit_ratio='0.05',max_drawdown_ratio='0.01',
+                           income_attribution=dict(ready=True,status='VERIFIED',account_id='default',
+                               receipt_sha256=sha,pending=[],rejected=[],coverage_end_ms=stamp))
+                put="INSERT INTO trading.classic_account_risk_point VALUES('default',1,$1,$2::jsonb)"
+                await admin.execute(put,stamp-1,json.dumps(dict(point,as_of_ms=stamp-1,
+                                    income_attribution=dict(point['income_attribution'],coverage_end_ms=stamp-1))))
+                await admin.execute('SET LOCAL ROLE risk_runtime')
+                assert (await store.policy('btc_eth_aggressive',conn))['revision']==1
+                await admin.execute('RESET ROLE')
+                await admin.execute(put,stamp,json.dumps(dict(point,status='BLOCKED_DATA')))
+                with pytest.raises(EntryDenied,match='classic_entry_evidence_blocked'):
+                    await store.policy('btc_eth_aggressive',conn)
+                await admin.execute("INSERT INTO trading.classic_account_risk_point VALUES('default',2,$1,$2::jsonb)",stamp+1,json.dumps(point))
+                from shared.classic_entry_guard import LATEST
+                assert await conn.fetchrow(LATEST,'default','btc_eth_aggressive',1) is None
+    finally:
+        await tx.rollback()
+        await admin.close()
+        await pool.close()

@@ -10,13 +10,41 @@ from email.utils import parsedate_to_datetime
 from contextvars import ContextVar
 from collections import deque
 import aiohttp
+from urllib.parse import urlencode
+from yarl import URL
 from shared.binance_api import BinanceClient, BinanceAPIError
+from shared import egress_budget
 from .read_recovery import ExchangeReadUnavailable, QuotaDeferred
 from contextlib import contextmanager
 from shared.api_retry_config import get_api_retry
 from shared.utils import retry_on_failure
 from shared.binance_api import _NON_RETRYABLE_ERROR_CODES
 from shared.readonly_client import ReadOnlyBinanceClient, ReadOnlyViolationError
+
+
+_GRID_GET = ContextVar('grid_get_transport', default=None)
+
+
+class _GridRequest(aiohttp.ClientRequest):
+    async def send(self, connection):
+        # TCP setup and socket queueing can consume the whole signature window.
+        # Re-sign only an admitted GET, never retry or modify an order submission.
+        if self.method == 'GET':
+            scope = _GRID_GET.get()
+            if scope is None or self.url.origin() != scope[0]:
+                raise ValueError('grid GET origin changed')
+            if scope[1]:
+                pairs = list(self.url.query.items())
+                params = dict(pairs)
+                if len(params) != len(pairs) or not {'timestamp', 'signature'} <= params.keys():
+                    raise ValueError('invalid signed grid GET')
+                scope[3]['sent'] = time.monotonic()
+                params.pop('signature')
+                params['timestamp'] = int(time.time()*1000)
+                params['signature'] = scope[2](params)
+                self.url = URL(str(self.url.with_query(None))+'?'+urlencode(params), encoded=True)
+                self.original_url = self.url
+        return await super().send(connection)
 
 
 _HTTP_STATUS = ContextVar('grid_request_http_status', default=None)
@@ -225,10 +253,14 @@ class GridBinanceClient(BinanceClient):
             async def observed(session, context, params):
                 _HTTP_STATUS.set(params.response.status)
                 self.request_budget.observe(params.response.status, params.response.headers,ticket=_IP_TICKET.get())
+            async def reject_read_redirect(session, context, params):
+                if params.method == 'GET':
+                    raise ValueError('grid GET redirect rejected')
+            trace.on_request_redirect.append(reject_read_redirect)
             trace.on_request_end.append(observed)
             self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30),
                 headers={'X-MBX-APIKEY': self._api_key, 'Content-Type': 'application/json'},
-                trace_configs=[trace])
+                trace_configs=[trace], request_class=_GridRequest)
 
     def _transport_budget_guard(self, method, endpoint, params):
         priority=None if getattr(self,'observer_read_only',False) else _PRIORITY.get()
@@ -269,6 +301,17 @@ class GridBinanceClient(BinanceClient):
         if isinstance(result,DeferredResult):raise result.error
         return result
 
+    def _egress_lane(self, name):
+        if _PRIORITY.get() in ('safety','committed','protection'):
+            return 'protection'
+        return super()._egress_lane(name)
+
+    async def _admit_egress(self, endpoint, params):
+        try:
+            await super()._admit_egress(endpoint, params)
+        except egress_budget.Deferred as exc:
+            raise QuotaDeferred('shared_egress', endpoint=endpoint) from exc
+
     async def _request_once(self, method, endpoint, params=None, signed=True):
         observer=getattr(self,'observer_read_only',False)
         priority=None if observer else _PRIORITY.get()
@@ -293,7 +336,20 @@ class GridBinanceClient(BinanceClient):
         status_token=_HTTP_STATUS.set(None)
         ip_token=_IP_TICKET.set(ticket)
         try:
-            result=await super()._request_once(method,endpoint,params,signed)
+            timing = {}
+            scope = None
+            if method.upper() == 'GET':
+                base = self.base_url
+                if (not signed and self.use_unified_account and not endpoint.startswith('/papi/')
+                        and self._get_endpoint(endpoint) == endpoint):
+                    base = 'https://fapi.binance.com'
+                timing['start'] = time.monotonic()
+                scope = (URL(base).origin(), signed, self._generate_signature, timing)
+            token = _GRID_GET.set(scope)
+            try:
+                result=await super()._request_once(method,endpoint,params,signed)
+            finally:
+                _GRID_GET.reset(token)
             budget.complete(ticket)
             return result
         except QuotaDeferred:
@@ -305,9 +361,20 @@ class GridBinanceClient(BinanceClient):
             raise
         except Exception as exc:
             code=exc.code if isinstance(exc,BinanceAPIError) else None
+            if code == -1021 and 'sent' in timing:
+                logging.getLogger(__name__).warning(
+                    'grid signed GET -1021 before_send_ms=%d after_send_ms=%d',
+                    round(1000*(timing['sent']-timing['start'])),
+                    round(1000*(time.monotonic()-timing['sent'])))
             if code==-1003:
                 budget.hard_cooldown_until=max(budget.hard_cooldown_until,budget.clock()+60)
             status=getattr(exc,'status_code',None) or getattr(exc,'status',None) or _HTTP_STATUS.get()
+            if observer and method.upper() == 'GET' and status in (418, 429):
+                # The gateway can throttle without returning a Binance error
+                # code. Preserve longer Retry-After values from the HTTP hook.
+                headers = getattr(exc, 'headers', None) or {}
+                budget.observe(status, headers if hasattr(headers, 'items') else {})
+                raise GridObserverDeferred('observer HTTP quota exhausted') from None
             transient=(code in (-1003,-1001,-1007) or status in (418,429,500,502,503,504)
                        or isinstance(exc,(asyncio.TimeoutError,aiohttp.ClientConnectionError)))
             if method.upper()=='GET' and not observer and transient:

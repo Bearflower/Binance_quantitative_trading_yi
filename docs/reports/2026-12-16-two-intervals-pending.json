@@ -1,0 +1,33 @@
+{
+  "state": "PENDING_NOT_APPLIED",
+  "account_id": "default",
+  "parent_revision": 5,
+  "parent_receipt_sha256": "2f5cf44d8ab6bec727af3cffd95a339100e161ebc9a5e6c13c2c581f59638cdf",
+  "prior_intervals": 153,
+  "additional_intervals": [
+    {
+      "start_ms": 1797359230879,
+      "end_ms": 1797359659440
+    },
+    {
+      "start_ms": 1797360021010,
+      "end_ms": 1797360321102
+    }
+  ],
+  "scope_sha256": "1fbb4d0281543a3cb17d69c76393865fd68a8578b47431b30d57f17540a86b74",
+  "preview_patch": {
+    "revision": 6,
+    "approval_ref": "operator:2026-12-16:only-2-intervals:sha256:1fbb4d0281543a3cb17d69c76393865fd68a8578b47431b30d57f17540a86b74",
+    "effective_at": "2026-12-16T09:17:00.000+08:00"
+  },
+  "preview_receipt_sha256": "48bf4228d2af1a8433fdae27c67cf30ce6a5d2f02b01f69a81e42618ab0eabd0",
+  "preview_only": true,
+  "requires_new_source_and_parent_check": true,
+  "write_authorized": false,
+  "remaining_risk": "缺少同期可信时钟，仍可能漏测超过 5% 的回撤。仅同意两段容缺，未授权写入或上线。",
+  "proof_sha256": {
+    "exchange.json": "51dc2473c7b6062566f23148675c21bb9c378b68180e11f077f4a7ed4885ad7b",
+    "gaps.jsonl": "d0eccea2e222d139584736a18fb689a706854fe290b8bb0004fd815135f9d808",
+    "signed-091313.json": "b17af0aa50e87e22fc11f3908e1c94bc2a120e343e911f88e376aff62e25e155"
+  }
+}

@@ -23,6 +23,7 @@ from decimal import Decimal
 from shared.accounting.economic_ledger import INCOME_TYPES, INCOME_COMPONENTS
 import json
 import os
+from shared.hrs_equity_storage import equity_payload_sql
 from pathlib import Path
 import re
 import tempfile
@@ -1229,7 +1230,7 @@ async def _read_budget_sources(connection, financial, evidence, account_id, thro
         return []
     rows, retained = [], 0
     async for row in _bounded_source_rows(connection,
-        '''SELECT payload,evidence_sha256 FROM trading.hrs_equity_evidence
+        f'''SELECT {equity_payload_sql()},evidence_sha256 FROM trading.hrs_equity_evidence
         WHERE account_id=$1 AND evidence_sha256=ANY($2::text[]) AND available_at <= $3''',
         account_id,sorted(digests),through,columns=('evidence_sha256',)):
         retained += _source_payload_bytes(row)
@@ -1350,7 +1351,7 @@ async def build_report(db, *, as_of=None, account_id=None):
                     source_phase = 'equity_archive'
                     archive = None
                     async for candidate in _bounded_source_rows(connection,
-                        '''SELECT payload,evidence_sha256,available_at FROM trading.hrs_equity_evidence
+                        f'''SELECT {equity_payload_sql()},evidence_sha256,available_at FROM trading.hrs_equity_evidence
                         WHERE account_id=$1 AND as_of=$2 AND available_at <= $3 ORDER BY available_at DESC''',
                         account,through,now,columns=('evidence_sha256',),
                         order_by='report_source.available_at DESC'):
@@ -1478,6 +1479,9 @@ if __name__ == '__main__':
     parser.add_argument('--output', default=DEFAULT_OUTPUT)
     parser.add_argument('--interval', type=int, default=0, help='seconds; 0 writes once')
     args = parser.parse_args()
+    if args.interval:
+        from shared.live_portfolio import deny_retired_process
+        deny_retired_process()
     if args.interval < 0:
         parser.error('--interval must be nonnegative')
     asyncio.run(_main(args))

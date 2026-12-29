@@ -2,6 +2,9 @@
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+import asyncio
+import base64
+import bz2
 import hashlib
 import json
 import uuid
@@ -66,6 +69,102 @@ def canonical_payload(value):
     return payload, hashlib.sha256(payload.encode()).hexdigest()
 
 
+PUBLIC_REF = '__hrs_public_ref__'
+
+
+def public_storage():
+    mode = os.environ.get('HRS_PUBLIC_STORAGE', 'legacy')
+    if mode not in ('legacy', 'read', 'write'):
+        raise ValueError('unknown public evidence storage mode')
+    return mode
+
+
+PUBLIC_MARKER = '__hrs_public_bz2__'
+INVENTORY_MARKER = '__hrs_inventory_bz2__'
+_INVENTORY_MAX_BYTES = 1024 * 1024
+_PUBLIC_MIN_BYTES = 4096
+_PUBLIC_MAX_BYTES = 256 * 1024
+
+
+def compact_public_payload(encoded):
+    """只改变存储形式，调用者继续使用原文的摘要。"""
+    return _compact(encoded, PUBLIC_MARKER, _PUBLIC_MAX_BYTES, {})
+
+
+def _compact(encoded, marker, maximum, fields):
+    raw = encoded.encode()
+    size = len(raw)
+    if not _PUBLIC_MIN_BYTES <= size <= maximum:
+        return encoded
+    data = base64.b64encode(bz2.compress(raw, compresslevel=1)).decode('ascii')
+    wrapper = json.dumps({**fields, marker: dict(version=1, size=size, data=data)}, separators=(',', ':'))
+    return wrapper if len(wrapper) * 4 <= size * 3 else encoded
+
+
+def restore_public_payload(payload, digest, *, remaining=None):
+    """兼容两种 JSONB 驱动返回类型，旧记录保留原样。"""
+    value = json.loads(payload) if isinstance(payload, str) else payload
+    if not isinstance(value, dict) or PUBLIC_MARKER not in value:
+        return payload
+    if len(value) != 1:
+        raise ValueError('invalid_public_envelope')
+    return _restore(payload, digest, remaining, value[PUBLIC_MARKER], PUBLIC_MARKER, _PUBLIC_MAX_BYTES)
+
+
+def _complete_inventory(value):
+    return (value.get('version') == 'hrs_funding_inventory_v1' and value.get('status') == 'complete'
+            and isinstance(value.get('account_id'), str) and bool(value['account_id']))
+
+
+def restore_inventory_payload(payload, digest, *, remaining=None):
+    value = json.loads(payload) if isinstance(payload, str) else payload
+    if not isinstance(value, dict) or INVENTORY_MARKER not in value:
+        return payload
+    if set(value) != {'account_id', INVENTORY_MARKER}:
+        raise ValueError('invalid_inventory_envelope')
+    raw = _restore(payload, digest, remaining, value[INVENTORY_MARKER], INVENTORY_MARKER,
+                   _INVENTORY_MAX_BYTES)
+    restored = json.loads(raw) if isinstance(raw, str) else raw
+    if not _complete_inventory(restored) or value['account_id'] != restored['account_id']:
+        raise ValueError('inventory_account_or_status_mismatch')
+    return raw
+
+
+def _restore(payload, digest, remaining, body, marker, maximum):
+    if (not isinstance(body, dict) or set(body) != {'version', 'size', 'data'}
+            or type(body['version']) is not int or body['version'] != 1):
+        raise ValueError('invalid_public_envelope')
+    size, data = body['size'], body['data']
+    if (type(size) is not int or not _PUBLIC_MIN_BYTES <= size <= maximum
+            or not isinstance(data, str)):
+        raise ValueError('invalid_public_size')
+    # 必须先检查预算与输入长度，再分配解码缓冲区。多读一字节识别虚报长度。
+    if remaining is not None and size > remaining:
+        raise OverflowError('source_byte_limit')
+    header = json.dumps({marker: dict(version=1, size=size, data='')}, separators=(',', ':'))
+    if (len(header) + len(data)) * 4 > size * 3:
+        raise ValueError('invalid_public_size')
+    compressed = base64.b64decode(data, validate=True)
+    if base64.b64encode(compressed).decode('ascii') != data:
+        raise ValueError('invalid_public_base64')
+    if not compressed.startswith(b'BZh1'):
+        raise ValueError('invalid_public_stream')
+    stream = bz2.BZ2Decompressor()
+    try:
+        raw = stream.decompress(compressed, max_length=size + 1)
+    except OSError as exc:
+        raise ValueError('invalid_public_stream') from exc
+    if len(raw) != size or not stream.eof or stream.unused_data:
+        raise ValueError('invalid_public_stream')
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError('decision_payload_hash_mismatch')
+    text = raw.decode('utf-8')
+    restored = json.loads(text)
+    if not isinstance(restored, dict) or marker in restored or canonical_payload(restored)[0] != text:
+        raise ValueError('invalid_public_canonical_payload')
+    return text if isinstance(payload, str) else restored
+
+
 class DecisionRecorder:
     def __init__(self, db):
         self.db = db
@@ -88,12 +187,44 @@ class DecisionRecorder:
                     or available_at < as_of):
                 raise ValueError('invalid_evidence_envelope')
             encoded, digest = canonical_payload(payload)
+            shared_body = False
+            if kind == 'public_market_response' and encoded.startswith('{'):
+                # 即使停写新格式，也不能把用户原文误认成封套。
+                if PUBLIC_MARKER in encoded and PUBLIC_MARKER in json.loads(encoded):
+                    raise ValueError('reserved_public_marker')
+                if PUBLIC_REF in json.loads(encoded):
+                    raise ValueError('reserved_public_reference')
+                shared_body = public_storage() == 'write' and 4096 <= len(encoded.encode()) <= 1048576
+                if (not shared_body and os.getenv('HRS_COMPACT_PUBLIC_EVIDENCE') == '1'
+                        and _PUBLIC_MIN_BYTES <= len(encoded.encode()) <= _PUBLIC_MAX_BYTES):
+                    encoded = await asyncio.to_thread(compact_public_payload, encoded)
+            elif kind == 'funding_schedule_inventory' and encoded.startswith('{'):
+                if INVENTORY_MARKER in payload:
+                    raise ValueError('reserved_inventory_marker')
+                # The exporter filters by account in SQL before decoding.
+                if (os.getenv('HRS_COMPACT_FUNDING_INVENTORY') == '1'
+                        and _complete_inventory(payload)
+                        and _PUBLIC_MIN_BYTES <= len(encoded.encode()) <= _INVENTORY_MAX_BYTES):
+                    encoded = await asyncio.to_thread(_compact, encoded, INVENTORY_MARKER,
+                                                      _INVENTORY_MAX_BYTES, {'account_id': payload['account_id']})
             evidence_id = evidence_id or hashlib.sha256(
                 f'{run_id}|{kind}|{symbol}|{as_of.isoformat()}|{digest}'.encode()).hexdigest()
-            await self.db.execute('''INSERT INTO hrs.hrs_decision_evidence
-                (evidence_id,run_id,kind,symbol,event_time,available_at,payload_sha256,payload)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb) ON CONFLICT(evidence_id) DO NOTHING''',
-                evidence_id, run_id, kind, symbol, as_of, available_at, digest, encoded)
+            if shared_body:
+                # DO NOTHING yields no row for an existing body. The new event
+                # always uses the input digest, never the RETURNING row count.
+                await self.db.execute('''WITH body AS (
+                    INSERT INTO hrs.hrs_public_bodies(payload_sha256,body) VALUES($7,$8)
+                    ON CONFLICT(payload_sha256) DO NOTHING)
+                    INSERT INTO hrs.hrs_decision_evidence
+                    (evidence_id,run_id,kind,symbol,event_time,available_at,payload_sha256,payload,public_body_sha256)
+                    VALUES($1,$2,$3,$4,$5,$6,$7,'{"__hrs_public_ref__":1}'::jsonb,$7)
+                    ON CONFLICT(evidence_id) DO NOTHING''',
+                    evidence_id, run_id, kind, symbol, as_of, available_at, digest, encoded)
+            else:
+                await self.db.execute('''INSERT INTO hrs.hrs_decision_evidence
+                    (evidence_id,run_id,kind,symbol,event_time,available_at,payload_sha256,payload)
+                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb) ON CONFLICT(evidence_id) DO NOTHING''',
+                    evidence_id, run_id, kind, symbol, as_of, available_at, digest, encoded)
             stored = await self.db.fetch_all(
                 'SELECT run_id,kind,symbol,event_time,available_at,payload_sha256 FROM hrs.hrs_decision_evidence WHERE evidence_id=$1', evidence_id)
             if (len(stored) != 1 or stored[0]['payload_sha256'] != digest

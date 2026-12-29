@@ -14,6 +14,7 @@ from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP, ROUND_UP
 import hashlib
 import json
 import os
+from shared.hrs_equity_storage import equity_payload_sql
 from zoneinfo import ZoneInfo
 
 from .binance_api import symbol_is_confirmed_flat
@@ -498,6 +499,10 @@ class RiskPolicyStore:
             raise EntryDenied('risk policy database unavailable')
 
     async def policy(self, strategy, connection=None, *, submitting_client_id=None):
+        if strategy == 'hrs':
+            from shared.live_portfolio import four_live
+            if four_live():
+                raise EntryDenied('HRS retired', reason_code='hrs_retired')
         async def read(conn):
             row = await conn.fetchrow('''SELECT p.* FROM trading.strategy_risk_policy p
                 JOIN trading.strategy_risk_active a USING(account_id,strategy_id,revision)
@@ -505,6 +510,10 @@ class RiskPolicyStore:
                 AND p.effective_at <= clock_timestamp() AND p.expires_at > clock_timestamp()''', self.account,strategy)
             if not row:
                 raise EntryDenied('missing or expired risk policy')
+            from shared.live_portfolio import MAIN, four_live
+            if strategy in MAIN and four_live():
+                from shared.classic_entry_guard import check_point
+                await check_point(conn, self.account, strategy, row['revision'])
             from shared.equity_entry_gate import enforce_equity_gate, EquityGateDenied
             try:
                 await enforce_equity_gate(conn, strategy, self.account, row['revision'],
@@ -528,7 +537,7 @@ class RiskPolicyStore:
 
     async def _drawdown_on_connection(self, conn, *, fee_rate, pressure_slippage, exclude=None):
         """必须在实时账户围栏内调用；计划阶段只作保守预筛。"""
-        row=await conn.fetchrow('''SELECT g.*,clock_timestamp() AS checked_at,e.payload
+        row=await conn.fetchrow(f'''SELECT g.*,clock_timestamp() AS checked_at,{equity_payload_sql('e')}
             FROM trading.strategy_equity_gate g LEFT JOIN trading.hrs_equity_evidence e
             ON e.account_id=g.account_id AND e.evidence_sha256=g.evidence_sha256
             WHERE g.account_id=$1 AND g.strategy_id='hrs' ''',self.account)
@@ -585,6 +594,10 @@ class RiskPolicyStore:
 
     async def reserve(self, strategy, symbol, identity, sized, revision, snapshot, *, geometry=None):
         """Snapshot precedes lock; retained reservations cover concurrent submitted fills."""
+        if strategy == 'hrs':
+            from shared.live_portfolio import four_live
+            if four_live():
+                raise EntryDenied('HRS retired', reason_code='hrs_retired')
         self.reservation_audit = None
         client_id = 'risk_' + hashlib.sha256(f'{self.account}:{strategy}:{identity}'.encode()).hexdigest()[:30]
         # No pool connection is held while snapshot helpers perform DB/exchange reads.
@@ -632,7 +645,7 @@ class RiskPolicyStore:
                     raise EntryDenied('unsupported strategy slot scope',reason_code='entry_slot_scope_invalid')
                 if type(values.max_slots) is not int or not 1<=values.max_slots<=3:
                     raise EntryDenied('HRS slot limit must remain at most three',reason_code='hrs_slot_limit_invalid')
-                row=await conn.fetchrow('''SELECT g.*,clock_timestamp() AS checked_at,e.payload
+                row=await conn.fetchrow(f'''SELECT g.*,clock_timestamp() AS checked_at,{equity_payload_sql('e')}
                     FROM trading.strategy_equity_gate g LEFT JOIN trading.hrs_equity_evidence e
                     ON e.account_id=g.account_id AND e.evidence_sha256=g.evidence_sha256
                     WHERE g.account_id=$1 AND g.strategy_id='hrs' ''',self.account)
@@ -834,7 +847,7 @@ class RiskPolicyStore:
                 or not gate['as_of'] <= gate['checked_at'] < gate['valid_until']
                 or not timedelta(0) < gate['valid_until']-gate['as_of'] <= timedelta(seconds=120)):
             raise EntryDenied('HRS current equity parent changed',reason_code='hrs_budget_finance_parent_changed')
-        parent=await conn.fetchrow("""SELECT payload FROM trading.hrs_equity_evidence
+        parent=await conn.fetchrow(f"""SELECT {equity_payload_sql()} FROM trading.hrs_equity_evidence
             WHERE account_id=$1 AND evidence_sha256=$2""",self.account,context['evidence_sha256'])
         if not parent:
             raise EntryDenied('HRS immutable equity parent missing')
@@ -914,6 +927,10 @@ class RiskPolicyStore:
 
     @asynccontextmanager
     async def submitting(self, strategy, client_id, *, risk_decision=None):
+        if strategy == 'hrs':
+            from shared.live_portfolio import four_live
+            if four_live():
+                raise EntryDenied('HRS retired', reason_code='hrs_retired')
         # Persist submitting BEFORE network write; crash/timeout retains occupancy.
         early_error, row = None, None
         async with self.pool.acquire() as conn, conn.transaction():
@@ -1329,6 +1346,10 @@ async def activate_policies(pool,candidates,*,expected_revision,valid_hours):
     """
     if not candidates or valid_hours<=0 or valid_hours>24*31:
         raise EntryDenied('invalid activation validity')
+    from shared.live_portfolio import four_live
+    if four_live() and any(c['strategy_id'] == 'hrs' and (c.get('mode') != 'monitor_only' or c.get('allow_add') is not False)
+                           for c in candidates):
+        raise EntryDenied('HRS retired', reason_code='hrs_retired')
     accounts={c['account_id'] for c in candidates}
     if len(accounts)!=1 or len({c['strategy_id'] for c in candidates})!=len(candidates):
         raise EntryDenied('activation must contain unique strategies from one account')

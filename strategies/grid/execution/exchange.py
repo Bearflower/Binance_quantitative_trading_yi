@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any, Dict
 
 from shared.binance_api import BinanceClient, BinanceAPIError
+from shared.order_submission_authorization import OrderIdentity, execute_once
 from shared.readonly_client import ReadOnlyViolationError
 from .contracts import ExecutionSettings, subaccount_pm
 from .planner import ExchangeFilters
@@ -105,16 +106,16 @@ class GridExchange:
 
     async def _post_once(self, path: str, params: Dict[str, str], client_id: str,
                          algo: bool = False) -> Dict[str, Any]:
-        try:
-            return await self.client._request_once("POST", path, params, signed=True)
-        except (ReadOnlyViolationError,QuotaDeferred):
-            raise  # Known-unsent scheduling must not become an ambiguous POST.
-        except Exception as exc:
-            if (isinstance(exc, BinanceAPIError) and exc.code == -2022
+        identity = OrderIdentity(params["symbol"], client_id, algo)
+
+        async def recover(exc):
+            if isinstance(exc, (ReadOnlyViolationError, QuotaDeferred)):
+                raise exc
+            if (isinstance(exc, BinanceAPIError) and exc.code in (-2022, '-2022')
                     and not algo and params.get("type") == "LIMIT"
                     and params.get("reduceOnly") == "true"):
                 raise ReduceOnlyOrderRejected(client_id) from exc
-            if (isinstance(exc, BinanceAPIError) and exc.code == -5022
+            if (isinstance(exc, BinanceAPIError) and exc.code in (-5022, '-5022')
                     and not algo and params.get('type') == 'LIMIT'
                     and params.get('timeInForce') == 'GTX'):
                 raise MakerOrderRejected(client_id) from exc
@@ -128,14 +129,15 @@ class GridExchange:
                 try:
                     found = (await self.query_stop(client_id) if algo
                              else await self.query_order(client_id))
-                    identity = "clientAlgoId" if algo else "clientOrderId"
-                    if (isinstance(found, dict) and found.get(identity) == client_id
-                            and "code" not in found):
-                        return found
+                    if found is not None:
+                        return identity.validate(found, recovered=True)
                 except Exception:
                     pass
                 await asyncio.sleep(0.2)
             raise UnknownOrderResultError("unresolved order result for %s" % client_id) from exc
+
+        return await execute_once(
+            lambda: self.client._request_once("POST", path, params, signed=True), recover, identity)
 
     async def place_limit(self, side: str, qty: Decimal, price: Decimal,
                           client_id: str, *, reduce_only: bool = False) -> Dict[str, Any]:

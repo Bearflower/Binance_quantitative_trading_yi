@@ -104,3 +104,28 @@ async def test_actual_pm_equity_shape_and_nonpm_compatibility(account_info,allow
     with patch('shared.entry_risk_policy.RiskPolicyStore') as store:
         store.return_value.policy=AsyncMock(return_value={'mode':'capped','entry_ceiling':100,'ratio_cap':'.2'})
         assert (await obj.can_open_within_limit(90,10))[0] is allowed
+
+
+@pytest.mark.asyncio
+async def test_four_live_check_binds_only_approved_trade(monkeypatch):
+    from shared.classic_entry_guard import capped_order
+    from shared.position_baseline import check_entry_within_limit
+    from shared.order_submission_authorization import authorize_submission
+    from shared.entry_risk_policy import EntryDenied
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    mgr=manager()
+    strategy=NS(my_record_name='btc_eth',capital_mgr=mgr,_calc_current_total_margin=lambda:0)
+    signal=dict(entry_price=100,quantity=1,leverage=2,direction='LONG')
+    async def send(**params):
+        await authorize_submission('POST','/fapi/v1/order',dict(params,type='LIMIT'))
+        return 'sent'
+    with patch('shared.entry_risk_policy.RiskPolicyStore') as cls:
+        cls.return_value.policy=AsyncMock(return_value=dict(revision=6,mode='capped',
+            entry_ceiling='100',ratio_cap='.20'))
+        assert await check_entry_within_limit(strategy,'AAA',signal,1)
+        args=dict(side='BUY',quantity=1,price=100,order_type='LIMIT')
+        with pytest.raises(EntryDenied, match='intent_changed'):
+            await capped_order(mgr,'btc_eth',send,symbol='BBB',**args)
+        assert await check_entry_within_limit(strategy,'AAA',signal,1)
+        assert await capped_order(mgr,'btc_eth',send,symbol='AAA',**args)=='sent'
+        assert cls.return_value.policy.await_count==3

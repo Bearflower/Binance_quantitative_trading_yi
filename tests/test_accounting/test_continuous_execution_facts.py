@@ -361,3 +361,154 @@ async def test_symbol_discovery_uses_real_database_guard_and_all_native_sources(
             assert args[1].utcoffset().total_seconds()==0
         assert args[2]>args[1]
     assert await db.fetch_all(m._CURSOR_SQL,'default',1000)==[]
+
+
+def test_only_first_writer_contention_with_current_coverage_is_warning(tmp_path):
+    from ai_tuner.ops.inspection_log_severity import severity
+    m = module()
+    path = tmp_path / 'health.json'
+    m.write_health(path, dict(complete=True, observed_at_ms=200000, common_covered_until_ms=199000))
+    before = path.read_bytes()
+    for streak, now, expected in [(1, 201000, 'warning'), (2, 202000, 'error'),
+                                  (1, 291000, 'error'), (1, 199000, 'error')]:
+        report = m.collection_failure('default', RuntimeError('execution_facts_writer_busy'),
+                                      now, path, streak)
+        assert report['complete'] is False and report['deferred'] is True
+        assert severity(m.json.dumps(report)) == expected
+    assert path.read_bytes() == before
+    for error in (RuntimeError('other'), ValueError('execution_facts_writer_busy')):
+        assert not m.collection_failure('default', error, 201000, path, 1)['deferred']
+    path.write_text('null')
+    assert not m.healthy(path, now_ms=201000)
+    assert m.collection_failure('default', RuntimeError('execution_facts_writer_busy'),
+                                201000, path, 1)['level'] == 'error'
+
+
+@pytest.mark.asyncio
+async def test_monthly_contention_waits_before_read_and_timestamps_after_lock(monkeypatch):
+    m = module()
+    clock = [0]
+    seen = []
+
+    @asynccontextmanager
+    async def lock(db, account, *, wait_seconds):
+        assert wait_seconds == 35 and account == 'default'
+        clock[0] += 30
+        yield
+
+    async def collect(*a, **kwargs):
+        seen.append(kwargs['target_ms'])
+        return {'complete': True}
+
+    monkeypatch.setattr(m, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]+100))
+    monkeypatch.setattr(m, 'collector_writer_lock', lock)
+    monkeypatch.setattr(m, 'collect_cycle', collect)
+    args = SimpleNamespace(interval_seconds=30, cycle_seconds=25, stream_seconds=8,
+                           overlap_ms=60000, max_window_ms=604799999)
+    result = await m.collect_tick(None, SimpleNamespace(account_id='default'), args, 1, 0, {})
+    assert seen == [129000] and result['writer_wait_ms'] == 30000
+    assert result['complete'] is True
+
+
+@pytest.mark.asyncio
+async def test_busy_writer_never_starts_exchange_request(monkeypatch):
+    from unittest.mock import AsyncMock
+    m = module()
+    @asynccontextmanager
+    async def lock(*args, **kwargs):
+        raise RuntimeError('execution_facts_writer_busy')
+        yield
+    read = AsyncMock()
+    monkeypatch.setattr(m, 'collector_writer_lock', lock)
+    monkeypatch.setattr(m, 'collect_cycle', read)
+    with pytest.raises(RuntimeError, match='writer_busy'):
+        await m.collect_tick(None, SimpleNamespace(account_id='default'),
+                             SimpleNamespace(interval_seconds=30, cycle_seconds=25), 1, 0, {})
+    read.assert_not_awaited()
+
+
+class StreamingDB(DB):
+    def __init__(self, rows):
+        super().__init__(rows)
+        self.reads = 0
+
+    async def consume_readonly(self, sql, account, start, *, consume):
+        assert 'ORDER BY' in sql and 'window_start_ms' in sql
+        self.reads += 1
+        for row in self.rows:
+            consume(row)
+
+    async def fetch_all(self, sql, *args):
+        assert 'execution_fact_cursor' not in sql
+        return await super().fetch_all(sql, *args)
+
+
+@pytest.mark.asyncio
+async def test_streamed_coverage_matches_legacy_frontier_at_batch_boundaries():
+    m = module()
+    rows = [cursor(symbol='OLDUSDT', left=1000+i, right=1001+i) for i in range(1025)]
+    rows[512]['page_complete'] = False
+    rows += [cursor('COMMISSION', left=1000, right=2000),
+             cursor('COMMISSION', left=1000, right=2400),
+             dict(cursor('FUNDING_FEE'), source='um/income'),
+             dict(cursor('REALIZED_PNL'), account_id='other')]
+    rows.sort(key=lambda row: row['window_start_ms'])
+    db = StreamingDB(rows)
+    streams = m._streams(1000, 100000, ['OLDUSDT', 'NEWUSDT'])
+    got = await m._frontiers(db, 'default', 1000, 100000, streams)
+    assert got == {s: m._frontier(rows, 'default', s, 100000) for s in streams}
+    assert got[None, 'OLDUSDT', 1000] == 1512
+    assert db.reads == 1
+
+
+@pytest.mark.asyncio
+async def test_streamed_cursor_rejects_disorder_before_requests():
+    db = StreamingDB([cursor('COMMISSION', left=2000), cursor('COMMISSION', left=1000)])
+    exporter = Exporter(db)
+    with pytest.raises(ValueError, match='cursor_order'):
+        await module().collect_cycle(exporter, db, cutover_ms=1000, target_ms=100000)
+    assert not exporter.calls
+
+
+@pytest.mark.asyncio
+async def test_stream_rereads_newly_discovered_symbol_and_does_not_hide_lag():
+    db = StreamingDB([])
+    exp = Exporter(db)
+    async def read(sql, account, start, *, consume):
+        db.reads += 1
+        db.symbols = ['OLDUSDT', 'EXTRAUSDT']
+        for row in sorted(db.rows, key=lambda r: r['window_start_ms']):
+            consume(row)
+    db.consume_readonly = read
+    result = await module().collect_cycle(exp, db, cutover_ms=1000, target_ms=100000)
+    assert db.reads == 2 and not result['complete']
+    assert result['common_covered_until_ms'] == 1000
+
+
+@pytest.mark.asyncio
+async def test_cursor_stream_does_not_publish_partial_read_on_failure():
+    db = StreamingDB([])
+
+    async def interrupted(sql, account, start, *, consume):
+        for i in range(513):
+            consume(cursor('COMMISSION', left=start+i, right=start+i+1))
+        raise OSError('cursor interrupted')
+
+    db.consume_readonly = interrupted
+    exporter = Exporter(db)
+    with pytest.raises(OSError, match='interrupted'):
+        await module().collect_cycle(exporter, db, cutover_ms=1000, target_ms=100000)
+    assert not exporter.calls
+
+
+@pytest.mark.asyncio
+async def test_cursor_before_classic_cutover_uses_original_mode_rules():
+    class Both(DB):
+        async def consume_readonly(self, *args, **kwargs):
+            pytest.fail('cross-cutover rows need original PM and classic merge')
+
+    m = module()
+    db = Both([dict(cursor('COMMISSION', left=500, right=999), source='um/income'),
+               cursor('COMMISSION', left=1000, right=1200)])
+    stream = ('COMMISSION', None, 500)
+    assert await m._frontiers(db, 'default', 500, 5000, [stream]) == {stream: 1200}

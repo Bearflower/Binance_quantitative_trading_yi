@@ -232,3 +232,34 @@ async def test_missing_symbol_in_batch_needs_explicit_signed_position(monkeypatc
     result=await verified_position_at_cutoff(client,'AAAUSDT',1500)
     assert result[0]==Decimal(0) and result[1] is None
     assert [call.args for call in client.get_position.await_args_list]==[(),('AAAUSDT',)]
+
+
+def test_plan_builds_once_per_account_symbol_epoch_without_reordering(monkeypatch):
+    from scripts import reconcile_income_attribution as m
+    from unittest.mock import Mock
+    monkeypatch.setenv('TRADE_ACCOUNT_ID', 'main')
+    monkeypatch.setenv('BINANCE_CLASSIC_CUTOVER_MS', str(int(AT.timestamp()*1000)))
+    before = AT - timedelta(seconds=1)
+    inputs = [('main','ABCUSDT',before,'hrs'), ('main','ABCUSDT',AT,'new_coin'),
+              ('main','DEFUSDT',AT,'hrs'), ('other','ABCUSDT',AT,'btc_eth')]
+    incomes, fills, trades = [], [], []
+    for index, (account, symbol, stamp, owner) in enumerate(inputs):
+        scope = dict(account_id=account, symbol=symbol)
+        incomes.append(dict(_income(), **scope, event_time_utc=stamp, tran_id=index+1))
+        fills.append(dict(_fill(), **scope, trade_time_utc=stamp))
+        trades.append(dict(_trade(), **scope, executed_at=stamp, strategy=owner, id=index+1))
+    incomes.extend([dict(incomes[0], tran_id=5),dict(incomes[0], tran_id=6, income=Decimal('-10'))])
+    spy = Mock(wraps=m._order_map)
+    monkeypatch.setattr(m, '_order_map', spy)
+    result = plan_reconciliation(incomes, fills, trades, [], [], [], [], {})
+    assert [r['strategy'] for r in result['derived_rows']] == ['hrs','new_coin','hrs','btc_eth','hrs']
+    assert [r['strategy'] for r in result['order_rows']] == ['hrs','hrs','btc_eth']
+    assert result['examined'] == 6 and not result['conflicts']
+    assert [r['reason'] for r in result['rejected']] == ['fill_income_amount_mismatch']
+    assert spy.call_count == 4
+    first, last = (result['derived_rows'][i]['evidence']['order_evidence'] for i in (0,4))
+    first['source_ids'].clear()
+    assert last['source_ids']
+    trades[0]['strategy'] = 'changed'
+    fresh = plan_reconciliation(incomes, fills, trades, [], [], [], [], {})
+    assert spy.call_count == 8 and fresh['derived_rows'][0]['strategy'] == 'changed'

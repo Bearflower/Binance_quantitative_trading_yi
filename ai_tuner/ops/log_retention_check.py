@@ -97,6 +97,31 @@ def docker_log_range(container_id: str) -> tuple[dt.datetime | None, dt.datetime
 LOG_QUERY_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
 
 
+def market_idle(container: dict) -> bool:
+    config = container["Config"]
+    if (config.get("Cmd") != ["python", "-m", "services.market_cap.main"]
+            or (config.get("Labels") or {}).get("com.docker.compose.service") != "market-cap-service"):
+        return False
+    keys = ("requests", "cache_hits", "coingecko_calls", "coinmarketcap_calls",
+            "coingecko_429", "coinmarketcap_429")
+    try:
+        stats = json.loads(run("docker", "exec", container["Id"], "python", "-c",
+                               "import urllib.request; print(urllib.request.urlopen("
+                               "'http://localhost:8080/health', timeout=3).read().decode())"))
+        if (not isinstance(stats, dict) or stats.get("status") != "ok"
+                or any(type(stats.get(k)) is not int or stats[k] < 0 for k in (*keys, "assets"))
+                or not stats["assets"]):
+            return False
+        if not any(stats[k] for k in keys):
+            return True
+        last = run("docker", "logs", "--tail", "1", container["Id"])
+        return ("shared_market_cap_coverage" in last and
+                all(re.findall(r"(?<!\w)" + k + r"=(\d+)(?!\S)", last) == [str(stats[k])]
+                    for k in keys))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def quiet_worker_heartbeat(container: dict, project: str) -> bool:
     modules = {
         f"{project}-grid-notifier": "strategies.grid.execution.notification_worker",
@@ -104,6 +129,9 @@ def quiet_worker_heartbeat(container: dict, project: str) -> bool:
     }
     module = modules.get(container["Name"].lstrip("/"))
     state = container["State"]
+    if (digest_outbox.four_profile() and container["Name"].lstrip("/") == f"{project}-market-cap"
+            and state["Status"] == "running" and (state.get("Health") or {}).get("Status") == "healthy"):
+        return market_idle(container)
     if (not module or state["Status"] != "running"
             or (state.get("Health") or {}).get("Status") != "healthy"):
         return False
@@ -116,6 +144,80 @@ def quiet_worker_heartbeat(container: dict, project: str) -> bool:
     except (OSError, subprocess.SubprocessError):
         return False
     return True
+
+
+def grid_binding_issues(containers):
+    """只比对绑定，不打印 inspect 的配置值或凭据。"""
+    services = {c["Name"].lstrip("/"): c for c in containers}
+    reader = services.get("trading_system-grid-dashboard-exporter")
+    if not reader:
+        return []
+    writer = services.get("trading_system-grid-executor")
+    if not writer or not writer["State"].get("Running"):
+        return ["网格看板缺少运行中的执行器"]
+
+    def binding(container, writable):
+        env = dict(item.split("=", 1) for item in container["Config"].get("Env", []))
+        mounts = [m for m in container["Mounts"] if m.get("Destination") == "/app/data"]
+        if (len(mounts) != 1 or mounts[0].get("Type") != "bind"
+                or mounts[0].get("RW") is not writable or not mounts[0].get("Source")
+                or any(m.get("Destination", "").startswith("/app/data/") for m in container["Mounts"])):
+            raise ValueError("网格挂载不唯一或权限错误")
+        root = Path(mounts[0]["Source"])
+        def path(key, default):
+            rel = Path(env.get(key, default)).relative_to("/app/data")
+            if ".." in rel.parts or not rel.parts:
+                raise ValueError("网格路径越界")
+            return root / rel
+        return (env.get("GRID_SUBACCOUNT_MODE", "pm"),
+                path("GRID_EXECUTION_DB", "/app/data/grid_execution.sqlite3"),
+                path("GRID_EXECUTION_HEARTBEAT", "/app/data/grid_execution_heartbeat.json"))
+    try:
+        left, right = binding(writer, True), binding(reader, False)
+    except (KeyError, TypeError, ValueError):
+        return ["网格看板与执行器挂载或读写权限未通过核对"]
+    return ["网格看板与执行器" + label + "不一致"
+            for label, a, b in zip(("账户模式", "账本路径", "心跳路径"), left, right) if a != b]
+
+
+HRS_NAMES = {
+    "trading_system-hrs": "hrs-strategy",
+    "trading_system-hrs-acceptance": "hrs-acceptance-reporter",
+    "ai-tuner-snapshot": "ai-tuner-snapshot",
+}
+
+
+def hrs_timer_issues():
+    issues = []
+    for timer in ("hrs-entry-protocol.timer", "trading-hrs-acceptance.timer",
+                  "trading-hrs-observation-report.timer"):
+        try:
+            output = run("systemctl", "show", "-p", "ActiveState", "-p", "UnitFileState", timer)
+            if set(output.splitlines()) == {"ActiveState=inactive", "UnitFileState=disabled"}:
+                continue
+        except LOG_QUERY_ERRORS:
+            pass
+        issues.append(f"未能确认 HRS 定时器已停用 {timer}")
+    return issues
+
+
+def hrs_inventory(containers):
+    """Only suppress expected stops. Changed names, roles or restart policy are drift."""
+    active, retired, issues = [], [], []
+    for item in containers:
+        name = item["Name"].lstrip("/")
+        service = (item["Config"].get("Labels") or {}).get("com.docker.compose.service")
+        if name in HRS_NAMES or service in HRS_NAMES.values():
+            state = item["State"]
+            policy = item["HostConfig"].get("RestartPolicy", {}).get("Name")
+            if (name in HRS_NAMES and service == HRS_NAMES[name]
+                    and state.get("Status") == "exited" and state.get("Running") is False
+                    and policy in ("no", "unless-stopped")):
+                retired.append(item)
+                continue
+            issues.append(f"HRS 退役实例身份或运行状态异常 {name}")
+        active.append(item)
+    return active, retired, issues
 
 
 def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = None) -> dict:
@@ -150,6 +252,11 @@ def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = No
     # Restricted releases may replace a Compose container directly through Docker.
     registry = container_inventory.read_registry(registry_path or project_dir / ".ops/container_retirements.json")
     inventory_names = set(expected_names)
+    if digest_outbox.four_profile():
+        inventory_names.update(HRS_NAMES)
+        default_set.difference_update(HRS_NAMES.values())
+        optional.difference_update(HRS_NAMES.values())
+        all_set.difference_update(HRS_NAMES.values())
     for entry in registry["entries"]:
         inventory_names.update((entry["name"], entry["successor"]))
     if inventory_names:
@@ -159,9 +266,22 @@ def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = No
         if candidates:
             for container in json.loads(run("docker", "inspect", *candidates)):
                 containers.append(container)
-    containers, retired, inventory_issues = container_inventory.partition(
-        containers, registry
+    market_needed = any(
+        c["State"]["Status"] == "running" and
+        (c["Name"].lstrip("/") in HRS_NAMES or
+         any(value.startswith("MARKET_CAP_SERVICE_URL=") and value.split("=", 1)[1]
+             for value in c["Config"].get("Env") or []))
+        for c in containers
     )
+    containers, retired, inventory_issues = container_inventory.partition(
+        containers, registry, four=digest_outbox.four_profile()
+    )
+    if digest_outbox.four_profile():
+        containers, stopped, drift = hrs_inventory(containers)
+        retired.extend(stopped)
+        inventory_issues.extend(drift)
+        inventory_issues.extend(hrs_timer_issues())
+    inventory_issues = [*inventory_issues, *grid_binding_issues(containers)]
     rows = []
     for container in containers:
         labels = container["Config"].get("Labels") or {}
@@ -196,6 +316,7 @@ def collect(project_dir: Path, now: dt.datetime, registry_path: Path | None = No
             "current_error": current_error,
             "quiet_heartbeat": (not current_error and
                                 (last is None or now - last > dt.timedelta(days=1)) and
+                                (name != f"{project}-market-cap" or not market_needed) and
                                 quiet_worker_heartbeat(container, project)),
             "history_first": history_first,
             "history_last": history_last,
@@ -266,6 +387,12 @@ def evaluate(data: dict) -> list[str]:
         if row.get("container_name") and row["container_name"] != service:
             service = f"{service} ({row['container_name']})"
         if row["state"] != "running" or row["health"] != "healthy":
+            if (digest_outbox.four_profile() and row["service"] == "mtpcs-direction-shadow"
+                    and row.get("container_name") == "trading_system-mtpcs-direction-shadow"):
+                duplicate = "生命周期登记的接替实例未通过健康检查: " + row["container_name"]
+                if duplicate in issues:
+                    issues.remove(duplicate)
+                service = "方向影子研究 " + service
             issues.append(f"{service} 状态 {row['state']}/{row['health']}")
         if row["driver"] != "journald":
             issues.append(f"{service} 日志驱动 {row['driver']}")
@@ -310,6 +437,40 @@ def evaluate(data: dict) -> list[str]:
     return issues
 
 
+def disk_trend(root: Path, now: dt.datetime, free: int) -> str:
+    """最多读取六份同源历史消息。文件缺失或容量变化反向时截断，不外推耗尽日期。"""
+    amounts = [round(free / 1e9, 2)]
+    for offset in range(1, 7):
+        day = now.astimezone(TZ).date() - dt.timedelta(days=offset)
+        path = root / "archive" / day.isoformat() / "logs.json"
+        try:
+            if not path.is_file() or path.stat().st_size > 256*1024:
+                break
+            record = json.loads(path.read_text(encoding="utf-8"))
+            stamp = dt.datetime.fromisoformat(record["generated_at"])
+            if (record["key"] != "logs" or stamp.tzinfo is None
+                    or stamp.astimezone(TZ).date() != day):
+                break
+            match = re.search(r"根分区剩余: ([0-9]{1,12}(?:\.[0-9]{1,2})?) GB", record["text"])
+            if not match:
+                break
+            previous = float(match[1])
+        except (KeyError, TypeError, ValueError, OSError, RecursionError):
+            break
+        if len(amounts) > 1 and (previous-amounts[-1]) * (amounts[-1]-amounts[0]) <= 0:
+            break
+        amounts.append(previous)
+    days = len(amounts)-1
+    if not days:
+        return ""
+    change = amounts[0]-amounts[-1]
+    if not change:
+        return "根分区剩余空间与昨日持平（精确至 0.01 GB）"
+    direction = "增加" if change > 0 else "减少"
+    return (f"根分区剩余空间连续 {days} 天{direction} {abs(change):.2f} GB，"
+            f"日均{direction} {abs(change)/days:.2f} GB（含日志以外的数据）")
+
+
 def render(data: dict) -> str:
     now = data["now"]
     rows = data["rows"]
@@ -331,6 +492,8 @@ def render(data: dict) -> str:
         f"可选 profile 服务: {len(optional)} 个（未启用不计缺失）",
         f"journal: {data['journal']}；根分区剩余: {data['free']/1e9:.2f} GB",
     ]
+    if data.get("disk_trend"):
+        lines.append(data["disk_trend"])
     if extra:
         lines.append("附加部署服务: " + ", ".join(extra))
     if optional_disabled:
@@ -343,7 +506,8 @@ def render(data: dict) -> str:
     for row in rows:
         current = format_window(row["first"], row["last"], row["current_error"])
         if row.get("quiet_heartbeat"):
-            current += "（工作进程心跳已核验）"
+            current += ("（市值服务按需空闲，已核验健康和请求计数，未验证报价新鲜度）"
+                        if row["service"] == "market-cap-service" else "（工作进程心跳已核验）")
         history = format_window(row["history_first"], row["history_last"], row["history_error"])
         lines.append(f"{row['service']}: {row['health']}/{row['driver']} 当前实例 {current}；服务 journal {history}")
     return "\n".join(lines)
@@ -374,6 +538,7 @@ def main() -> int:
     parser.add_argument("--send", action="store_true", help="直接发送飞书，默认只写入 07:35 汇总 outbox")
     args = parser.parse_args()
     data = collect(args.project_dir, dt.datetime.now(TZ), args.retirement_registry)
+    data["disk_trend"] = disk_trend(digest_outbox.outbox_dir(), data["now"], data["free"])
     report = render(data)
     print(report)
     if args.dry_run:

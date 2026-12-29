@@ -42,6 +42,18 @@ class HostAdapterError(RuntimeError):
         self.runtime_id = runtime_id
 
 
+class CopyLimitError(HostAdapterError):
+    """证据输入超过预算，当前快照不可用于证明。"""
+
+
+# 输入预算包含 CSV 转义、元数据和换行，不代表 Python 进程 RSS 上限。
+_MAX_COPY_BYTES = 256 * 1024 * 1024
+_MAX_COPY_ROWS = 500_000
+# 保留原 CSV 字段的 10 Mi 字符容量，按 UTF-8 最多四字节及标记列预留。
+_MAX_LINE_BYTES = 40 * 1024 * 1024 + 1024
+_LARGE_LINE_BYTES = 1024 * 1024
+
+
 def source_failure_diagnostic(error):
     """Never serialize exception names/messages, commands or captured output."""
     result = dict(event='hrs_host_source_denied', phase='unknown', code='unexpected_error',
@@ -319,6 +331,9 @@ def _copy_row_fields(line):
     CSV 格式恰好 2 字段，首字段非空。任何格式异常都 fail-closed，
     由调用方负责 close() 并向上抛出 HostAdapterError。
     """
+    # Python 3.11 的 csv 接受 NUL，PostgreSQL 文本输出不允许该字符。
+    if '\x00' in line:
+        raise HostAdapterError('copy stream malformed row')
     try:
         fields = next(csv.reader([line], strict=True))
     except Exception as exc:
@@ -352,24 +367,66 @@ class PsqlSession:
     """
     def __init__(self, *, admin='trading_migration_admin', database='trading_platform', container='trading_system-postgres', timeout=20, popen=subprocess.Popen):
         self.timeout, self._in_transaction = timeout, False
-        self._lines = queue.Queue()
+        self._lines = queue.Queue(maxsize=64)
+        self._stop = threading.Event()
+        self._large_consumed = threading.Event()
         self._process = None
         try:
-            self._process = popen(['docker', 'exec', '-i', container, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', admin, '-d', database], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+            self._process = popen(['docker', 'exec', '-i', container, 'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', admin, '-d', database], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", bufsize=1)
             self._reader = threading.Thread(target=self._read_output, daemon=True)
             self._reader.start()
         except Exception:
             self.close()
             raise HostAdapterError('database session unavailable') from None
 
+    def _enqueue(self, item):
+        while not self._stop.is_set():
+            try:
+                self._lines.put(item, timeout=0.05)
+                return
+            except queue.Full:
+                continue
+
     def _read_output(self):
         try:
-            for line in self._process.stdout:
-                self._lines.put(line.rstrip('\r\n'))
+            # stdin 仍按文本写入；stdout 直接限长读取原始字节，避免先分配无界字符串。
+            stdout = self._process.stdout
+            source = getattr(stdout, 'buffer', stdout)
+            while not self._stop.is_set():
+                raw = source.readline(_MAX_LINE_BYTES + 1)
+                if len(raw) > _MAX_LINE_BYTES:
+                    self._enqueue(CopyLimitError('database line limit exceeded'))
+                    return
+                if not raw.endswith(b'\n'):
+                    self._enqueue(HostAdapterError('database session ended'))
+                    return
+                # 大行交给消费者后再读下一行，避免 64 个接近单行上限的对象同时驻留。
+                if len(raw) >= _LARGE_LINE_BYTES:
+                    self._large_consumed.clear()
+                    self._enqueue(raw)
+                    while not self._stop.is_set() and not self._large_consumed.wait(0.05):
+                        continue
+                else:
+                    self._enqueue(raw)
         except Exception:
-            pass
-        finally:
-            self._lines.put(None)
+            self._enqueue(HostAdapterError('database reader failed'))
+
+    def _next_output(self, deadline):
+        # 即使队列一直非空（包括结束标记），也不能越过绝对期限。
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise HostAdapterError('database output timeout')
+        try:
+            raw = self._lines.get(timeout=remaining)
+        except queue.Empty:
+            raise HostAdapterError('database output timeout') from None
+        if time.monotonic() >= deadline:
+            raise HostAdapterError('database output timeout')
+        if isinstance(raw, HostAdapterError):
+            raise raw
+        if len(raw) >= _LARGE_LINE_BYTES:
+            self._large_consumed.set()
+        return raw
 
     def execute(self, sql):
         token = 'hrs_' + uuid4().hex
@@ -379,9 +436,7 @@ class PsqlSession:
             self._process.stdin.flush()
             deadline, active, lines = time.monotonic() + self.timeout, False, []
             while True:
-                line = self._lines.get(timeout=max(0, deadline - time.monotonic()))
-                if line is None:
-                    raise HostAdapterError('database session ended')
+                line = self._next_output(deadline).decode('utf-8').rstrip('\r\n')
                 if line == begin:
                     active = True
                 elif line == end and active:
@@ -417,17 +472,18 @@ class PsqlSession:
         token = 'hrs_' + uuid4().hex
         begin, end = token + '_begin', token + '_end'
         try:
+            deadline = time.monotonic() + self.timeout
             statement = _prepare_copy_sql(sql)
             self._process.stdin.write('\\echo ' + begin + '\n'
                 + statement + '\n'
                 + '\\echo ' + end + '\n')
             self._process.stdin.flush()
-            deadline = time.monotonic() + self.timeout
+            begin, end = begin.encode(), end.encode()
             active = False
+            total_bytes = total_rows = 0
             while True:
-                line = self._lines.get(timeout=max(0, deadline - time.monotonic()))
-                if line is None:
-                    raise HostAdapterError('database session ended')
+                raw = self._next_output(deadline)
+                line = raw.rstrip(b'\r\n')
                 if line == begin:
                     active = True
                     continue
@@ -439,10 +495,18 @@ class PsqlSession:
                     if line:
                         raise HostAdapterError('unexpected output before copy')
                     continue
+                total_bytes += len(raw)
+                total_rows += 1
+                if total_bytes > _MAX_COPY_BYTES:
+                    raise CopyLimitError('copy bytes limit exceeded')
+                if total_rows > _MAX_COPY_ROWS:
+                    raise CopyLimitError('copy rows limit exceeded')
                 if not line:
                     continue
-                marker, payload = _copy_row_fields(line)
+                marker, payload = _copy_row_fields(line.decode('utf-8'))
                 row = _copy_json_payload(payload)
+                if time.monotonic() >= deadline:
+                    raise HostAdapterError('database output timeout')
                 yield marker, row
         except GeneratorExit:
             # 消费方提前 close() 生成器（仅消费部分行）——必须关闭 psql 进程后重新抛出。
@@ -493,6 +557,8 @@ class PsqlSession:
     def close(self):
         process = getattr(self, '_process', None)
         if process is not None:
+            self._stop.set()
+            self._large_consumed.set()
             try:
                 process.stdin.close()
                 process.terminate()
@@ -503,6 +569,9 @@ class PsqlSession:
                     process.wait(timeout=2)
                 except Exception:
                     pass
+            reader = getattr(self, '_reader', None)
+            if reader is not None and reader.is_alive():
+                reader.join(timeout=0.5)
             self._process = None
 
     def __enter__(self):

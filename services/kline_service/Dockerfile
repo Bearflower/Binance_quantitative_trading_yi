@@ -21,6 +21,7 @@ COPY services/kline_service/shared/ ./shared/
 
 # 复制 K 线数据服务源代码
 COPY services/kline_service/core/ ./core/
+COPY shared/egress_budget.py /app/core/egress_budget.py
 COPY services/kline_service/api/ ./api/
 COPY services/kline_service/models/ ./models/
 COPY services/kline_service/db/ ./db/

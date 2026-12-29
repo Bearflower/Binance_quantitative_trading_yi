@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 
 ROOT = Path(__file__).resolve().parents[2]
 PLAN = ROOT / 'deployment/grid-executor-risk-evidence-release/plan.json'
@@ -15,6 +14,14 @@ FILES = {
     'strategies/grid/execution/risk_evidence.py',
 }
 BASE = 'ghcr.io/bearflower/trading-grid@sha256:f6ff1497ba48028dfbce83cca70678ad9590a1e5aad0600f9bd49650e8779ad2'
+
+
+# 原评审提交 1a7ee32d 的目标文件。后续分支不能套用此历史发布计划。
+REVIEWED = {
+    'strategies/grid/execution/engine.py': '8965b08c5b5de1c2543eabd746410861255b2877c06ab9104cbc6ba54032b5b4',
+    'strategies/grid/execution/main.py': '181d9456aff615b7533b440772978a9df9d5332518e0b4bc3b237540f9cbcdb7',
+    'strategies/grid/execution/risk_evidence.py': '81e4f7082f6e8a70f55880ae8eb6e9041d185a86f211db86a486ba946da8f720',
+}
 
 
 def validate_plan(plan):
@@ -36,6 +43,9 @@ def validate_plan(plan):
 
 def prepare(root, output, plan, env):
     validate_plan(plan)
+    contents = {name: (root / name).read_bytes() for name in FILES}
+    if {key: hashlib.sha256(data).hexdigest() for key, data in contents.items()} != REVIEWED:
+        raise ValueError('historical grid-executor source drift')
     for service in plan['services']:
         folder = output / service['name']
         folder.mkdir(parents=True, exist_ok=True)
@@ -44,14 +54,14 @@ def prepare(root, output, plan, env):
         for name, previous in service['files'].items():
             destination = folder / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(root / name, destination)
+            destination.write_bytes(contents[name])
             # 缺失文件必须确认真缺失；已存在文件必须与只读核对得到的旧哈希一致。
             if previous is None:
                 lines.append('RUN test ! -e /app/' + name)
             else:
                 lines.append('RUN test "$(sha256sum /app/' + name + ' | cut -d\' \' -f1)" = ' + previous)
             lines.append('COPY ' + name + ' /app/' + name)
-            hashes[name] = hashlib.sha256((root / name).read_bytes()).hexdigest()
+            hashes[name] = hashlib.sha256(destination.read_bytes()).hexdigest()
         deploy_id = f'{(int(env["GITHUB_RUN_NUMBER"]) << 8) | int(env["GITHUB_RUN_ATTEMPT"]):08X}'
         (folder / 'VERSION').write_text(
             f'GIT_SHA={env["GITHUB_SHA"]}\nDEPLOY_ID={deploy_id}\n'

@@ -251,7 +251,9 @@ async def test_http_503_is_verified_and_string_cancel_code_is_accepted(client):
     ]
     session = MagicMock(closed=False)
 
-    def request(method, url, params):
+    def request(method, url, params, *, allow_redirects=True):
+        if method == "POST":
+            assert allow_redirects is False
         status, data = responses.pop(0)
         response = MagicMock(status=status)
         response.json = AsyncMock(return_value=data)

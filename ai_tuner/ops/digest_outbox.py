@@ -106,7 +106,11 @@ def read_all(dirs, day: date) -> tuple[dict, list[str]]:
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 stamp = datetime.fromisoformat(str(data["generated_at"]))
-                text = str(data["text"]).strip()
+                if (stamp.tzinfo is None or data.get("key") != key
+                        or not isinstance(data["text"], str)
+                        or not isinstance(data.get("summary", ""), str)):
+                    raise ValueError("段落身份、时间或正文不符合约定")
+                text = data["text"].strip()
                 status = str(data["status"])
                 summary = str(data.get("summary") or "")
             except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -126,3 +130,18 @@ def read_all(dirs, day: date) -> tuple[dict, list[str]]:
                 "path": path,
             }
     return entries, warnings
+
+
+def four_profile() -> bool:
+    """Host scripts are also copied standalone, without the shared package."""
+    mode = os.environ.get("TRADING_PORTFOLIO", "legacy")
+    if mode not in ("legacy", "four-v1"):
+        raise ValueError("unknown reporting portfolio")
+    return mode == "four-v1"
+
+
+def active_sections():
+    # Read at call time because the host runner overrides the scheduled times.
+    if not four_profile():
+        return SECTIONS
+    return [row for row in SECTIONS if row[0] not in ("hrs", "hrs_observation")]

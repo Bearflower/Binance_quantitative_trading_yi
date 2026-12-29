@@ -16,7 +16,7 @@ from uuid import UUID
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts.hrs_entry_protocol_host import (DockerHost, PsqlSession, HostAdapterError,
+from scripts.hrs_entry_protocol_host import (DockerHost, PsqlSession, HostAdapterError, CopyLimitError,
     quote, json_literal, source_failure_diagnostic)
 from strategies.hrs.entry_protocol_contract import GUARD_FILES, VERSION, RUNTIME_AUDIT_SQL, digest, profile_digest, normalize
 
@@ -90,7 +90,7 @@ def _snapshot_copy_sql(account):
     return 'COPY (' + '\n  UNION ALL\n  '.join(branches) + '\n) TO STDOUT'
 
 
-def _collect_copy_rows(session, sql, keys, label):
+def _collect_copy_rows(session, sql, keys, label, *, metadata=None):
     """统一的 COPY stream 结果收集：按 keys 分类 + fail-closed marker 校验。
 
     用 row.get('observed_at') 避免 __meta__ 行缺字段时抛 KeyError，
@@ -98,8 +98,14 @@ def _collect_copy_rows(session, sql, keys, label):
     """
     rows = {k: [] for k in keys}
     observed_at = None
+    have_meta = False
     for marker, row in session.copy_json_stream(sql):
         if marker == '__meta__':
+            if have_meta or not isinstance(row, dict):
+                raise HostAdapterError(label + ' invalid __meta__')
+            have_meta = True
+            if metadata is not None:
+                metadata.update(row)
             observed_at = row.get('observed_at')
         elif marker in rows:
             rows[marker].append(row)
@@ -110,7 +116,14 @@ def _collect_copy_rows(session, sql, keys, label):
     return observed_at, rows
 
 
-def _snapshot(session, account):
+def _snapshot(session, account, *, prefix_cache_dir=None):
+    if prefix_cache_dir is not None:
+        from scripts.hrs_entry_protocol_prefix import snapshot
+        return snapshot(session, account, prefix_cache_dir, _full_snapshot)
+    return _full_snapshot(session, account)
+
+
+def _full_snapshot(session, account):
     """单语句 COPY 流式快照；返回结构与原 jsonb_build_object 完全一致。"""
     observed_at, rows = _collect_copy_rows(session, _snapshot_copy_sql(account),
         ('facts', 'admissions', 'boots', 'events', 'transports'), 'snapshot')
@@ -164,22 +177,48 @@ def _deleted_predecessors(boundary):
 def _observation_snapshot_copy_sql(account):
     """单语句 COPY 流式观测快照（Tx1 fence 外），含 __meta__ 哨兵行。"""
     account_lit = quote(account)
+    # 只在观察阶段压缩重复存活记录。最大事件时刻足以识别任何停机后的存活，
+    # 停机、间断与其他反证全保留。窄列排序后回表，避免将历史 JSON 载荷带入排序。
     branches = [
-        "(SELECT '__meta__', jsonb_build_object('observed_at', clock_timestamp()))",
+        f"""(SELECT '__meta__', jsonb_build_object('observed_at', clock_timestamp(),
+             'event_count', count(*), 'non_observed', count(*) FILTER (WHERE kind <> 'observed'),
+             'observed_groups', count(DISTINCT (slot_id,generation)) FILTER (WHERE kind='observed'))
+             FROM trading.entry_protocol_runtime_event WHERE account_id={account_lit})""",
         _copy_branch('facts', 'entry_activity_source_fact', account_lit,
                      extra=" AND kind='capture_boundary'"),
         _copy_branch('admissions', 'entry_protocol_runtime_admission', account_lit),
-        _copy_branch('events', 'entry_protocol_runtime_event', account_lit),
+        _copy_branch('events', 'entry_protocol_runtime_event', account_lit, extra=" AND kind <> 'observed'"),
+        f"""(SELECT 'events', to_jsonb(t) FROM trading.entry_protocol_runtime_event t JOIN (
+             SELECT DISTINCT ON (slot_id,generation) id FROM trading.entry_protocol_runtime_event
+             WHERE account_id={account_lit} AND kind='observed'
+             ORDER BY slot_id,generation,event_time DESC,id DESC
+             ) latest ON latest.id=t.id WHERE t.account_id={account_lit})""",
     ]
     return 'COPY (' + '\n  UNION ALL\n  '.join(branches) + '\n) TO STDOUT'
 
 
 def _observation_snapshot(session, account):
     """Single MVCC read outside the fence; Tx1 verifies this immutable prefix."""
+    meta = {}
     observed_at, rows = _collect_copy_rows(session, _observation_snapshot_copy_sql(account),
-        ('facts', 'admissions', 'events'), 'observation snapshot')
-    return dict(observed_at=observed_at, facts=rows['facts'],
-        runtime=dict(admissions=rows['admissions'], events=rows['events']))
+        ('facts', 'admissions', 'events'), 'observation snapshot', metadata=meta)
+    events = rows['events']
+    groups, identities = set(), set()
+    for row in events:
+        if (row.get('account_id') != account or type(row.get('id')) is not int
+                or row['id'] in identities):
+            raise HostAdapterError('invalid observation event identity')
+        identities.add(row['id'])
+        if row.get('kind') == 'observed':
+            groups.add((row['slot_id'], row['generation']))
+    if (any(type(meta.get(k)) is not int or meta[k] < 0
+            for k in ('event_count', 'non_observed', 'observed_groups'))
+            or meta['event_count'] < len(events) or len(groups) != meta['observed_groups']
+            or len(events) != meta['non_observed'] + len(groups)
+            or (not groups and meta['event_count'] != len(events))):
+        raise HostAdapterError('incomplete observation event projection')
+    return dict(observed_at=observed_at, facts=rows['facts'], raw_event_count=meta['event_count'],
+                runtime=dict(admissions=rows['admissions'], events=events))
 
 
 def _observation_counts(session, account):
@@ -193,8 +232,8 @@ def _observation_counts(session, account):
 
 def _observation_snapshot_counts(snapshot, account):
     return dict(facts=sum(f['account_id'] == account and f['kind'] == 'capture_boundary' for f in snapshot['facts']),
-        **{key:sum(row['account_id'] == account for row in snapshot['runtime'][key])
-           for key in ('admissions', 'events')})
+        admissions=sum(row['account_id'] == account for row in snapshot['runtime']['admissions']),
+        events=snapshot['raw_event_count'])
 
 
 def _same_terminal_stop(admission, events, descriptor, *, account, cutoff_ms):
@@ -314,17 +353,40 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
     deleted = _deleted_predecessors(boundary)
     now = snapshot['observed_at']
     admissions = runtime['admissions']
-    # Group rather than repeatedly scanning the full history. Every raw row is
-    # retained for strict stop validation and contrary live evidence checks.
+    # 每代最大存活时间及全部其他原始事件共同参与终止证明和反证核对。
     by_runtime = {}
     for event in runtime['events']:
         by_runtime.setdefault((str(event.get('slot_id')), event.get('generation')), []).append(event)
     def events_for(a):
         return by_runtime.get((str(a['slot_id']), a['generation']), [])
-    def last_seen(a):
-        times = [_ms(a['admitted_at'])] + [_ms(e['event_time']) for e in events_for(a)
-            if e['slot_id'] == a['slot_id'] and e['generation'] == a['generation'] and e['kind'] == 'observed']
-        return max(times)
+    def matches(a, d):
+        try:
+            return (isinstance(d, dict) and d['running'] is True and d['healthy'] is True
+                    and d['container_id'] == a['container_id'] and d['slot_id'] == a['slot_id']
+                    and d['account_id'] == account and d['credential_fingerprint'] == p['credential_fingerprint']
+                    and d['host_boot_id'] == p['host_boot_id'] and d['daemon_epoch'] == p['daemon_epoch']
+                    and _ms(d['started_at']) == _ms(a['producer_started_at'])
+                    and type(d['restart_count']) is int
+                    and d['restart_count'] == a['runtime_metadata']['restart_count']
+                    and d['guard_files'] == p['guard_files'])
+        except (KeyError, ValueError, TypeError, OverflowError):
+            return False
+
+    def continuity(a):
+        # 超时但当次身份与健康均合格，才可从该点重新计时。失败至首次恢复仍为负证据。
+        valid, failed = _ms(a['admitted_at']), -1
+        for event in events_for(a):
+            if event['kind'] == 'observed':
+                valid = max(valid, _ms(event['event_time']))
+            elif event['kind'] == 'continuity_gap':
+                at = _ms(event['event_time'])
+                body = event.get('payload') or {}
+                if (body.get('container_id') == a['container_id'] and body.get('end_ms') == at
+                        and matches(a, body.get('runtime_metadata'))):
+                    valid = max(valid, at)
+                else:
+                    failed = max(failed, at)
+        return valid, failed >= valid
     try:
         descriptors = host.inspect_runtimes(p, observed_at=now)
     except Exception as error:
@@ -335,7 +397,7 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
         except Exception:
             pass
         for a in admissions:
-            _event(session, account, a, 'source_denied', now, start_ms=last_seen(a))
+            _event(session, account, a, 'source_denied', now, start_ms=continuity(a)[0])
         return 'runtime_source_denied'
     by_id = {d['container_id']: d for d in descriptors}
     if len(by_id) != len(descriptors):
@@ -343,30 +405,26 @@ def _observe(session, host, snapshot, boundary, account, max_gap):
     denied = False
     for a in admissions:
         d = by_id.get(a['container_id'])
+        # continuity_gap 是瞬态观测缺口，由 gap 判定处理；只有 missing/source_denied
+        # 才作为永久负面证据，否则一次缺口会永久阻断后续 observation。
         prior_negative = any(e['slot_id'] == a['slot_id'] and e['generation'] == a['generation']
-            and e['kind'] in ('missing','source_denied','continuity_gap') for e in events_for(a))
+            and e['kind'] in ('missing', 'source_denied') for e in events_for(a))
         if d is None:
             if validated_terminal_stop(a, events_for(a), account_id=account, cutoff_ms=_ms(now)) is not None \
                     or a['container_id'] in deleted:
                 continue
-            _event(session, account, a, 'missing', now, start_ms=last_seen(a)); denied=True;continue
+            _event(session, account, a, 'missing', now, start_ms=continuity(a)[0]); denied=True;continue
         if not d['running']:
             if d['restart_disabled']:
                 if _same_terminal_stop(a, events_for(a), d, account=account, cutoff_ms=_ms(now)):
                     continue
                 _event(session, account, a, 'stopped', now, runtime=d)
             else:
-                _event(session, account, a, 'continuity_gap', now, start_ms=last_seen(a), runtime=d);denied=True
+                _event(session, account, a, 'continuity_gap', now, start_ms=continuity(a)[0], runtime=d);denied=True
             continue
-        metadata = a['runtime_metadata']
-        changed = (d['slot_id'] != a['slot_id'] or d['account_id'] != account
-            or d['credential_fingerprint'] != p['credential_fingerprint']
-            or d['host_boot_id'] != p['host_boot_id'] or d['daemon_epoch'] != p['daemon_epoch']
-            or _ms(d['started_at']) != _ms(a['producer_started_at']) or d['restart_count'] != metadata.get('restart_count')
-            or not d['healthy'] or d['guard_files'] != p['guard_files'])
-        gap = _ms(now) - last_seen(a) > max_gap
-        if changed or gap or prior_negative:
-            _event(session, account, a, 'continuity_gap', now, start_ms=last_seen(a), runtime=d);denied=True
+        last, unresolved = continuity(a)
+        if not matches(a, d) or unresolved or _ms(now) - last > max_gap or prior_negative:
+            _event(session, account, a, 'continuity_gap', now, start_ms=last, runtime=d);denied=True
         else:
             _event(session, account, a, 'observed', now, runtime=d)
     for d in descriptors:
@@ -431,7 +489,7 @@ def _auto_bounds(snapshot, boundary, account, cutoff, *, with_history=False):
 
 
 def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False, boundary_id=None,
-            max_observation_gap_ms=120000, clock=lambda: datetime.now(timezone.utc)):
+            max_observation_gap_ms=120000, clock=lambda: datetime.now(timezone.utc), prefix_cache_dir=None):
     """Observe, snapshot, recompute off-fence, then revalidate before append."""
     blocked = lambda reason: dict(status='BLOCKED_DATA', reason=reason)
     try:
@@ -453,6 +511,8 @@ def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False
                 "/* hrs:observation-clock */ SELECT jsonb_build_object('observed_at',clock_timestamp())")['observed_at']
             boundary = _profile(first['facts'], account_id, boundary_id)
             denied = _observe(session, host, first, boundary, account_id, max_observation_gap_ms)
+        # 后续只需边界记录，及时释放观察阶段的列表。
+        del first
         if denied:
             return blocked(denied)
         # Audit under the fence, then read the full MVCC prefix and recompute
@@ -462,7 +522,8 @@ def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False
                 return dict(status='WAITING', reason='account_fence_busy')
             if not _catalog_healthy(session):
                 return blocked('catalog_audit_failed')
-        snapshot = _snapshot(session, account_id)
+        snapshot = (_snapshot(session, account_id) if prefix_cache_dir is None
+                    else _snapshot(session, account_id, prefix_cache_dir=prefix_cache_dir))
         expected_counts = _snapshot_counts(snapshot)
         cutoff = min(observed_ms, _ms(snapshot['observed_at']))
         snapshot['runtime']['audit_healthy'] = True
@@ -501,6 +562,8 @@ def publish(session, host, *, account_id, start_ms=None, end_ms=None, auto=False
             session.execute('INSERT INTO trading.entry_activity_source_fact(account_id,kind,payload) VALUES (' +
                 quote(account_id) + ",'protocol_window'," + json_literal(proof) + ')')
         return dict(status='PUBLISHED', source_id=proof['source_id'], start_ms=start_ms, end_ms=end_ms, cutoff_ms=cutoff)
+    except CopyLimitError:
+        return blocked('snapshot_input_limit_exceeded')
     except Exception:
         return blocked('publisher_inputs_or_storage_unproven')
 
@@ -515,13 +578,15 @@ def main(argv=None):
     parser.add_argument('--admin', default='trading_migration_admin')
     parser.add_argument('--database', default='trading_platform')
     parser.add_argument('--max-observation-gap-ms', type=int, default=120000)
+    parser.add_argument('--prefix-cache-dir', type=Path, help='已预置的私有目录，增量传输完整证书输入')
     args = parser.parse_args(argv)
     if (args.auto and (args.start_ms is not None or args.end_ms is not None)) or (not args.auto and (args.start_ms is None or args.end_ms is None)):
         parser.error('choose --auto or both --start-ms and --end-ms')
     try:
         with PsqlSession(admin=args.admin,database=args.database) as session:
             result=publish(session,DockerHost(),account_id=args.account,start_ms=args.start_ms,end_ms=args.end_ms,
-                auto=args.auto,boundary_id=args.boundary_id,max_observation_gap_ms=args.max_observation_gap_ms)
+                auto=args.auto,boundary_id=args.boundary_id,max_observation_gap_ms=args.max_observation_gap_ms,
+                prefix_cache_dir=args.prefix_cache_dir)
     except Exception:
         result=dict(status='BLOCKED_DATA',reason='host_session_unavailable')
     print(json.dumps(result,sort_keys=True))

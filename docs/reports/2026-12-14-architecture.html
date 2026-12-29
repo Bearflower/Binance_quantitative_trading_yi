@@ -1,0 +1,40 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>四策略重构 · 业务与技术对照</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#142e3c;background:#f3f6f8;font:16px/1.5 "PingFang SC",sans-serif}main{max-width:1460px;margin:auto;padding:34px 48px 28px}
+header,footer,nav,.line,.row,.pair{display:flex;align-items:center;justify-content:space-between;gap:12px}
+h1{font-size:34px;margin:4px 0 8px;letter-spacing:1px}small,.key{font:bold 13px/1.3 ui-monospace,monospace;color:#466578;letter-spacing:1.5px}
+button{background:white;border:1px solid #cbd6de;border-radius:24px;padding:10px 19px;font:600 16px "PingFang SC";cursor:pointer;color:#204254}
+button[aria-pressed=true]{background:#16394b;color:white;border-color:#16394b}.pane{display:none}.pane.active{display:block}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin-top:20px}
+article{--tone:#516477;--soft:#eef2f5;background:white;border:1px solid #dce4e9;border-radius:16px;overflow:hidden}
+article:nth-child(2){--tone:#08786e;--soft:#e5f6f1}article:nth-child(3){--tone:#355ab2;--soft:#eaf0ff}
+.line{padding:16px 22px;color:white;background:var(--tone)}.line strong{font-size:21px}.line span{font-size:14px;opacity:.92}
+.flow{padding:20px 20px 16px}.box{background:var(--soft);border-radius:9px;padding:12px 15px;text-align:center;min-height:80px;display:flex;flex-direction:column;justify-content:center}
+b{font-size:18px;display:block;color:var(--tone)}.box span,.note{font-size:15px;color:#405465}.arrow{height:29px;display:grid;place-items:center;color:var(--tone);font-size:21px}
+.pair>*{flex:1}.pair .box{padding:11px 6px}.pair b{font-size:16px}.note{border-top:1px dashed #becbd4;margin-top:16px;padding-top:13px}
+.bar{margin:20px 0;padding:16px 22px;background:#142f40;color:white;border-radius:12px;display:flex;align-items:center;gap:24px}.bar strong{color:#95ead2;flex-shrink:0}.bar span{font-size:16px}
+footer{font-size:13px;color:#526575}footer a{color:#355ab2} .sub{color:#516577} @media(max-width:1050px){.grid{grid-template-columns:1fr}header,footer,.bar{flex-direction:column;align-items:start}main{padding:18px}.box{min-height:65px}}
+@media print{nav{display:none}.pane{display:block;break-after:page}.grid{grid-template-columns:repeat(3,1fr)}}
+</style><main><header><div><small>BINANCE　 /　 2026.12.14　 /　 ARCHITECTURE REVIEW</small>
+<h1 id="title"></h1><div class="sub" id="subtitle"></div></div><nav><button>业务流程</button><button>技术架构</button></nav></header>
+<section id="canvas"></section><footer><span>重构前以 7cd8e231 为代码基线　·　线上以 12 月 14 日维护与授权记录为准　·　蓝色为本地候选</span><a href="2026-12-14-entry-renewal.md">查看授权核验记录 ↗</a></footer></main>
+<script>
+const pages=[
+['资金如何分配，谁能开仓','从上到下阅读每列。主账户保留三项策略，网格继续独立核算。',[
+[['主账户四项参与分配','MCTPS 原版、激进版、新币做空、HRS'],['原四项月度规则','按旧参与名单生成计划'],['开仓政策单独生效','授权有期限，额度受策略上限约束'],['策略按条件申请入场','到期拒绝新开仓，不要求平掉原仓位'],'HRS 同时占用资金份额和实盘监控资源。'],
+[['主账户三项运行，HRS 已停','保留原账户归属、历史收益和风险记录'],['12 月账本仍有四项','HRS 的 52.36 USDT 未提前转分'],['三项第 6 版开仓政策','已续至 2027 年 1 月 14 日 16:31'],['原有限额和禁加仓继续有效','原版与新币限额，激进版减半'],'历史风险第 5 版与开仓授权第 6 版分别管理。'],
+[['主账户只给三项排名','按上月已实现净收益率从高到低排列'],['保留至少 15% 后分配','按 30 ∶ 25 ∶ 20 归一化，受限余额留存'],['计划试算与开仓许可分离','需独立风控检查，月度计算不自动续权'],['发单前复查授权与正式风险点','资料缺失或过期时拒绝新增风险'],'52.36 USDT 在次月资金池内只计一次。自动写账仍关闭。']
+], '独立网格','网格不参与主账户排名。SQLite 保存执行账本，PostgreSQL 用于查询，维护后的 1,015 个订单标识和 100 笔成交已核对一致。'],
+['请求如何调度，风险如何传到订单','三条路径分别展示取证、风险判断和执行。影子数据只作核对，不写成正式采样。',[
+[['交易所与本地账本','行情、账户、成交和收入事件'],['AI Tuner 调度多类任务','正式采样与辅助读取竞争请求额度'],['历史计算与实时任务共享资源','任务重叠会增加内存峰值和排队时间'],['各策略检查入场政策','有额度不代表账户采样连续'],'风险、研究、归档和实盘监控的故障边界不够清晰。'],
+[['经典合约主账户','服务器签名读取持仓、成交与账户流水'],['正式采样与影子观察并行','旧版采样仍运行，候选调度断网验证'],['风险证据写入 PostgreSQL','153 段历史例外，新增缺口不自动豁免'],['现有策略继续执行原版检查','独立网格已修复投影列宽与心跳路径'],'备份已演练恢复。HRS 历史已归档，研究任务不作为放行条件。'],
+[['采样优先，辅助请求让路','观察、估值错峰，保留交易所限流'],['历史计算单独控制资源','历史任务互斥，月度工作进程限制内存'],['审批、正式点和收入归因核对','主账户、版本、回撤、时效均须匹配'],['三策略新开仓再次验证','平仓、保护单和网格不走这条检查'],'跨进程共享预算仍需部署配置。慢启动后重新错峰。']
+], '验证边界','断网观察只验证请求调度。生产签名链路、切换回滚及持续稳定性仍须验证。新检查可能增加拒单，需在无交易环境统计拒绝原因。']
+]
+const labels=[['01　重构前','代码基线'],['02　当前线上','已生效'],['03　重构候选','未发布']]
+function show(i){let [title,sub,cols,key,note]=pages[i];document.getElementById('title').textContent=title;document.getElementById('subtitle').textContent=sub
+document.querySelectorAll('button').forEach((b,j)=>{b.setAttribute('aria-pressed',j===i);b.onclick=()=>show(j)})
+document.getElementById('canvas').innerHTML='<div class="grid">'+cols.map((c,k)=>'<article><div class="line"><strong>'+labels[k][0]+'</strong><span>'+labels[k][1]+'</span></div><div class="flow">'+c.slice(0,4).map(v=>'<div class="box"><b>'+v[0]+'</b><span>'+v[1]+'</span></div>').join('<div class="arrow">↓</div>')+'<div class="note">'+c[4]+'</div></div></article>').join('')+'</div><div class="bar"><strong>'+key+'</strong><span>'+note+'</span></div>'}
+show(0)
+</script></html>

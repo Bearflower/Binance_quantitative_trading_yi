@@ -17,6 +17,7 @@ from pathlib import Path
 import tempfile
 import time
 
+from scripts.execution_facts_health import DEFAULT_HEALTH_PATH, healthy
 from scripts.collect_execution_facts import (
     BEIJING, CoveragePreservingSink, collector_writer_lock,
     CollectorExporter, _build_client_from_env, _maybe_open_sink, _maybe_close_sink,
@@ -65,6 +66,54 @@ def _frontier(rows, account, stream, target):
         INCOME_SOURCES if kind else FILL_SOURCES,kind,symbol)
 
 
+async def _frontiers(db, account, cutover, target, streams):
+    """Fold ordered classic intervals, retaining at most one batch per snapshot."""
+    boundary = account_cutover_ms(account)
+    if (boundary is None or cutover < boundary or any(s[2] < boundary for s in streams)
+            or not callable(getattr(type(db), 'consume_readonly', None))):
+        rows = await db.fetch_all(_CURSOR_SQL, account, cutover)
+        return {s: _frontier(rows, account, s, target) for s in streams}
+
+    # Earlier PM intervals (including archive) are capped at the cutover.
+    # Follow the existing unique index. Each stream has a single classic source.
+    query = _CURSOR_SQL + """
+        ORDER BY source, account_id, income_type, symbol, window_start_ms"""
+    keys = {(kind, symbol): (kind, symbol, start) for kind, symbol, start in streams}
+    result = {s: s[2] for s in streams}
+    previous = {}
+    batches = {}
+    count = 0
+
+    def flush():
+        nonlocal count
+        for stream, rows in batches.items():
+            kind, symbol, _ = stream
+            result[stream] = _frontier(rows, account, (kind, symbol, result[stream]), target)
+        batches.clear()
+        count = 0
+
+    def consume(row):
+        nonlocal count
+        stream = keys.get((row['income_type'], row['symbol']))
+        if stream is None or row['account_id'] != account:
+            return
+        sources = INCOME_SOURCES if stream[0] else FILL_SOURCES
+        if row['source'] != sources[1]:
+            return
+        left = int(row['window_start_ms'])
+        if stream in previous and left < previous[stream]:
+            raise ValueError('continuous_cursor_order')
+        previous[stream] = left
+        batches.setdefault(stream, []).append(row)
+        count += 1
+        if count >= 512:
+            flush()
+
+    await db.consume_readonly(query, account, cutover, consume=consume)
+    flush()
+    return result
+
+
 def next_tick(previous, now, period):
     return previous + max(1, math.floor((now-previous)/period)+1)*period
 
@@ -80,8 +129,8 @@ async def collect_cycle(exporter, db, *, cutover_ms, target_ms, overlap_ms=60000
     account=exporter.account_id
     started=time.monotonic(); deadline=started+cycle_seconds
     symbols=await _symbols(db,account,cutover_ms,target_ms)
-    cursors=await db.fetch_all(_CURSOR_SQL,account,cutover_ms)
     streams=_streams(cutover_ms,target_ms,symbols)
+    before = await _frontiers(db, account, cutover_ms, target_ms, streams)
     offset=rotation%len(streams)
     ordered=streams[offset:]+streams[:offset]
     attempts=[]
@@ -89,7 +138,7 @@ async def collect_cycle(exporter, db, *, cutover_ms, target_ms, overlap_ms=60000
         remaining=deadline-time.monotonic()
         if remaining<=0: break
         kind,symbol,start=stream
-        frontier=_frontier(cursors,account,stream,target_ms)
+        frontier=before[stream]
         retention_floor=target_ms-89*86400000
         if frontier < retention_floor:
             attempts.append(dict(income_type=kind,symbol=symbol,complete=False,
@@ -124,11 +173,12 @@ async def collect_cycle(exporter, db, *, cutover_ms, target_ms, overlap_ms=60000
     # New symbols discovered by this cycle's income must be in the health gate,
     # even when the remaining deadline leaves their fill collection to next tick.
     symbols=await _symbols(db,account,cutover_ms,target_ms)
-    rows=await db.fetch_all(_CURSOR_SQL,account,cutover_ms)
+    current = _streams(cutover_ms, target_ms, symbols)
+    after = await _frontiers(db, account, cutover_ms, target_ms, current)
     statuses=[]
-    for stream in _streams(cutover_ms,target_ms,symbols):
+    for stream in current:
         kind,symbol,left=stream
-        frontier=_frontier(rows,account,stream,target_ms)
+        frontier=after[stream]
         statuses.append(dict(income_type=kind,symbol=symbol,covered_until_ms=frontier,
                              lag_ms=target_ms-frontier))
     common=min(r['covered_until_ms'] for r in statuses)
@@ -152,16 +202,35 @@ def write_health(path, report):
             temporary.unlink(missing_ok=True)
 
 
-def healthy(path, now_ms=None):
-    try:
-        row=json.loads(Path(path).read_text())
-        now_ms=int(time.time()*1000) if now_ms is None else now_ms
-        return (row.get('complete') is True and type(row.get('observed_at_ms')) is int
-                and 0<=now_ms-row['observed_at_ms']<=90000
-                and type(row.get('common_covered_until_ms')) is int
-                and 0<=now_ms-row['common_covered_until_ms']<=120000)
-    except (OSError,ValueError,TypeError):
-        return False
+def collection_failure(account, exc, now_ms, path, streak):
+    busy = isinstance(exc, RuntimeError) and str(exc) == 'execution_facts_writer_busy'
+    report = dict(account_id=account, complete=False, observed_at_ms=now_ms,
+                  error_type=type(exc).__name__, deferred=busy, level='error')
+    if busy:
+        report.update(reason='execution_facts_writer_busy', consecutive_deferrals=streak)
+        if streak == 1 and healthy(path, now_ms):
+            report['level'] = 'warning'
+    return report
+
+
+async def collect_tick(db, exporter, args, cutover, rotation, limits):
+    """Wait at most one monthly writer pass. Never reserve API weight while waiting."""
+    from shared.egress_budget import continuous_facts
+    account = exporter.account_id
+    started = time.monotonic()
+    # Normal cadence 30s, reads <=25s. Reserve 30s of the 120s freshness
+    # horizon for scheduler jitter and release. No catch-up burst on overrun.
+    wait = max(0, min(35, 90 - args.interval_seconds - args.cycle_seconds))
+    async with collector_writer_lock(db, account, wait_seconds=wait):
+        waited = int((time.monotonic() - started) * 1000)
+        with continuous_facts(account):
+            report = await asyncio.wait_for(collect_cycle(
+                exporter, db, cutover_ms=cutover, target_ms=int(time.time()*1000)-1000,
+                overlap_ms=args.overlap_ms, max_window_ms=args.max_window_ms, rotation=rotation,
+                cycle_seconds=args.cycle_seconds, stream_seconds=args.stream_seconds,
+                window_limits=limits), timeout=args.cycle_seconds)
+    report['writer_wait_ms'] = waited
+    return report
 
 
 async def _run(args):
@@ -191,15 +260,11 @@ async def _run(args):
             sink=CoveragePreservingSink(sink,replay_partial=False),refresh_completed=True,
             page_limit=1000,max_pages=args.max_pages)
         rotation=0;scheduled=time.monotonic();limits={}
+        deferrals = 0
         while True:
             deferred=False
             try:
-                async with collector_writer_lock(db,account):
-                    report=await asyncio.wait_for(collect_cycle(exporter,db,cutover_ms=cutover,
-                        target_ms=int(time.time()*1000)-1000,overlap_ms=args.overlap_ms,
-                        max_window_ms=args.max_window_ms,rotation=rotation,
-                        cycle_seconds=args.cycle_seconds,stream_seconds=args.stream_seconds,
-                        window_limits=limits),timeout=args.cycle_seconds)
+                report = await collect_tick(db, exporter, args, cutover, rotation, limits)
                 rotation=report.pop('next_rotation')
                 for attempt in report['attempts']:
                     if attempt.get('error_type')=='IncompletePageBudget':
@@ -207,11 +272,14 @@ async def _run(args):
                         limits[key]=max(1000,(attempt['end_ms']-attempt['start_ms'])//2)
                 report.update(uid_sha256=uid,collector_recovery_sha256=pin)
             except Exception as exc:
-                deferred=isinstance(exc,RuntimeError) and str(exc)=='execution_facts_writer_busy'
                 rotation+=1
-                report=dict(account_id=account,complete=False,observed_at_ms=int(time.time()*1000),
-                            error_type=type(exc).__name__,deferred=deferred)
-            if not deferred:
+                report = collection_failure(account, exc, int(time.time()*1000),
+                                            args.health_path, deferrals + 1)
+                deferred = report['deferred']
+            if deferred:
+                deferrals += 1
+            else:
+                deferrals = 0
                 write_health(args.health_path,report)
             print(json.dumps(report,sort_keys=True),flush=True)
             if args.once:return 0 if report['complete'] else 2
@@ -230,7 +298,7 @@ def main():
     parser.add_argument('--max-pages',type=int,default=2)
     parser.add_argument('--max-window-ms',type=int,default=604799999)
     parser.add_argument('--overlap-ms',type=int,default=60000)
-    parser.add_argument('--health-path',default='/app/logs/execution-facts-health.json')
+    parser.add_argument('--health-path',default=DEFAULT_HEALTH_PATH)
     parser.add_argument('--healthcheck',action='store_true')
     parser.add_argument('--once',action='store_true')
     args=parser.parse_args()

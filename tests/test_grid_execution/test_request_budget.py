@@ -161,3 +161,22 @@ async def test_classic_flat_eleven_order_start_fits_one_weight_window(tmp_path, 
             levels=plan.levels,filters=s.filters,stop_loss_low=plan.stop_loss_low,stop_loss_high=plan.stop_loss_high)
     assert len(weights)==before
     store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status', [418, 429])
+async def test_observer_http_throttle_without_exchange_code(monkeypatch, status):
+    from shared.binance_api import BinanceClient
+    from strategies.grid.execution.request_budget import GridObserverClient, GridObserverDeferred
+    client = GridObserverClient('test','test',use_unified_account=False)
+    error = RuntimeError('http limit')
+    error.status = status
+    error.headers = {'Retry-After':'180'}
+    request = AsyncMock(side_effect=error)
+    monkeypatch.setattr(BinanceClient,'_request_once',request)
+    start = client.request_budget.clock()
+    for _ in range(2):
+        with pytest.raises(GridObserverDeferred):
+            await client._request_once('GET','/fapi/v1/order',{'symbol':'ETHUSDT'})
+    assert client.request_budget.hard_cooldown_until >= start+180
+    request.assert_awaited_once()

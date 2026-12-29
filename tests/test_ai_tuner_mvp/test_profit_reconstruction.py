@@ -162,6 +162,7 @@ def test_daily_job_uses_explicit_receipt_without_faking_native_anchors(tmp_path,
     monkeypatch.setattr('shared.accounting.equity_bridge.signed_spot_uid_sha256',AsyncMock(return_value=UID))
     native=AsyncMock(side_effect=AssertionError('no raw anchor read or write'))
     monkeypatch.setattr('shared.accounting.equity_bridge.read_anchors',native)
+    monkeypatch.setattr('shared.accounting.equity_bridge.read_financial_anchors',native)
     monkeypatch.setattr('ai_tuner.allocation.profit_reconstruction.load_receipt',lambda *a:receipt())
     monkeypatch.setattr('time.time',lambda:NOW/1000)
     db=AsyncMock()

@@ -3,7 +3,7 @@
 import time
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
 from shared.utils.logger import get_logger
 from shared.core.database import Database
@@ -159,7 +159,7 @@ async def _ensure_table_ready(conn, table_name: str, symbol: str, interval: str)
     logger.info(f"K 线表自动创建成功：{table_name}")
 
 
-async def _resolve_ready_table(conn, symbol: str, interval: str) -> str:
+async def _resolve_ready_table(conn, symbol: str, interval: str, *, read_only=False) -> str:
     """读路径共用（/klines/latest 与 /indicators）：校验表名并确保表可用。
 
     契约（P0-C-AC1）：
@@ -173,7 +173,11 @@ async def _resolve_ready_table(conn, symbol: str, interval: str) -> str:
         table_name = await _validated_read_table_name(conn, symbol, interval)
     except SymbolNotCollectedError:
         return ""
-    await _ensure_table_ready(conn, table_name, symbol, interval)
+    if read_only:
+        if not await _resolve_table_exists(conn, table_name):
+            raise TableUnavailableError(f"历史行情表缺失：{table_name}")
+    else:
+        await _ensure_table_ready(conn, table_name, symbol, interval)
     return table_name
 
 
@@ -182,6 +186,7 @@ async def get_latest_klines(
     symbol: str = Query(..., description="交易对，如 BTCUSDT"),
     interval: str = Query(..., description="时间间隔，如 1h"),
     limit: int = Query(10, ge=1, le=100, description="获取数量"),
+    closed_before_ms: Optional[int] = None,
 ):
     """
     获取最新 K 线数据
@@ -201,22 +206,38 @@ async def get_latest_klines(
         # P0-2：读路径前置格式校验（不触达 DB）；非法输入在连库之前即 400
         _precheck_read_format(symbol, interval)
         table_name = ""
+        params = {"limit": limit}
+        response = {}
+        predicate = ""
+        if closed_before_ms is not None:
+            if (type(closed_before_ms) is not int or closed_before_ms <= 0
+                    or closed_before_ms > int(time.time()*1000)):
+                raise HTTPException(status_code=400, detail="历史截止毫秒无效")
+            # 行情表采用 UTC 无时区时间，按开盘列定位索引，再核实收盘边界。
+            params["cutoff"] = datetime.fromtimestamp(closed_before_ms / 1000, timezone.utc).replace(tzinfo=None)
+            predicate = "WHERE open_time < :cutoff AND close_time < :cutoff"
+            response["closed_before_ms"] = closed_before_ms
 
         async with db.get_connection() as conn:
             # P0-2：白名单 OR「表已存在且格式合法」+ 确保表可用；不可用即返回「无数据」
-            table_name = await _resolve_ready_table(conn, symbol, interval)
+            table_name = await _resolve_ready_table(conn, symbol, interval, read_only=closed_before_ms is not None)
             if not table_name:
-                return {"code": 0, "message": "无数据", "data": []}
+                return {**response, "code": 0, "message": "无数据", "data": []}
 
             query = f"""
-                SELECT * FROM {table_name}
+                SELECT * FROM {table_name} {predicate}
                 ORDER BY open_time DESC
                 LIMIT :limit
             """
-            rows = await conn.fetch_all(query, {"limit": limit})
+            rows = await conn.fetch_all(query, params)
 
             if not rows:
-                return {"code": 0, "message": "无数据", "data": []}
+                return {**response, "code": 0, "message": "无数据", "data": []}
+
+            def millis(value):
+                if closed_before_ms is not None and value.tzinfo is None:
+                    value = value.replace(tzinfo=timezone.utc)
+                return int(value.timestamp() * 1000)
 
             klines = []
             for row in rows:
@@ -230,13 +251,13 @@ async def get_latest_klines(
                 kline = {
                     "symbol": symbol,
                     "interval": interval,
-                    "open_time": int(row["open_time"].timestamp() * 1000),
+                    "open_time": millis(row["open_time"]),
                     "open_price": open_price,
                     "high_price": float(row["high_price"]),
                     "low_price": float(row["low_price"]),
                     "close_price": close_price,
                     "volume": float(row["volume"]),
-                    "close_time": int(row["close_time"].timestamp() * 1000),
+                    "close_time": millis(row["close_time"]),
                     "quote_volume": float(row["quote_volume"]),
                     "trade_count": row["trade_count"],
                     "taker_buy_volume": float(row["taker_buy_volume"]),
@@ -250,7 +271,7 @@ async def get_latest_klines(
             # 反转顺序，按时间正序返回
             klines.reverse()
 
-            return {"code": 0, "message": "success", "data": klines}
+            return {**response, "code": 0, "message": "success", "data": klines}
 
     except HTTPException:
         # 格式非法（注入风险）→ 400，原样上抛（不再按 detail 文案区分）
@@ -264,7 +285,7 @@ async def get_latest_klines(
         # 防御性处理：表存在检查有竞态条件时兜底
         if "does not exist" in error_msg:
             logger.warning(f"K 线表 {table_name} 不存在（竞态），返回空数据")
-            return {"code": 0, "message": "无数据", "data": []}
+            return {**response, "code": 0, "message": "无数据", "data": []}
         logger.error(f"获取 K 线数据失败：{e}")
         raise HTTPException(status_code=500, detail=error_msg)
 

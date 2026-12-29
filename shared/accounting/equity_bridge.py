@@ -1,10 +1,12 @@
 """保存 PM 期末和经典合约期初证据，按权益计量范围分段计算收益。"""
+import asyncio
 from datetime import timedelta, timezone
 from decimal import Decimal
 import hashlib
 import os
 
 from .account_cutover import classic_cutover_ms
+from .financial_anchors import verify_financial_anchors
 
 BEIJING = timezone(timedelta(hours=8))
 _INSERT = """
@@ -119,18 +121,36 @@ async def save_observation(db, observation, observed_at, total, available, count
 
 
 async def read_anchors(db, cutover, expected_uid=None):
+    """操作门槛，不能作为跨期财务换算证明。"""
     rows = await db.fetch_all(
         "SELECT observation,total_equity,exchange_uid_sha256 FROM trading.account_mode_equity "
         "WHERE account_id=$1 AND cutover_ms=$2 AND snapshot_date IS NULL",
         main_account(), cutover,
     )
     anchors = {row["observation"]: money(row["total_equity"]) for row in rows}
-    if set(anchors) != {"pm_final", "classic_open"} or min(anchors.values()) <= 0:
+    if len(rows) != 2 or set(anchors) != {"pm_final", "classic_open"} or min(anchors.values()) <= 0:
         raise ValueError("缺少有效的 PM 期末或经典期初权益")
     identities = {row.get("exchange_uid_sha256") for row in rows}
-    if len(identities) != 1 or None in identities or (expected_uid is not None and expected_uid not in identities):
+    if (len(identities) != 1 or not all(isinstance(uid, str) and uid.strip() for uid in identities)
+            or (expected_uid is not None and expected_uid not in identities)):
         raise ValueError("切换权益锚点与 Binance UID 不符")
     return anchors["pm_final"], anchors["classic_open"]
+
+
+async def read_financial_anchors(db, cutover, *, purpose, expected_uid=None):
+    """同一 SQL 快照中的原始行必须逐一匹配独立审定的原生采样。"""
+    account = main_account()
+    if account != os.getenv("TRADE_ACCOUNT_ID") or cutover != classic_cutover_ms():
+        raise ValueError("财务锚点账户或切点未配置或不符")
+    rows = await db.fetch_all(
+        "SELECT account_id,cutover_ms,observation,snapshot_date,observed_at,total_equity,"
+        "available_balance,open_positions,evidence_ref,exchange_uid_sha256 "
+        "FROM trading.account_mode_equity "
+        "WHERE account_id=$1 AND cutover_ms=$2 AND snapshot_date IS NULL",
+        account, cutover,
+    )
+    return await asyncio.to_thread(verify_financial_anchors, rows, account=account, cutover=cutover,
+                                   expected_uid=expected_uid, purpose=purpose)
 
 
 async def classic_daily_equity(db, cutover, start, end):
@@ -157,22 +177,19 @@ async def classic_position_owner(db, position, cutover, *, verified_flat_at=None
     end_ms = int(position["updateTime"]) + 1
     end = datetime.fromtimestamp(end_ms / 1000, timezone.utc)
     account = main_account()
+    # 期初权益只证明资金时点，不能替代该品种的空仓证明。
     anchor = await db.fetch_one(
-        "SELECT GREATEST((SELECT observed_at FROM trading.account_mode_equity "
-        "WHERE account_id=$1 AND cutover_ms=$2 AND observation='classic_open' AND observed_at < $4),"
-        "(SELECT MAX(flat_at) FROM trading.position_flat_baseline "
+        "SELECT MAX(flat_at) AS flat_at FROM trading.position_flat_baseline "
         "WHERE account_id=$1 AND symbol=$3 AND exchange_qty=0 AND flat_at >= to_timestamp($2::bigint/1000.0) "
-        "AND flat_at < $4)) AS flat_at", account, cutover, symbol, end,
+        "AND flat_at < $4", account, cutover, symbol, end,
     )
-    start = anchor["flat_at"] if anchor else None
-    if verified_flat_at is not None:
-        if (verified_flat_at.tzinfo is None
-                or int(verified_flat_at.timestamp() * 1000) < cutover
-                or verified_flat_at >= end):
-            return None
-        start = max(start, verified_flat_at) if start else verified_flat_at
-    if start is None:
+    boundary = datetime.fromtimestamp(cutover / 1000, timezone.utc)
+    candidates = [stamp for stamp in (anchor["flat_at"] if anchor else None, verified_flat_at)
+                  if stamp is not None]
+    if not candidates or any(not isinstance(stamp, datetime) or stamp.utcoffset() is None
+                             or not boundary <= stamp < end for stamp in candidates):
         return None
+    start = max(candidates)
     start_ms = int(start.timestamp() * 1000)
     cursors = await db.fetch_all(_CURSOR_SQL, account, start_ms, end_ms)
     if coverage_watermark(cursors, account, start_ms, end_ms, FILL_SOURCES, None, symbol) < end_ms:

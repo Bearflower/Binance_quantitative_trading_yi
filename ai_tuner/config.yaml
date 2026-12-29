@@ -682,6 +682,12 @@ profit_extraction:
 # 月度资金分配配置
 # ============================================================
 capital_allocation:
+  # 月报刷新与只读证据进程串行，共用总时限。按隔离回放峰值约 493 MiB、父进程基线和容器余量设定。
+  history_worker:
+    timeout_seconds: 600
+    max_worker_mib: 512
+    reserve_mib: 128
+    poll_ms: 100
   mode: shadow_only
   enabled: false                            # 是否启用月度资金分配
   total_capital: 1000.0                    # 总资金池（USDT）

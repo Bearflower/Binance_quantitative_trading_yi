@@ -8,6 +8,7 @@ import traceback
 from shared.core.database import DatabaseManager
 from shared.utils.logger import get_logger
 from shared.utils.table_exists import table_exists
+from . import hourly_gap
 from .binance_client import BinanceClient
 from .registry import registry
 from .table_name_guard import build_kline_table_name
@@ -66,6 +67,7 @@ class KlineCollector:
         start_time: Optional[int] = None,
         end_time: Optional[int] = None,
         limit: int = 500,
+        *, history=None,
     ) -> List[KlineData]:
         """
         采集单个交易对的 K 线数据
@@ -107,6 +109,12 @@ class KlineCollector:
             klines = []
             for data in raw_data:
                 try:
+                    if history is not None:
+                        normal_start, target, candidates = history
+                        if data[0] == target:
+                            candidates.append(data)
+                        if type(data[0]) is not int or data[0] < normal_start:
+                            continue
                     kline = KlineData.from_binance_data(symbol, interval, data)
                     if kline.close_time < requested_at_ms:
                         klines.append(kline)
@@ -132,7 +140,7 @@ class KlineCollector:
                 raise
             return []
 
-    async def store_klines(self, klines: List[KlineData]) -> int:
+    async def store_klines(self, klines: List[KlineData], *, fail_on_error=False) -> int:
         """
         存储 K 线数据到数据库
 
@@ -179,7 +187,7 @@ class KlineCollector:
             else:
                 logger.error(f"存储 K 线数据失败：{e}")
                 self.stats["total_errors"] += 1
-            if self.strict_errors:
+            if self.strict_errors or fail_on_error:
                 raise
             return 0
 
@@ -343,7 +351,7 @@ class KlineCollector:
             return False
 
     async def collect_recent(
-        self, symbol: str, interval: str, minutes: int = 5
+        self, symbol: str, interval: str, minutes: int = 5, *, repair_hour: bool = False
     ) -> int:
         """
         采集最近 N 分钟的 K 线数据（采集已收盘的 K 线）
@@ -368,20 +376,45 @@ class KlineCollector:
         end_time = int((now - timedelta(minutes=1)).timestamp() * 1000)
         start_time = int((now - timedelta(minutes=minutes + 1)).timestamp() * 1000)
 
-        klines = await self.collect_klines(
-            symbol, interval, start_time=start_time, end_time=end_time
-        )
+        current_time = int(now.timestamp() * 1000)
+        target = None
+        candidates = []
+        if repair_hour and hourly_gap.eligible(symbol, interval, minutes):
+            try:
+                target = await asyncio.wait_for(
+                    hourly_gap.find_gap(self.db, symbol, current_time, start_time), timeout=0.5)
+            except Exception as exc:
+                logger.warning(f"{symbol} 小时缺口检查失败，继续采集最新行情 {type(exc).__name__}")
 
+        extra = {"history": (start_time, target, candidates)} if target is not None else {}
+        klines = await self.collect_klines(
+            symbol, interval, start_time=target or start_time, end_time=end_time, **extra
+        )
         if klines:
-            # 过滤掉未收盘的 K 线
-            current_time = int(now.timestamp() * 1000)
             filtered_klines = [k for k in klines if k.close_time < current_time]
-            
             if filtered_klines:
-                stored = await self.store_klines(filtered_klines)
+                if target is None:
+                    stored = await self.store_klines(filtered_klines)
+                else:
+                    # 最新窗口写失败必须让定时任务失败，零新增（已存在）才可继续。
+                    stored = await self.store_klines(filtered_klines, fail_on_error=True)
+                    hour = hourly_gap.HOUR
+                    latest = current_time // hour * hour - hour
+                    if not any(k.open_time == latest and k.close_time == latest+hour-1
+                               for k in filtered_klines):
+                        raise ValueError("缺少最新已闭合行情")
+                    try:
+                        added = await asyncio.wait_for(
+                            hourly_gap.insert_missing(self.db, symbol, target, candidates), timeout=2)
+                        stored += added
+                        self.stats["total_stored"] += added
+                    except Exception as exc:
+                        logger.error(f"{symbol} 小时补点未完成 {target} {type(exc).__name__}")
                 logger.info(f"采集 {symbol} {interval}：获取{len(klines)}条，过滤后{len(filtered_klines)}条，存储{stored}条")
                 return stored
 
+        if target is not None:
+            raise RuntimeError("缺口检查时未取得当前窗口行情")
         return 0
 
     async def validate_registered_symbols(self) -> int:

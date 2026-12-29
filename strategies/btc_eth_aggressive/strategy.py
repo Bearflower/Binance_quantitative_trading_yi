@@ -61,6 +61,9 @@ from shared.position_ownership import (
 from shared.order_fill_waiter import OrderFillResult
 from shared.reduce_only_close import close_remaining
 from shared import protection_retry
+from shared.strategy_decisions import (
+    MTPCSRoute, mtpcs_entry_route, mtpcs_quote_allows_add,
+)
 from shared.position_baseline import (
     DEFAULT_CONTRACT_SIZE,
     calc_graded_positions_margin,
@@ -2460,38 +2463,22 @@ class BTCEthStrategy:
 
         pos = self.positions.get(symbol)
 
-        # ① 无持仓（或已清仓）→ 新开仓路径（原 execute_signal 逻辑主体拆分）
-        if pos is None or pos.current_quantity <= 0:
+        route = mtpcs_entry_route(pos, signal)
+        if route is MTPCSRoute.OPEN:
             allowed, reason = await self._stop_entry_gate(symbol)
             if not allowed:
                 signal['skip_reason'] = reason
                 return False
             return await self._open_new_position(signal)
 
-        # ② 决策1：反向信号拒绝加仓
-        if pos.direction != signal['direction']:
+        if route is not MTPCSRoute.CHECK_PROFIT:
             logger.info(
-                f"{symbol} 反向信号拒绝加仓",
-                position_direction=pos.direction,
-                signal_direction=signal['direction'],
+                f"{symbol} {route.reason}",
+                **route.details,
                 grade=signal.get('grade'),
                 score=signal.get('score')
             )
-            # 预期内的拒绝：回写原因供 main.py 以 warning 记录
-            signal['skip_reason'] = "反向信号拒绝加仓"
-            return False
-
-        # ③ 决策2：已进入分批止盈，拒绝加仓
-        if pos.tp1_hit or pos.tp2_hit:
-            logger.info(
-                f"{symbol} 已进入分批止盈，拒绝加仓",
-                tp1_hit=pos.tp1_hit,
-                tp2_hit=pos.tp2_hit,
-                grade=signal.get('grade'),
-                score=signal.get('score')
-            )
-            # 预期内的拒绝：回写原因供 main.py 以 warning 记录
-            signal['skip_reason'] = "已进入分批止盈，拒绝加仓"
+            signal['skip_reason'] = route.reason
             return False
 
         # ④ 决策3：持仓浮亏，拒绝加仓
@@ -3201,11 +3188,7 @@ class BTCEthStrategy:
         if position.entry_price is None or position.entry_price <= 0:
             return True
         current_price = await self._get_current_price(symbol)
-        if current_price is None:
-            return True
-        if position.direction == 'LONG':
-            return current_price > position.entry_price
-        return current_price < position.entry_price
+        return mtpcs_quote_allows_add(position, current_price)
 
     async def _cancel_orders_for_rebuild(self, symbol: str, position: PositionState) -> bool:
         """加仓重建前取消旧条件单（stop_loss/tp1/tp2/trailing，逐个取消）
