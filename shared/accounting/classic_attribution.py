@@ -298,12 +298,25 @@ async def _read_link_batches(client, symbols, start_ms, end_ms, batch_windows, *
     return links
 
 
-async def reconcile_classic_attribution(db, client, acceptance=None, *, read_deadline=None):
+async def reconcile_classic_attribution(db, client, acceptance=None, *, read_deadline=None,
+                                        phases=None):
     """Verify external positions, then re-read/replay/write in SERIALIZABLE.
 
     ``acceptance`` may pin a caller's revision; it is never trusted instead of
     rereading the administrator receipt. Any API failure aborts without writes.
+
+    ``phases``：可选诊断容器（dict）。若传入，则在各阶段开始/完成时记录
+    ``phases['phase']``（当前阶段名）与 ``phases['elapsed_ms']``（自调用起累计耗时）。
+    异常路径下 phases 保留「最近进行中」的阶段，供调用方记日志定位；不改变返回值、
+    不进入 financial payload、不携带敏感信息。默认 None 时无任何开销。
     """
+    def _mark(name):
+        if phases is not None:
+            phases['phase'] = name
+            phases['elapsed_ms'] = round((time.monotonic() - call_start) * 1000)
+
+    call_start = time.monotonic()
+    _mark('uid')
     if (not isinstance(client,ReadOnlyBinanceClient) or client.use_unified_account
             or client.testnet or client.base_url.rstrip('/')!='https://fapi.binance.com'):
         raise ClassicAttributionBlocked('classic_readonly_production_client_required')
@@ -318,6 +331,7 @@ async def reconcile_classic_attribution(db, client, acceptance=None, *, read_dea
     start=policy.classic_flat_at
     target_ms=int(time.time()*1000)-1000
     target=datetime.fromtimestamp(target_ms/1000,timezone.utc)
+    _mark('preliminary_facts')
     async with db.pool.acquire() as connection:
         # Wait for any in-flight income writer before taking the snapshot.
         async with income_account_lock(connection,account):
@@ -346,6 +360,7 @@ async def reconcile_classic_attribution(db, client, acceptance=None, *, read_dea
                             fill_times_by_symbol.setdefault(sym, []).append(fr['trade_time_utc'])
                 except Exception:
                     fill_times_by_symbol = None
+    _mark('watermark')
     symbols=_symbols(preliminary)
     end_ms=verified_fact_cutoff(preliminary['cursors'],account,
         int(start.timestamp()*1000),target_ms,symbols)
@@ -363,6 +378,7 @@ async def reconcile_classic_attribution(db, client, acceptance=None, *, read_dea
         fill_times_ms_by_symbol = {
             sym: [int(t.timestamp()*1000) for t in ts if t is not None and int(t.timestamp()*1000) < end_ms]
             for sym, ts in fill_times_by_symbol.items()}
+    _mark('window_budget')
     from shared.egress_budget import attribution_active, plan_attribution_window
     batch_windows = 0
     if symbols and attribution_active():
@@ -371,7 +387,12 @@ async def reconcile_classic_attribution(db, client, acceptance=None, *, read_dea
         windows = (span_ms + MAX_ALGO_WINDOW_MS - 1) // MAX_ALGO_WINDOW_MS
         batch_windows = await _bounded_read(read_deadline, 'window_budget', plan_attribution_window, len(symbols), windows)
     quantities={}; proofs={}
-    for symbol in symbols:
+    _mark('positions')
+    for index, symbol in enumerate(symbols):
+        # 记录当前币种序号：超时/异常时 phases 保留「正在处理第几个币种」。
+        if phases is not None:
+            phases['symbol'] = symbol
+            phases['symbol_index'] = index
         quantity, reason, proof = await _bounded_read(
             read_deadline, 'positions', verified_position_at_cutoff, client, symbol, end_ms)
         if reason:
@@ -379,14 +400,17 @@ async def reconcile_classic_attribution(db, client, acceptance=None, *, read_dea
         quantities[symbol]=quantity;proofs[symbol]=proof
     # 交易所水位：用 target_ms（= now-1s）作为 exchange_now_ms；fill 覆盖水位用 end_ms。
     cutover_ms = account_cutover_ms(account)
+    _mark('links')
     links = await _bounded_read(read_deadline, 'links', _read_link_batches, client, symbols,
                                 int(start.timestamp()*1000), end_ms, batch_windows,
                                 account=account, cutover_ms=cutover_ms,
                                 fill_times_by_symbol=fill_times_ms_by_symbol,
                                 fill_watermark_ms=end_ms, exchange_now_ms=target_ms) if symbols else []
+    _mark('before_replay')
     if read_deadline is not None and time.monotonic() >= read_deadline:
         raise AttributionReadTimeout('before_replay')
     links=[dict(row,account_id=account) for row in links]
+    _mark('replay')
     async with db.pool.acquire() as connection:
         async with income_account_lock(connection,account):
             async with connection.transaction(isolation='serializable'):
@@ -422,6 +446,7 @@ async def reconcile_classic_attribution(db, client, acceptance=None, *, read_dea
                                 'flat_evidence_sha256':policy.classic_flat_evidence_sha256,
                                 'position_at_cutoff':proofs[row['symbol']]}
                     result=await apply_plan(connection,plan,coverage_complete=True)
+    _mark('done')
     return dict(status='PARTIAL' if plan['rejected'] else 'VERIFIED',account_id=account,
         uid_sha256=uid,ready=not plan['rejected'],pending=plan['rejected'],coverage_end_ms=end_ms,
         end_ms=end_ms,receipt_sha256=policy.receipt_sha256,write_result=result,

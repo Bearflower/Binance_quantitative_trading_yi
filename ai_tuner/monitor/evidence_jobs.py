@@ -277,6 +277,9 @@ class EvidenceJobs:
                 elif self._classic_policy is not None:
                     try:
                         stages.append(('attribution', time.monotonic()))
+                        # 轻量阶段诊断容器：随本轮 reconcile 调用创建，超时或异常时
+                        # 保留最近正在进行的阶段（不进 financial payload）。
+                        phases = {}
                         # 临时身份探针使用共享出口时钟。后台归因不占用正式预留。
                         remaining = global_cooldown_remaining()
                         if remaining > 0 and time.monotonic() + remaining + 1 >= read_deadline:
@@ -290,7 +293,14 @@ class EvidenceJobs:
                                 with attribution_priority(budget['account_id'], deadline=read_deadline):
                                     await egress_budget.check_attribution_start(read_deadline)
                                     attribution = await reconcile_classic_attribution(
-                                        self.db, self.pm, acceptance=self._classic_policy, read_deadline=read_deadline)
+                                        self.db, self.pm, acceptance=self._classic_policy,
+                                        read_deadline=read_deadline, phases=phases)
+                        except AttributionReadTimeout:
+                            # AttributionReadTimeout 是 TimeoutError 子类，必须先于外层
+                            # 超时捕获；否则真实 stage（uid/window_budget/positions/
+                            # links/before_replay）会被误判为 scope 整体超时并覆盖成
+                            # whole_attribution。直接 re-raise 保留真实阶段。
+                            raise
                         except (asyncio.TimeoutError, TimeoutError) as exc:
                             expired = scope.expired
                             if not (expired() if callable(expired) else expired):
@@ -307,6 +317,13 @@ class EvidenceJobs:
                         # No prior ownership receipt is reusable. Native collection
                         # rechecks UID and policy, then applies the normal gate.
                         reason = 'classic_attribution_read_timeout'
+                        # 轻量阶段诊断：仅记 warning 日志，含 reason 与 phases（阶段名+
+                        # 耗时）；不放进 financial payload、不打印签名/账户等敏感信息。
+                        logging.getLogger(__name__).warning(
+                            'classic attribution yield: reason=%s stage=%s phases=%s',
+                            reason,
+                            exc.args[0] if isinstance(exc, AttributionReadTimeout) else 'request_budget',
+                            phases)
                         attribution = dict(ready=False, status='BLOCKED_DATA', reason=reason,
                             pending=[reason], account_id=budget['account_id'],
                             receipt_sha256=self._classic_policy.receipt_sha256,

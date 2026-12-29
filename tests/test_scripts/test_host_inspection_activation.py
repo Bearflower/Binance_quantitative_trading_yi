@@ -35,6 +35,12 @@ def test_activation_installs_rendered_inspection_and_env_dropins(tmp_path):
     assert any(c.endswith('/server_check.sh') for c in changes)
     assert any(c.endswith('10-four-v1.conf') for c in changes)
     assert 'four-v1' in (inspect / 'server_check.sh').read_text()
+    # server_check.sh 由 systemd runner 直接执行（flock --shared ... 该脚本），
+    # 安装后必须含可执行位，否则 Permission denied（exit 69）。
+    installed_mode = (inspect / 'server_check.sh').stat().st_mode
+    assert installed_mode & 0o111 == 0o111, oct(installed_mode)
+    # 非执行位资产保持 0644，不被顺带提权。
+    assert (inspect / 'inspection_container_inventory.py').stat().st_mode & 0o111 == 0
     assert legacy.read_bytes() == (ROOT / 'ai_tuner/ops/container_inventory.py').read_bytes()
     assert json.loads((inspect / 'four-labs.json').read_text()) == {}
     dropin = systemd / 'trading-log-retention.service.d/10-four-v1.conf'

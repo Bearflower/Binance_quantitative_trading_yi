@@ -265,7 +265,10 @@ def _update(path, cost, priority, report=0, until=0, *, check_only=False):
             # 同秒内无法判明回报先后，保守计入同秒本地预留。
             local += used
             peak = max(peak, local + reported)
-            if reported > 0:
+            # rows 为 ORDER BY second DESC 降序：reported>0 的首行即「最新」一条回报。
+            # 仅在 s_R 未赋值时取一次，避免被更旧的高 reported 覆盖（跨分钟时旧分钟
+            # 的高回报会放大 estimate，误判 _Capacity/_Boundary 并让路配额）。
+            if reported > 0 and s_R == 0:
                 R, s_R = reported, second
         # Patch A：滚动 60 秒上界估算（取代旧 peak 通胀）。
         # 语义：固定分钟窗 ⊆ 滚动 60 秒窗，守住滚动窗即守住 429 风险；

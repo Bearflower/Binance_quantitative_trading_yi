@@ -24,6 +24,9 @@ REPORTING_UNITS = (
 )
 DROPIN = '[Service]\nEnvironment=TRADING_PORTFOLIO=four-v1\n'
 MARKER = '# managed by deployment/host-inspection/activate.py\n'
+# 需要执行位的安装目标：systemd runner 以 `flock --shared ... server_check.sh`
+# 直接执行该脚本，0644 会导致 Permission denied（exit 69）。其余文件保持 0644。
+EXECUTABLE_TARGETS = frozenset({'server_check.sh'})
 
 
 def _read(path: Path) -> bytes:
@@ -79,7 +82,10 @@ def activate(root: Path, inspect_dir: Path, systemd_dir: Path, *, reload_systemd
     backup = root / '.ops' / f'host-inspection-backup-{stamp}'
     changes = []
     for name, body in files.items():
-        if _atomic_write(inspect_dir / name, body, 0o644, backup / 'inspection' / name):
+        # server_check.sh 由 systemd runner 直接执行（flock --shared ... 该脚本），
+        # 必须保留可执行位；其余资产为 0644。备份目录整体 0700，备份权限不另设。
+        target_mode = 0o755 if name in EXECUTABLE_TARGETS else 0o644
+        if _atomic_write(inspect_dir / name, body, target_mode, backup / 'inspection' / name):
             changes.append(f'{inspect_dir / name}')
     legacy_copy = inspect_dir / 'morning-reporting' / 'container_inventory.py'
     if legacy_copy.is_file():

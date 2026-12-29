@@ -21,6 +21,7 @@ from shared.accounting.history_tolerance import acceptance_digest, validate_hist
 from shared.accounting.monthly_receipt import MODE, build
 from shared.live_portfolio import MAIN
 from ai_tuner.allocation import three_publication as tp
+from ai_tuner.monitor.classic_account_risk import risk_allows_allocation
 
 
 def simulate(policy_payload: dict, prior: dict, risk: dict, *,
@@ -35,6 +36,14 @@ def simulate(policy_payload: dict, prior: dict, risk: dict, *,
     if not tp.january_permitted(policy, tp.JANUARY['period'], tp.JANUARY['policies']):
         raise ValueError('january_pin_or_policy_mismatch')
     net = net or {sid: '0' for sid in MAIN}
+    # 风控闸门：与 three_publication.settle 第168行一致。risk 必须处于 READY 且新鲜，
+    # 否则一月结算只是模拟，不能输出 SIMULATION_OK 误导为「可执行」。
+    # as_of_ms 缺失/非 int 或闸门 False 时直接 raise，不进入 build。
+    if not isinstance(risk, dict) or type(risk.get('as_of_ms')) is not int:
+        raise ValueError('risk_not_ready')
+    now_ms = int(risk['as_of_ms'])
+    if not risk_allows_allocation(risk, policy, now_ms):
+        raise ValueError('risk_not_ready')
     gross, entries = build('2027-01', '2026-12', prior, policy, risk,
                            net, proof, tp.JANUARY['policies'], Decimal(reserve))
     if len(entries) != 3 or {e['strategy_id'] for e in entries} != set(MAIN):
@@ -58,6 +67,7 @@ def simulate(policy_payload: dict, prior: dict, risk: dict, *,
                                              'allocation_constraint')} for e in entries],
                 entries_digest=entries_digest(entries),
                 risk_status=risk.get('status'), risk_reasons=risk.get('reasons'),
+                risk_allowed=True,
                 simulation_only=True)
 
 

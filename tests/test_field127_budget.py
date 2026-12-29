@@ -161,3 +161,32 @@ def test_report_missing_or_stale_does_not_lower_safety(tmp_path, monkeypatch):
     with pytest.raises(quota.Deferred):
         quota._update(path, 66, False)
 
+
+def test_latest_reported_not_oldest_across_minute(tmp_path, monkeypatch):
+    """回归：rows 为 ORDER BY second DESC，R 必须取「最新」一条 reported>0。
+
+    构造 SHELL 两行：(1050,10,20) 较新、(1000,10,900) 较旧（上一分钟的高回报）。
+    _now=1050.0，limit=100 reserve=20，边界 = limit - headroom = 80。
+
+    修复前循环里 `if reported>0: R,s_R=...` 不设首行守卫，会被降序遍历到的**更旧**
+    高 reported=900 覆盖（R=900, s_R=1000）→ estimate≈local(20)+900=920，+30=950>80
+    误判 _Capacity/_Boundary 让路。修复后取首行即最新 R=20 → estimate≈20+20=40，
+    +30=70<=80 放行。
+
+    健壮性：L_le 取决于真实墙钟 off，但新 estimate 无论 30/40，+30 都 ≤80 放行；
+    旧 R=900 时 s_R=1000，两行均不落在 [minute_start,1000)，L_le=0，estimate=920
+    恒 >80 拒绝——新旧路径结论稳定，不依赖 off。
+    """
+    path = _make_db(tmp_path, monkeypatch, limit=100, reserve=20)
+    monkeypatch.setattr(quota, "_now", lambda: 1050.0)
+    _seed(path, [(1050, 10, 20), (1000, 10, 900)])
+    # 修复前会被旧高 reported 放大 → Deferred；修复后取最新 R=20 → 放行。
+    quota._update(path, 30, False)
+    # 放行后：stamp=1050 行 cost=10+30=40，reported 不变（report=0）；旧行 cost 不动。
+    with sqlite3.connect(path) as c:
+        cost_new, rep_new = c.execute(
+            'SELECT cost, reported FROM usage WHERE second=1050').fetchone()
+        cost_old = c.execute('SELECT cost FROM usage WHERE second=1000').fetchone()[0]
+    assert cost_new == 40 and rep_new == 20
+    assert cost_old == 10
+
