@@ -13,7 +13,7 @@ EGRESS = (
     'mtcps-xau-calibrated-shadow',
 )
 RETIRED = ('hrs-strategy', 'hrs-acceptance-reporter', 'ai-tuner-snapshot')
-JANUARY_PIN = 'c3088a1076285202984ded6f23905f7fc4f811b79e2ba4b6746f7c7b8e69fbe8'
+JANUARY_PIN = 'ee18fd336b019271e009c67f31c03681c591cbb7bc180c02279d2552f19c0126'
 OBSERVER_PIN = '84233b39ff2a954c317969484a2aade2920deeab4567c82ca21c751f4601d0d3'
 
 
@@ -75,6 +75,22 @@ def test_main_risk_sampler_is_official_with_read_only_identity():
     assert '/etc/main-observer111:/run/sampler-observer:ro' in volumes
     assert './data/egress123:/app/data/egress' in volumes
     assert (ROOT / 'deployment/sampler-id17/idlaunch.py').is_file()
+
+
+def test_january_publication_pin_matches_revision7_and_deploy_host_assets():
+    from ai_tuner.allocation.three_publication import JANUARY, JANUARY_PIN
+    from shared.accounting.monthly_math import digest
+    assert JANUARY['revision'] == 7
+    assert JANUARY['history'] == '07972484daa1735d862e45ff4123b228d80021e79ff97a92d69d80a00e2aaba9'
+    assert digest(JANUARY) == JANUARY_PIN
+    runtime = (ROOT / 'scripts/remote_deploy_runtime.sh').read_text(encoding='utf-8')
+    assert 'install_funding_schedule_restore' in runtime
+    assert 'install_host_inspection' in runtime
+    for path in ('deployment/host-inspection/server_check.sh',
+                 'deployment/host-inspection/activate.py',
+                 'deployment/funding-restore/funding-schedule-restore.sh',
+                 'deployment/systemd/trading-funding-schedule-restore.service'):
+        assert (ROOT / path).is_file(), path
 
 
 def test_deploy_retires_hrs_and_waits_for_sampler():

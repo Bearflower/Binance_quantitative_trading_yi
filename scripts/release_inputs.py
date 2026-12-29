@@ -16,7 +16,12 @@ COMMON = ('docker-compose.yml','docker-compose.logging.yml',
           'deployment/grid-custody/restore-custody.sh',
           'deployment/systemd/grid-custody-restore.service',
           'deployment/systemd/grid-custody-restore.env',
-          'deployment/sampler-id17/idlaunch.py')
+          'deployment/sampler-id17/idlaunch.py',
+          'deployment/host-inspection/server_check.sh',
+          'deployment/host-inspection/four-labs.json',
+          'deployment/host-inspection/activate.py',
+          'deployment/funding-restore/funding-schedule-restore.sh',
+          'deployment/systemd/trading-funding-schedule-restore.service')
 # 仅用于核对旧版安装日志并回收已结束的暂存目录。
 LEGACY_TIMERS = ('ai_tuner/ops/hrs_observation.py','ai_tuner/ops/log_retention_check.py')
 SQL_DIR = 'database/postgres/init-scripts'

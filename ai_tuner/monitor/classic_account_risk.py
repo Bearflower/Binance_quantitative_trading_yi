@@ -243,7 +243,8 @@ class ClassicPolicyChanged(ValueError):
     """A pinned approval changed before the observation could commit."""
 
 
-async def collect_classic_risk(db, client, account='default', *, attribution=None, expected_receipt_sha256=None):
+async def collect_classic_risk(db, client, account='default', *, attribution=None,
+                               expected_receipt_sha256=None, verified_uid_sha256=None):
     """Collect only GET facts; append risk state atomically, preserving PM storage."""
     from shared.accounting.history_tolerance import read_history_acceptance
     from ai_tuner.monitor.account_risk import classic_budget_block
@@ -256,7 +257,7 @@ async def collect_classic_risk(db, client, account='default', *, attribution=Non
             or client.base_url.rstrip('/') != 'https://fapi.binance.com'):
         raise ValueError('classic_readonly_production_client_required')
     await verify_trading_mode(client, require_can_trade=False)
-    uid = await signed_spot_uid_sha256(client, require_classic_read=True)
+    uid = verified_uid_sha256 or await signed_spot_uid_sha256(client, require_classic_read=True)
     if uid != policy.exchange_uid_sha256:
         raise ValueError('classic_account_identity_mismatch')
     async with db.pool.acquire() as conn:

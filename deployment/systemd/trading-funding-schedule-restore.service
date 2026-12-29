@@ -1,0 +1,16 @@
+[Unit]
+Description=Verify or restore current four-v1 funding schedule container
+Requires=docker.service trading-egress-budget.service
+After=docker.service trading-egress-budget.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/root/trading_system/deployment/funding-restore/funding-schedule-restore.sh
+TimeoutStartSec=180
+NoNewPrivileges=yes
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

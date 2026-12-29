@@ -242,15 +242,29 @@ async def _read_link_batches(client, symbols, start_ms, end_ms, batch_windows, *
         # 出现 w0,w2,w1 的乱序）。窗口内行序由各自抓取路径保留，桶拼接顺序确定。
         buckets = {}
         to_fetch = set()
+        fill_times = sorted(fill_times_by_symbol.get(symbol, []))
+        fill_marks = {}
         for index in sorted(needed):
             left_i = start_ms + index * MAX_ALGO_WINDOW_MS
             right_i = min(left_i + MAX_ALGO_WINDOW_MS, end_ms)
+            mark = tuple(t for t in fill_times if left_i <= t < right_i)
+            fill_marks[index] = mark
+            closed = _window_closed(right_i, fill_watermark_ms, exchange_now_ms)
             cache_key = (account, mode, endpoint, symbol, left_i, right_i, 1000, eff_cutover)
             cached = _LINK_CACHE.get(cache_key)
-            if cached and _window_closed(right_i, fill_watermark_ms, exchange_now_ms) and cached["terminal"]:
+            if closed and cached and cached["terminal"]:
                 buckets[index] = list(cached["rows"])
-            else:
-                to_fetch.add(index)
+                continue
+            if not closed:
+                # 开放窗口只要成交集合未变化且行均终态，也可复用已有结果；
+                # 任何新成交/回补成交都会改变 mark，从而强制重抓。
+                open_key = (account, mode, endpoint, symbol, left_i, 'open', eff_cutover)
+                open_cached = _LINK_CACHE.get(open_key)
+                if (open_cached and open_cached.get("terminal")
+                        and open_cached.get("fill_mark") == mark):
+                    buckets[index] = list(open_cached["rows"])
+                    continue
+            to_fetch.add(index)
         if to_fetch:
             await check_link_batch(len(to_fetch))
         # on_window 回调：把本轮实抓到的窗口行按索引落桶，并写入冻结缓存（仅闭合且终态时）。
@@ -261,12 +275,21 @@ async def _read_link_batches(client, symbols, start_ms, end_ms, batch_windows, *
             key = (_account, mode, endpoint, sym, w_left, w_right, 1000, _eff_cutover)
             closed = _window_closed(w_right, _watermark, _now_ms)
             terminal = _rows_terminal(window_rows)
-            if closed and terminal:
-                _LINK_CACHE[key] = {
-                    "rows": list(window_rows),
-                    "terminal": True,
-                    "observed_ms": _now_ms,
-                }
+            if terminal:
+                if closed:
+                    _LINK_CACHE[key] = {
+                        "rows": list(window_rows),
+                        "terminal": True,
+                        "observed_ms": _now_ms,
+                    }
+                else:
+                    open_key = (_account, mode, endpoint, sym, w_left, 'open', _eff_cutover)
+                    _LINK_CACHE[open_key] = {
+                        "rows": list(window_rows),
+                        "terminal": True,
+                        "observed_ms": _now_ms,
+                        "fill_mark": fill_marks.get(idx),
+                    }
         await _fetch_links(
             client, [symbol], start_ms, end_ms,
             window_indexes=to_fetch, on_window=_cache_window)
@@ -400,7 +423,7 @@ async def reconcile_classic_attribution(db, client, acceptance=None, *, read_dea
                                 'position_at_cutoff':proofs[row['symbol']]}
                     result=await apply_plan(connection,plan,coverage_complete=True)
     return dict(status='PARTIAL' if plan['rejected'] else 'VERIFIED',account_id=account,
-        ready=not plan['rejected'],pending=plan['rejected'],coverage_end_ms=end_ms,
+        uid_sha256=uid,ready=not plan['rejected'],pending=plan['rejected'],coverage_end_ms=end_ms,
         end_ms=end_ms,receipt_sha256=policy.receipt_sha256,write_result=result,
         rejected=plan['rejected'],position_proofs=proofs,raw_facts_mutated=False)
 

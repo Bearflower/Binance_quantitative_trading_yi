@@ -319,7 +319,9 @@ class EvidenceJobs:
                     with egress_budget.native_sampling(), request_priority(NATIVE_PRIORITY, deadline=started + CLASSIC_SAMPLE_TIMEOUT_SECONDS):
                         result = await collect_classic_risk(
                             self.db, self.pm, budget['account_id'], attribution=attribution,
-                            expected_receipt_sha256=receipt)
+                            expected_receipt_sha256=receipt,
+                            verified_uid_sha256=(attribution or {}).get('uid_sha256')
+                            if isinstance(attribution, dict) else None)
                 except (BudgetYieldError, egress_budget.Deferred):
                     # A second rejection must not starve attribution indefinitely.
                     if receipt and not defer:

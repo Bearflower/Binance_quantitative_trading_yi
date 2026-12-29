@@ -18,11 +18,13 @@ HOST = Path("/root/trading_system")
 # 12 月 13 日复核宿主前任。下方只读依赖单独核对，不用仓库旧版覆盖。
 AI_SOURCES = {
     "btc_xau_inspection": "4f7626047ba067e05ca3c2d5893123a88de456bda30594fc0c35beaa3a4b11cd",
+    "container_inventory": "2f7474aa435514a477ec8294b7a12bf23368f0aa43ec24f0011c875be9652d5a",
     "daily_digest": "704294a93814cecc2daac0903f771c45f686477ae44faf33da31651ae1e5c6e4",
     "digest_outbox": "372e0d90a76a66f96649b8c900b4edfa6b615f62e636385be37b4cfe26392cd9",
     "hrs_acceptance": "24e96d7bef760fd778b8a033ba022e484101852c64b42d45f31789cfe7facd4c",
     "hrs_observation": "e7a61417c19f1a8c4e9ff4730b1557ba4553af3a8be3edf11661f3d413966a40",
     "log_retention_check": "fee07a7a12482ce3333674b5ab06f11f867a30d1fd4eccc99508e4b00ed0c186",
+    "morning_split": None,
     "mtpcs_entry_probe": "535a0f79afa33fcb848cec5efabe4dde84a581bb82ef90c73e202d6ad3db0baf",
     "mtpcs_observation": "b5b8a86730188d1e6440b988a38f4c754199497e81e7068d1fc46cf46264dd77",
     "mtpcs_order_archive": "718a33c4cf727508b36fb380d14ce08b8e4deb547efc107157116f951e58511d",
@@ -30,7 +32,6 @@ AI_SOURCES = {
     "inspection_log_severity": "d1ed60cd3fd85d0edf98f588caaec581542c76f856eb0dfd2a59a69400dca7b6",
 }
 AI_DEPENDENCIES = {
-    "container_inventory": "2f7474aa435514a477ec8294b7a12bf23368f0aa43ec24f0011c875be9652d5a",
     "hrs_report_source_check": "1a52cce687e19fa585de1a12c7464eb3fff5ecc8274a1a586d8670f5b5a1201f",
     "hrs_gap_permit": "bd158f9dc9c8451496c7ff011c30231184c4e0090701b2d181d920d348ef5d5b",
 }
@@ -84,13 +85,21 @@ def inspect(archive, root, scope):
     changes = []
     for source, (relative, prior) in manifest(scope).items():
         dest = root / relative
+        desired = archive.read(source)
+        compile(desired, source, "exec")
+        if not dest.exists() and not dest.is_symlink():
+            if dest.parent.resolve() != dest.parent or not dest.parent.is_dir():
+                raise ValueError(f"宿主任务目录缺失或路径漂移 {relative}")
+            if prior is None:
+                changes.append((dest, None, desired))
+                continue
+            raise ValueError(f"宿主任务文件缺失或路径漂移 {relative}")
         if not dest.is_file() or dest.resolve() != dest or dest.stat().st_nlink != 1:
             raise ValueError(f"宿主任务文件缺失或路径漂移 {relative}")
-        desired, current = archive.read(source), dest.read_bytes()
-        compile(desired, source, "exec")
+        current = dest.read_bytes()
         if current == desired:
             continue
-        if digest(current) != prior:
+        if prior is None or digest(current) != prior:
             raise ValueError(f"宿主已有新修订，须重新核对 {relative} {digest(current)}")
         changes.append((dest, current, desired))
     return changes
@@ -166,6 +175,22 @@ def quiesce(names, root, package_id="manual"):
             restore_timers(root)
 
 
+def _replace_new(dest, body):
+    if dest.exists() or dest.is_symlink():
+        raise RuntimeError("新文件写入前出现并发修订")
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(body)
+            f.flush()
+            os.fchmod(f.fileno(), 0o644)
+            os.fsync(f.fileno())
+            os.replace(tmp, dest)
+            sync_dir(dest.parent)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
 def replace(dest, body):
     attrs = dest.stat()
     with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as f:
@@ -213,15 +238,31 @@ def install(archive, root, scope, apply):
             applied = []
             try:
                 for dest, current, desired in changes:
-                    if dest.resolve() != dest or dest.read_bytes() != current:
+                    if current is None:
+                        if dest.exists() or dest.is_symlink():
+                            raise RuntimeError("写入前宿主修订变化")
+                    elif dest.resolve() != dest or dest.read_bytes() != current:
                         raise RuntimeError("写入前宿主修订变化")
                     applied.append((dest, current, desired))
-                    replace(dest, desired)
+                    if current is None:
+                        _replace_new(dest, desired)
+                    else:
+                        replace(dest, desired)
                 if inspect(archive, root, scope):
                     raise RuntimeError("宿主脚本安装后哈希不一致")
             except BaseException:
                 conflicts = []
                 for dest, current, desired in reversed(applied):
+                    if current is None:
+                        if dest.is_symlink() or (dest.exists() and not dest.is_file()):
+                            conflicts.append(dest.name)
+                        elif dest.exists():
+                            if dest.read_bytes() != desired:
+                                conflicts.append(dest.name)
+                            else:
+                                dest.unlink()
+                                sync_dir(dest.parent)
+                        continue
                     if dest.resolve() != dest or not dest.is_file() or dest.stat().st_nlink != 1:
                         conflicts.append(dest.name)
                         continue

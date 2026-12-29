@@ -1106,6 +1106,36 @@ PY_GRID_ENV
   fi
   echo "✅ 网格留守开机恢复服务已安装并启用"
 }
+install_funding_schedule_restore() {
+  local unit_src="deployment/systemd/trading-funding-schedule-restore.service"
+  local script_src="deployment/funding-restore/funding-schedule-restore.sh"
+  test -f "$unit_src" && test -f "$script_src"
+  sh -n "$script_src"
+  chmod 0755 "$script_src"
+  install -m 0644 "$unit_src" /etc/systemd/system/trading-funding-schedule-restore.service
+  systemctl daemon-reload
+  if [ -f /etc/systemd/system/trading-funding20.service ]; then
+    mkdir -m 0700 -p .ops/retired-systemd/20261229
+    cp -a /etc/systemd/system/trading-funding20.service .ops/retired-systemd/20261229/
+    systemctl disable --now trading-funding20.service >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/trading-funding20.service
+    systemctl daemon-reload
+  fi
+  systemctl enable trading-funding-schedule-restore.service >/dev/null
+  ENABLED=$(systemctl is-enabled trading-funding-schedule-restore.service 2>/dev/null || true)
+  if [ "$ENABLED" != "enabled" ]; then
+    echo "❌ trading-funding-schedule-restore.service 未能启用: $ENABLED"
+    false
+  fi
+  systemctl start trading-funding-schedule-restore.service
+  echo "✅ 资金费率恢复服务已统一安装、启用并验证"
+}
+
+install_host_inspection() {
+  python3 deployment/host-inspection/activate.py --root "$(pwd)"
+  echo "✅ 宿主机巡检与日志/四策略报告环境已同步"
+}
+
 if [ "$DEPLOY_MODE" = "full" ]; then
   install_grid_custody_restore
 fi
@@ -1159,6 +1189,11 @@ if [ "$CUTOVER_ENABLED" = 1 ] && [ "$DEPLOY_MODE" = full ]; then
     # 日常完整发布不再 pause/resume，避免缺少切换证据时使 deploy 恒红。
     printf '%s\n' "$COMMIT_SHA" > "$CLASSIC_ROLLOUT_DONE"
   fi
+fi
+
+if [ "$DEPLOY_MODE" = "full" ]; then
+  install_funding_schedule_restore
+  install_host_inspection
 fi
 
 # 7. 写部署日志

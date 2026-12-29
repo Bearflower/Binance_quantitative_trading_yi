@@ -414,3 +414,71 @@ def test_plan_reconciliation_old_vs_new_order_map(cutover_env, monkeypatch):
     eth = [r for r in plan_new["order_rows"] if r["symbol"] == "ETHUSDT"]
     assert eth and eth[0]["strategy"] == "new_coin"
 
+
+@pytest.mark.asyncio
+async def test_open_window_terminal_cache_reuses_only_when_fills_unchanged(
+        cutover_env, tmp_path, monkeypatch):
+    """开放窗口成交集合不变时可复用终态结果；新成交必须强制重抓。"""
+    from shared.accounting import classic_attribution as ca
+    from shared import egress_budget as quota
+    ca._LINK_CACHE.clear()
+    monkeypatch.setattr(quota, "_clock_id", lambda: "linux")
+    path = tmp_path / "b.db"
+    quota.initialize_four(path)
+    monkeypatch.setenv(quota.ENV, str(path))
+    start_ms = 1767225600000 - 10 * 86400 * 1000
+    end_ms = 1767225600000
+    W = MAX_ALGO_WINDOW_MS
+    latest_fill = end_ms - 3600 * 1000
+    requests = []
+    fake_client = NS(use_unified_account=True, base_url="https://fapi.binance.com",
+                     testnet=False)
+
+    async def fake_request(method, endpoint, params, signed=False):
+        requests.append((params["symbol"], params["startTime"]))
+        return [{"symbol": "S0USDT", "algoId": 1, "actualOrderId": 100,
+                 "algoStatus": "FILLED", "side": "BUY", "createTime": 1, "triggerTime": 2}]
+    fake_client._request = fake_request
+    base_kw = dict(account="default", cutover_ms=1767225600000,
+                   fill_watermark_ms=end_ms, exchange_now_ms=end_ms)
+    with quota.main_attribution():
+        await ca._read_link_batches(
+            fake_client, ["S0USDT"], start_ms, end_ms, batch_windows=6,
+            fill_times_by_symbol={"S0USDT": [latest_fill]}, **base_kw)
+        assert len(requests) == 1
+        await ca._read_link_batches(
+            fake_client, ["S0USDT"], start_ms, end_ms, batch_windows=6,
+            fill_times_by_symbol={"S0USDT": [latest_fill]}, **base_kw)
+        assert len(requests) == 1, "相同成交集合不应重复请求开放窗口"
+        await ca._read_link_batches(
+            fake_client, ["S0USDT"], start_ms, end_ms, batch_windows=6,
+            fill_times_by_symbol={"S0USDT": [latest_fill, latest_fill + 1000]}, **base_kw)
+        assert len(requests) == 2, "新增成交必须使开放窗口缓存失效"
+
+
+@pytest.mark.asyncio
+async def test_verified_uid_reused_without_second_signed_identity_read(monkeypatch):
+    """归因阶段刚核验的 UID 可在同一轮 native 采样复用，避免重复身份读取。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from ai_tuner.monitor import classic_account_risk as risk
+    from shared.readonly_client import ReadOnlyBinanceClient
+
+    policy = SimpleNamespace(receipt_sha256="a" * 64, exchange_uid_sha256="b" * 64,
+                             classic_flat_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    monkeypatch.setattr("shared.accounting.history_tolerance.read_history_acceptance",
+                        AsyncMock(return_value=policy))
+    monkeypatch.setattr(risk, "verify_trading_mode", AsyncMock(return_value=None))
+    monkeypatch.setattr(risk, "signed_spot_uid_sha256", AsyncMock(side_effect=AssertionError))
+
+    class Pool:
+        def acquire(self):
+            raise RuntimeError("after-identity")
+
+    db = SimpleNamespace(pool=Pool())
+    client = ReadOnlyBinanceClient("k", "s", use_unified_account=False,
+                                   base_url="https://fapi.binance.com")
+    with pytest.raises(RuntimeError, match="after-identity"):
+        await risk.collect_classic_risk(db, client, "default",
+                                        verified_uid_sha256="b" * 64)
+

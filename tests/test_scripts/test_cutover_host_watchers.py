@@ -13,7 +13,7 @@ def test_pack_contains_only_reviewed_host_sources(tmp_path):
     installer.package(Path(__file__).resolve().parents[2], target)
     with zipfile.ZipFile(target) as archive:
         assert set(archive.namelist()) == {"__main__.py", *installer.manifest("all")}
-        assert len(installer.manifest("all")) == 12
+        assert len(installer.manifest("all")) == 14
         assert installer.manifest("dashboard") == {
             installer.MONTHLY: (".deploy_tmp/dashboard-monthly-facts-host.py", installer.MONTHLY_HASH)
         }
@@ -55,6 +55,25 @@ def test_apply_and_retry_are_atomic_per_file_and_preserve_unrelated_data(tmp_pat
         with pytest.raises(ValueError, match="新修订"):
             installer.install(archive, tmp_path, "ai", True)
     assert separate.read_bytes() == b"existing"
+
+
+def test_missing_optional_host_source_is_created_and_rolled_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(installer, 'AI_DEPENDENCIES', {})
+    monkeypatch.setattr(installer, 'AI_SOURCES', {'morning_split': None})
+    (tmp_path / '.deploy_tmp').mkdir()
+    ops = tmp_path / 'ai_tuner/ops'
+    ops.mkdir(parents=True)
+    z = io.BytesIO()
+    with zipfile.ZipFile(z, 'w') as archive:
+        archive.writestr('ai_tuner/ops/morning_split.py', b'value = 1\n')
+    with zipfile.ZipFile(z) as archive:
+        assert installer.install(archive, tmp_path, 'ai', False)['changes'] == ['ai_tuner/ops/morning_split.py']
+        assert installer.install(archive, tmp_path, 'ai', True)['applied']
+        assert (ops / 'morning_split.py').read_bytes() == b'value = 1\n'
+        assert not installer.install(archive, tmp_path, 'ai', True)['changes']
+        (ops / 'morning_split.py').write_bytes(b'third = 1\n')
+        with pytest.raises(ValueError, match='新修订'):
+            installer.install(archive, tmp_path, 'ai', True)
 
 
 def test_checked_dependencies_and_current_predecessors(tmp_path):
