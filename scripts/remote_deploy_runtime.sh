@@ -637,18 +637,40 @@ fi
 # 迁移命令幂等：ensure_schema 全 CREATE ... IF NOT EXISTS + 版本更新
 # 卷：与 grid-strategy / grid-realtime 共用 ./data/grid:/app/data
 # --no-deps：不拉起 depends_on（迁移不依赖任何在跑服务）
-# 注：grid 服务在维护禁用态（entrypoint /bin/false）下仍需执行一次性迁移，
-# 因此显式覆盖 --entrypoint，避免迁移容器直接执行 /bin/false 退出 1。
-echo "🗄️  grid_realtime schema 迁移（一次性）..."
-docker compose run -T --rm --no-deps --entrypoint python grid-realtime \
-  -m strategies.grid.realtime.reference_store \
-  --db-path /app/data/grid_realtime.sqlite3
-
-# The grid signal producer opens this journal during startup when its handoff
-# path is configured. Initialize it before any grid container is recreated.
-echo "🗄️  grid_execution schema 迁移（一次性）..."
-docker compose run -T --rm --no-deps --entrypoint sh grid-strategy \
-  -ec 'exec python -m strategies.grid.execution.store --db-path "$GRID_EXECUTION_HANDOFF_DB"'
+# 注：grid 服务处于维护禁用态（profile maintenance-disabled-97 + entrypoint /bin/false +
+# /app/data 只读挂载）时，compose run 无法写入 sqlite，且迁移也未进入执行；改用同镜像
+# 一次性容器以读写挂载执行幂等迁移，不改变禁用态。维护禁用解除后仍走原 compose run。
+GRID_DISABLED=0
+if ! docker compose config --services 2>/dev/null | grep -qx 'grid-strategy'; then
+  GRID_DISABLED=1
+fi
+GRID_IMAGE="${REGISTRY:-ghcr.io}/${IMAGE_OWNER:-bearflower}/trading-grid:latest"
+if [ "$GRID_DISABLED" = 1 ]; then
+  echo "🗄️  grid_realtime schema 迁移（一次性，维护禁用态读写挂载）..."
+  docker run --rm --entrypoint python --env-file .env \
+    -v "$(pwd)/data/grid:/app/data:rw" -w /app "$GRID_IMAGE" \
+    -m strategies.grid.realtime.reference_store \
+    --db-path /app/data/grid_realtime.sqlite3
+  # The grid signal producer opens this journal during startup when its handoff
+  # path is configured. Initialize it before any grid container is recreated.
+  GRID_HANDOFF_DB=$(sed -n 's/^GRID_EXECUTION_DB=//p' .env | tail -n 1)
+  GRID_HANDOFF_DB=${GRID_HANDOFF_DB:-/app/data/grid_execution.sqlite3}
+  echo "🗄️  grid_execution schema 迁移（一次性，维护禁用态读写挂载）..."
+  docker run --rm --entrypoint sh --env-file .env \
+    -e GRID_EXECUTION_HANDOFF_DB="$GRID_HANDOFF_DB" \
+    -v "$(pwd)/data/grid:/app/data:rw" -w /app "$GRID_IMAGE" \
+    -ec 'exec python -m strategies.grid.execution.store --db-path "$GRID_EXECUTION_HANDOFF_DB"'
+else
+  echo "🗄️  grid_realtime schema 迁移（一次性）..."
+  docker compose run -T --rm --no-deps --entrypoint python grid-realtime \
+    -m strategies.grid.realtime.reference_store \
+    --db-path /app/data/grid_realtime.sqlite3
+  # The grid signal producer opens this journal during startup when its handoff
+  # path is configured. Initialize it before any grid container is recreated.
+  echo "🗄️  grid_execution schema 迁移（一次性）..."
+  docker compose run -T --rm --no-deps --entrypoint sh grid-strategy \
+    -ec 'exec python -m strategies.grid.execution.store --db-path "$GRID_EXECUTION_HANDOFF_DB"'
+fi
 
 activate_full_services() {
 # 4. 只更新镜像变了的容器（compose up -d 自动检测）
