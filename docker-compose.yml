@@ -414,9 +414,11 @@ services:
   # 网格交易策略服务
   # ============================================
   grid-strategy:
+    entrypoint: ["/bin/false"]
+    profiles: ["maintenance-disabled-97"]
     image: ghcr.io/bearflower/trading-grid:latest
     container_name: trading_system-grid
-    restart: unless-stopped
+    restart: "no"
     env_file:
       - .env
     environment:
@@ -427,7 +429,7 @@ services:
     volumes:
       - ./logs/grid:/app/logs
       - ./strategies/grid/tuning_overrides:/app/strategies/grid/tuning_overrides:ro
-      - ./data/grid:/app/data
+      - "./data/grid:/app/data:ro"
     networks:
       - trading-network
     depends_on:
@@ -452,9 +454,11 @@ services:
   # 前置：schema 由部署脚本一次性迁移命令建好（业务进程只 check_schema）
   # ============================================
   grid-realtime:
+    entrypoint: ["/bin/false"]
+    profiles: ["maintenance-disabled-97"]
     image: ghcr.io/bearflower/trading-grid:latest
     container_name: trading_system-grid-realtime
-    restart: unless-stopped
+    restart: "no"
     command: ["python", "-m", "strategies.grid.realtime.main"]
     env_file:
       - .env
@@ -463,7 +467,7 @@ services:
       - TZ=Asia/Shanghai
     volumes:
       - ./logs/grid:/app/logs
-      - ./data/grid:/app/data
+      - "./data/grid:/app/data:ro"
     networks:
       - trading-network
     depends_on:
@@ -483,10 +487,12 @@ services:
 
   # 独立子账号 ETHUSDT 订单网格；双重门禁：Compose profile + MODE=off 默认值。
   grid-executor:
-    profiles: ["grid-executor"]
+    entrypoint: ["/bin/false"]
+    profiles: ["maintenance-disabled-97"]
+    
     image: ghcr.io/bearflower/trading-grid:latest
     container_name: trading_system-grid-executor
-    restart: unless-stopped
+    restart: "no"
     command: ["python", "-m", "strategies.grid.execution.main"]
     environment:
       - GRID_EXECUTION_MODE=${GRID_EXECUTION_MODE:-off}
@@ -509,7 +515,7 @@ services:
       - GRID_ACCOUNT_ID=${GRID_ACCOUNT_ID:-grid_pm_ethusdt_01}
       - TZ=Asia/Shanghai
     volumes:
-      - ./data/grid:/app/data
+      - "./data/grid:/app/data:ro"
       - ./logs/grid:/app/logs
     networks:
       - trading-network
@@ -526,10 +532,12 @@ services:
       start_period: 90s
 
   grid-notifier:
-    profiles: ["grid-observers"]
+    entrypoint: ["/bin/false"]
+    profiles: ["maintenance-disabled-97"]
+    
     container_name: trading_system-grid-notifier
     image: ghcr.io/bearflower/trading-grid:latest
-    restart: unless-stopped
+    restart: "no"
     command: ["python", "-m", "strategies.grid.execution.notification_worker"]
     environment:
       - GRID_SUBACCOUNT_MODE=${GRID_SUBACCOUNT_MODE:-pm}
@@ -540,7 +548,7 @@ services:
       - FEISHU_WEBHOOK_GRID=${FEISHU_WEBHOOK_GRID:-}
       - TZ=Asia/Shanghai
     volumes:
-      - ./data/grid:/app/data
+      - "./data/grid:/app/data:ro"
     networks:
       - trading-network
     healthcheck:
@@ -550,10 +558,12 @@ services:
       retries: 3
 
   grid-pg-projector:
-    profiles: ["grid-observers"]
+    entrypoint: ["/bin/false"]
+    profiles: ["maintenance-disabled-97"]
+    
     container_name: trading_system-grid-pg-projector
     image: ghcr.io/bearflower/trading-grid:latest
-    restart: unless-stopped
+    restart: "no"
     command: ["python", "-m", "strategies.grid.execution.pg_projection"]
     environment:
       - GRID_SUBACCOUNT_MODE=${GRID_SUBACCOUNT_MODE:-pm}
@@ -569,7 +579,7 @@ services:
       - DATABASE_PASSWORD=${DATABASE_PASSWORD:-trading_password_2024}
       - TZ=Asia/Shanghai
     volumes:
-      - ./data/grid:/app/data
+      - "./data/grid:/app/data:ro"
     networks:
       - trading-network
     depends_on:
