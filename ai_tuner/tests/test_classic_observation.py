@@ -32,8 +32,8 @@ class Client(ReadOnlyBinanceClient):
 
 def prepare(monkeypatch):
     from ai_tuner.monitor import classic_observation as module
-    async def identity(client, *, require_classic_trading):
-        assert require_classic_trading is True
+    async def identity(client, *, require_classic_trading=False, require_classic_read=False):
+        assert require_classic_read is True and require_classic_trading is False
         return UID
     monkeypatch.setattr(module, 'signed_spot_uid_sha256', identity)
     return module

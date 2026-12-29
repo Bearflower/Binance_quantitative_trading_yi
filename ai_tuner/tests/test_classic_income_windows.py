@@ -23,7 +23,7 @@ def event(at=1500, kind='TRANSFER', amount='10', identifier=1):
 
 def make_client(m, monkeypatch, rows):
     client = m.ReadOnlyBinanceClient('key', 'secret', use_unified_account=False, instance_id='income-window')
-    async def verify(client):
+    async def verify(client, **kwargs):
         return None
     async def uid(client, **kwargs):
         return UID

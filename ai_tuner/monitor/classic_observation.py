@@ -127,8 +127,8 @@ async def capture_classic_observation(client, state_dir, *, account_id, expected
         except BlockingIOError as exc:
             raise RuntimeError('classic_observation_writer_busy') from exc
         try:
-            await verify_trading_mode(client)
-            uid = await signed_spot_uid_sha256(client, require_classic_trading=True)
+            await verify_trading_mode(client, require_can_trade=False)
+            uid = await signed_spot_uid_sha256(client, require_classic_read=True)
             if uid != expected_uid_sha256:
                 raise ValueError('classic_account_identity_mismatch')
             probe = getattr(client, '_classic_clock_probe', None)

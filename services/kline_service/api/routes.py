@@ -6,6 +6,7 @@ from typing import Optional
 from datetime import datetime, timezone
 
 from shared.utils.logger import get_logger
+from shared.core.config import normalize_collection_mode, settings
 from shared.core.database import Database
 from shared.utils.table_exists import table_exists
 from core.binance_client import BinanceClient
@@ -31,6 +32,7 @@ router = APIRouter()
 db: Optional[Database] = None
 binance_client: Optional[BinanceClient] = None
 collector: Optional[KlineCollector] = None
+kline_stream = None  # WebSocket 实时流（仅 websocket 模式存在）
 
 
 def init_globals(
@@ -41,6 +43,12 @@ def init_globals(
     db = database
     binance_client = client
     collector = coll
+
+
+def init_kline_stream(stream):
+    """注入 WebSocket 实时流引用（stats 只读字段用）"""
+    global kline_stream
+    kline_stream = stream
 
 
 @router.get("/health")
@@ -439,6 +447,16 @@ async def get_collector_stats():
             raise HTTPException(status_code=500, detail="采集器未初始化")
 
         stats = collector.get_stats()
+
+        # 新增只读字段：采集模式与 WebSocket 连接状态（不删除/改名任何现有字段）
+        stats["stream_mode"] = normalize_collection_mode(settings.KLINE_COLLECTION_MODE)
+        if kline_stream is not None:
+            ws_stats = kline_stream.stats()
+            stats["ws_connected"] = ws_stats.get("ws_connected", 0)
+            stats["ws_reconnects"] = ws_stats.get("ws_reconnects", 0)
+        else:
+            stats["ws_connected"] = 0
+            stats["ws_reconnects"] = 0
 
         return {"code": 0, "message": "success", "data": stats}
 

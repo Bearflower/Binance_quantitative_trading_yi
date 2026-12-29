@@ -20,16 +20,17 @@ def configured_pm(environ=None):
     return modes.pop() if modes else True
 
 
-async def verify_trading_mode(client):
+async def verify_trading_mode(client, *, require_can_trade=True):
+    """校验经典合约账户模式；账户级校验（单向、单资产）无条件执行，canTrade 仅在要求时校验。"""
     if client.use_unified_account:
         return
     config = await client._request("GET", "/fapi/v1/accountConfig", signed=True)
-    if not isinstance(config, dict) or not (
-        config.get("canTrade") is True
-        and config.get("dualSidePosition") is False
-        and config.get("multiAssetsMargin") is False
-    ):
-        raise RuntimeError("经典合约账户需要已启用交易的单向、单资产模式")
+    if not isinstance(config, dict):
+        raise RuntimeError("经典合约账户配置响应无效")
+    if config.get("dualSidePosition") is not False or config.get("multiAssetsMargin") is not False:
+        raise RuntimeError("经典合约账户需要单向、单资产模式")
+    if require_can_trade and config.get("canTrade") is not True:
+        raise RuntimeError("经典合约账户需要已启用交易")
 
 
 async def verify_cutover_ledger(client, db, *, trading_writer=False):
