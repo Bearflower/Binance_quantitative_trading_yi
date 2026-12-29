@@ -637,16 +637,18 @@ fi
 # 迁移命令幂等：ensure_schema 全 CREATE ... IF NOT EXISTS + 版本更新
 # 卷：与 grid-strategy / grid-realtime 共用 ./data/grid:/app/data
 # --no-deps：不拉起 depends_on（迁移不依赖任何在跑服务）
+# 注：grid 服务在维护禁用态（entrypoint /bin/false）下仍需执行一次性迁移，
+# 因此显式覆盖 --entrypoint，避免迁移容器直接执行 /bin/false 退出 1。
 echo "🗄️  grid_realtime schema 迁移（一次性）..."
-docker compose run -T --rm --no-deps grid-realtime \
-  python -m strategies.grid.realtime.reference_store \
+docker compose run -T --rm --no-deps --entrypoint python grid-realtime \
+  -m strategies.grid.realtime.reference_store \
   --db-path /app/data/grid_realtime.sqlite3
 
 # The grid signal producer opens this journal during startup when its handoff
 # path is configured. Initialize it before any grid container is recreated.
 echo "🗄️  grid_execution schema 迁移（一次性）..."
-docker compose run -T --rm --no-deps grid-strategy \
-  sh -ec 'exec python -m strategies.grid.execution.store --db-path "$GRID_EXECUTION_HANDOFF_DB"'
+docker compose run -T --rm --no-deps --entrypoint sh grid-strategy \
+  -ec 'exec python -m strategies.grid.execution.store --db-path "$GRID_EXECUTION_HANDOFF_DB"'
 
 activate_full_services() {
 # 4. 只更新镜像变了的容器（compose up -d 自动检测）
@@ -977,6 +979,11 @@ echo "✅ init-scripts 全部执行完毕"
 # ==========================================================
 
 # 5. 等全部长期运行容器就绪；失败时先恢复旧运行时角色权限，避免扩大故障。
+# grid 服务在维护禁用态（profile maintenance-disabled-97，不随默认 up 启动）时不纳入就绪检查。
+GRID_HEALTH_CONTAINERS=""
+if docker compose "${GRID_COMPOSE_PROFILE[@]}" config --services 2>/dev/null | grep -qx 'grid-strategy'; then
+  GRID_HEALTH_CONTAINERS="trading_system-grid trading_system-grid-realtime"
+fi
 echo "⏳ 等待全部容器就绪（最多 180s）..."
 ALL_CONTAINERS_HEALTHY=0
 for i in $(seq 1 60); do
@@ -985,7 +992,7 @@ for i in $(seq 1 60); do
     trading_system-postgres trading_system-hrs trading_system-btc_eth \
     trading_system-btc_eth_aggressive trading_system-mtcps-xau-shadow \
     trading_system-mtcps-xau-calibrated-shadow \
-    trading_system-new_coin trading_system-grid trading_system-grid-realtime \
+    trading_system-new_coin $GRID_HEALTH_CONTAINERS \
     trading_system-aggtrade-collector ai-tuner ai-tuner-snapshot ai-tuner-funding-schedule \
     trading_system-kline trading_system-kline-monitor data-backend dashboard-api \
     $GRID_EXTRA_HEALTH; do
