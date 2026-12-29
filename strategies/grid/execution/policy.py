@@ -23,6 +23,7 @@ EXIT_STATES = {
     MarketState.NORMAL_STRONG_TREND.name,
 }
 PAUSE_EXPOSURE_STATES = {
+    MarketState.HISTORY_INSUFFICIENT.name,
     MarketState.EARLY_WARNING_15M.name,
     MarketState.TREND_ACCELERATING.name,
 }

@@ -7,6 +7,7 @@ of the response is recorded explicitly, not presented as exchange event time.
 """
 from __future__ import annotations
 
+from shared import evidence_tap as tap
 import fcntl
 import hashlib
 import json
@@ -153,6 +154,8 @@ async def capture_classic_observation(client, state_dir, *, account_id, expected
                 snapshot_checks_passed=not reasons, reasons=reasons, **values)
             record.update(clock_fields(probe, started, observed, start_mono, end_mono))
             record['sample_id'] = _digest(record)
+            if not reasons:
+                tap.account('main',uid,snapshot,(started,start_mono),'shadow',probe,(observed,end_mono))
             append_classic_observation(state_dir, record)
             return record
         finally:

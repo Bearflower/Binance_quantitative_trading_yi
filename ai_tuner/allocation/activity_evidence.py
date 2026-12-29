@@ -163,6 +163,16 @@ class _ActivityCursors:
             self._blocks.append(zlib.compress(self._pending, 1))
             self._pending.clear()
 
+    def add_block(self, account, block):
+        if self._blocks:
+            self._blocks.append(zlib.compress(b','))
+        self._blocks.append(block.compressed)
+        for symbol, source, left, right in block.intervals:
+            self.by_symbol[symbol].append(_CoverageRow(dict(
+                account_id=account, source=source, income_type=None, symbol=symbol,
+                window_start_ms=left, covered_until_ms=right, page_complete=True,
+                request_status='ok')))
+
     def update_digest(self, digest):
         digest.update(b'[')
         for block in self._blocks:
@@ -740,14 +750,21 @@ async def collect_entry_activity(db, exchange, account_id, *, max_requests=100):
         raise ValueError('max_requests must be a positive integer')
     source = SOURCE if exchange.use_unified_account else CLASSIC_SOURCE
     fingerprint = hashlib.sha256(exchange._api_key.encode()).hexdigest()
-    reservations = [dict(r) for r in await db.fetch_all(_COLLECTOR_RESERVATIONS, account_id)]
+    # Long local batches must allow time-sensitive budget callbacks to run.
+    reservations = []
+    for i, row in enumerate(await db.fetch_all(_COLLECTOR_RESERVATIONS, account_id)):
+        if i and i % 512 == 0:
+            await asyncio.sleep(0)
+        reservations.append(dict(row))
 
     async def consume_rows(query, consume):
         # 仅使用类型显式提供的接口，避免动态代理伪造能力。读取失败直接中断。
         if callable(getattr(type(db), 'consume_readonly', None)):
             await db.consume_readonly(query, account_id, consume=consume)
         else:
-            for row in await db.fetch_all(query, account_id):
+            for i, row in enumerate(await db.fetch_all(query, account_id)):
+                if i and i % 512 == 0:
+                    await asyncio.sleep(0)
                 consume(dict(row))
 
     latest_by_client = {}
@@ -792,14 +809,22 @@ async def collect_entry_activity(db, exchange, account_id, *, max_requests=100):
 
     await consume_rows(_COLLECTOR_INTENTS, add_archived_intent)
     cutover = account_cutover_ms(account_id)
-    if cutover is not None:
-        reservations = [r for r in reservations if r.get('created_at') is not None
-                        and (_ms(r['created_at']) < cutover) == exchange.use_unified_account]
-    def priority(reservation):
+    # Assign stable keys in slices. Keep the exact order for equal keys.
+    ranked = []
+    unified = exchange.use_unified_account
+    for i, reservation in enumerate(reservations):
+        if i and i % 512 == 0:
+            await asyncio.sleep(0)
+        if cutover is not None and (reservation.get('created_at') is None or
+                (_ms(reservation['created_at']) < cutover) != unified):
+            continue
         cid = reservation['client_order_id']
         latest = latest_by_client.get(cid)
-        return (max(0, latest[0][0]) if latest else 0, cid)
-    reservations.sort(key=priority)
+        ranked.append((max(0, latest[0][0]) if latest else 0, cid, i))
+    ranked.sort()
+    await asyncio.sleep(0)
+    reservations = [reservations[i] for _, _, i in ranked]
+    del ranked
     batch = str(uuid.uuid4())
     start = int(datetime.now(timezone.utc).timestamp() * 1000)
     del seen
@@ -810,7 +835,9 @@ async def collect_entry_activity(db, exchange, account_id, *, max_requests=100):
         candidate_sha256=candidate_sha,
         source=source, credential_fingerprint=fingerprint)))
     gaps, observed, succeeded, pending = defaultdict(int), 0, [], []
-    for reservation in reservations:
+    for i, reservation in enumerate(reservations):
+        if i and i % 512 == 0:
+            await asyncio.sleep(0)
         current = latest_by_client.get(reservation['client_order_id'])
         if current and current[1] is not None and current[1] == reservation['symbol']:
             succeeded.append(reservation['client_order_id'])
@@ -1023,8 +1050,22 @@ async def _read_activity(db, account_id, start_ms, end_ms, strategy_ids,
         # Read coverage first: a later backfill must not retroactively certify a
         # fill snapshot read before that backfill committed.
         if guarded and daily_fill_projection and strategy_ids == ('btc_eth_aggressive',):
-            cursors = await read_rows('cursors', _DAILY_FILL_CURSORS, account_id,
-                                      list(FILL_SOURCES), compact_cursors=True)
+            if callable(getattr(type(db), 'consume_readonly', None)):
+                from . import daily_coverage
+                def charge_summary(rows, size):
+                    nonlocal row_count, byte_count
+                    row_count += rows
+                    byte_count += size
+                    if row_count > _MAX_ACTIVITY_ROWS:
+                        raise _ActivityBudgetExceeded('activity_rows_budget_exceeded', 'cursors')
+                    if byte_count > _MAX_ACTIVITY_BYTES:
+                        raise _ActivityBudgetExceeded('activity_bytes_budget_exceeded', 'cursors')
+                await asyncio.to_thread(check_memory, 'daily_coverage')
+                cursors = await daily_coverage.read(db, account_id, _ActivityCursors(),
+                                                    _json, charge_summary, check_memory)
+            else:
+                cursors = await read_rows('cursors', _DAILY_FILL_CURSORS, account_id,
+                                          list(FILL_SOURCES), compact_cursors=True)
         else:
             cursors = await read_rows('cursors',
                 'SELECT * FROM trading.execution_fact_cursor WHERE account_id=$1',

@@ -265,7 +265,29 @@ class GridSignalBot:
 
         try:
             # 1. 检测市场状态
-            market_analysis = await self.market_detector.detect_market_state(symbol)
+            if symbol == "ETHUSDT" and self._decision_store is not None:
+                from .history import read_history, qualified_frames, safe_fallback
+                detector = self.market_detector
+                started = _now_ms()
+                from shared.kline_service import KLineServiceError, require_grid_origin
+                data = {}
+                try:
+                    with require_grid_origin():
+                        frames = await detector.kline_service.get_multi_timeframe_data(
+                            symbol=symbol, intervals=['15m', '1h', '4h'])
+                    data = qualified_frames(frames, symbol, started)
+                    if len(data) != 3:
+                        raise ValueError("invalid current market data")
+                    seed = read_history(self._decision_store, symbol, self._history_version(),
+                                        max(detector.adx_history_size, detector.atr_history_size))
+                    market_analysis = await detector.resume(symbol, seed, started, data)
+                except (ValueError, KeyError, TypeError, ArithmeticError, OSError, RuntimeError, sqlite3.Error, KLineServiceError) as exc:
+                    market_analysis = await safe_fallback(detector, symbol, data)
+                    market_analysis.history_error = ("current_frame_invalid" if len(data) != 3
+                                                     else "seed_or_replay_" + type(exc).__name__)
+                    logger.warning("网格历史未核实，禁止新增风险", reason=market_analysis.history_error)
+            else:
+                market_analysis = await self.market_detector.detect_market_state(symbol)
 
             # 2. V2.5 保证金智能引导（所有状态均计算；失败不阻断主流程）
             advice = None
@@ -303,11 +325,14 @@ class GridSignalBot:
                     )
 
             # 恢复通知：从危险状态恢复到可交易状态时推送
-            if is_recovery:
+            unavailable = hasattr(market_analysis, "history_error") and state in tradable_states
+            if is_recovery and not unavailable:
                 message = self._generate_recovery_message(symbol, market_analysis)
 
             # 价格行为紧急触发（第1层，V2.4新增，0延迟）
-            if state == MarketState.PRICE_EMERGENCY:
+            if unavailable:
+                message = f"{symbol} 历史指标未核实，暂停新增敞口，未生成建网计划。"
+            elif state == MarketState.PRICE_EMERGENCY:
                 message = self._generate_price_emergency_message(symbol, market_analysis)
 
             # 15m ADX 早期预警（第2层，V2.4新增，比1h快4倍）
@@ -519,6 +544,10 @@ class GridSignalBot:
         signal.message = signal.message.replace(PENDING_TEXT, '').strip()
         signal.message += '\n\n' + render_receipt(report, decision_id, now_ms=_now_ms())
 
+    def _history_version(self):
+        return self._metadata.get("config_hash") or hashlib.sha256(
+            json.dumps(self.config, sort_keys=True, default=str).encode()).hexdigest()
+
     def _publish_decision(self, signal: GridSignal) -> Optional[str]:
         """Persist every structured decision before notification/cooldown logic."""
         if self._decision_store is None or signal.symbol != "ETHUSDT":
@@ -557,8 +586,24 @@ class GridSignalBot:
         payload['sizing_version'] = 2
         payload['execution_constraints'] = {
             'min_grid_count': self._state_grid_bounds(signal.market_analysis.state)[0]}
-        config_hash = self._metadata.get("config_hash") or hashlib.sha256(
-            json.dumps(self.config, sort_keys=True, default=str).encode()).hexdigest()
+        config_hash = self._history_version()
+        ma = signal.market_analysis
+        if hasattr(ma, "history_error"):
+            from .execution.policy import EXIT_STATES
+            payload["history_verified"] = False
+            payload["history_error"] = ma.history_error
+            evidence = getattr(ma, 'exit_inputs', ())
+            if evidence:
+                fresh = all(0 < calculated_at_ms - times[tf] <= limits[tf] for tf in evidence)
+                payload["exit_inputs"] = list(evidence)
+            payload["executable"] = (fresh and payload["state"] in EXIT_STATES
+                                     and (bool(evidence) or getattr(ma, 'validated_frame', False)))
+        elif getattr(ma, 'validated_frame', None) is False:
+            payload["history_verified"] = False
+            payload["executable"] = False
+        elif hasattr(ma, "history_checkpoint"):
+            payload["history_verified"] = True
+            payload["history_checkpoint"] = encode(ma.history_checkpoint)
         return self._decision_store.publish(payload, config_hash)
 
     def _select_margin_for_feasibility(self, advice: Optional[MarginAdvice]) -> Decimal:

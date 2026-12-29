@@ -3,6 +3,8 @@ K线服务客户端
 从通用K线服务获取数据，支持失败重连
 """
 import asyncio
+from contextvars import ContextVar
+from contextlib import contextmanager
 from typing import Dict, List, Optional
 from decimal import Decimal
 import aiohttp
@@ -12,6 +14,31 @@ from .utils import retry_on_failure
 
 
 logger = structlog.get_logger()
+
+
+_verified_grid = ContextVar("verified_grid", default=False)
+
+
+@contextmanager
+def require_grid_origin():
+    """Scope strict transport checks to this request and its gather tasks."""
+    token = _verified_grid.set(True)
+    try:
+        yield
+    finally:
+        _verified_grid.reset(token)
+
+
+def _matches_grid(row, symbol, interval, prior):
+    step = {"15m": 900000, "1h": 3600000, "4h": 14400000}.get(interval)
+    if not step or not isinstance(row, dict):
+        return False
+    start, end = row.get("open_time"), row.get("close_time")
+    return (row.get("symbol") == symbol and row.get("interval") == interval
+            and type(start) is int and type(end) is int and start > 0
+            and start % step == 0 and end == start + step - 1
+            and (prior is None or start == prior + 1)
+            and all(k in row for k in ("open_price", "high_price", "low_price", "close_price")))
 
 
 class KLineServiceError(Exception):
@@ -151,6 +178,25 @@ class KLineService:
                 if not isinstance(klines_data, list):
                     raise KLineServiceError(f"K线数据格式错误: 期望列表，实际为 {type(klines_data).__name__}")
                 
+                # Reject the entire inconsistent interval before converting any price.
+                historical_grid = (closed_before_ms is not None and params['symbol']=='ETHUSDT'
+                                   and interval in ('15m','1h','4h'))
+                strict = _verified_grid.get() or historical_grid
+                if historical_grid:
+                    step = {'15m':900000,'1h':3600000,'4h':14400000}[interval]
+                    if (len(klines_data)>limit or (klines_data and (
+                            not isinstance(klines_data[-1],dict) or
+                            klines_data[-1].get('close_time')!=closed_before_ms//step*step-1))):
+                        raise KLineServiceError("历史行情页边界错误")
+                prior = None
+                for row in klines_data:
+                    if (not isinstance(row, dict)
+                            or ("symbol" in row and row["symbol"] != params["symbol"])
+                            or ("interval" in row and row["interval"] != interval)
+                            or (strict and not _matches_grid(row, params["symbol"], interval, prior))):
+                        logger.warning("K线来源或跨度不一致，丢弃该周期", interval=interval)
+                        return []
+                    prior = row.get("close_time")
                 klines = []
                 for kline in klines_data:
                     if closed_before_ms is not None and (
@@ -159,6 +205,8 @@ class KLineService:
                             or not all(k in kline for k in ("open_price","high_price","low_price","close_price","volume"))):
                         raise KLineServiceError("历史行情标的、时间或字段不符")
                     klines.append({
+                        **({"symbol": kline["symbol"], "interval": kline["interval"]}
+                           if strict or closed_before_ms is not None else {}),
                         'open_time': kline.get('open_time'),
                         'open': Decimal(str(kline.get('open_price', 0))),
                         'high': Decimal(str(kline.get('high_price', 0))),

@@ -5,6 +5,7 @@ This is observed fixed-capital drawdown, not reconstructed PM unit NAV.
 """
 from __future__ import annotations
 
+from shared import evidence_tap as tap
 import hashlib
 import json
 import time
@@ -274,16 +275,21 @@ async def collect_classic_risk(db, client, account='default', *, attribution=Non
             if int(time.time()*1000)-cursor > 89*86400000:
                 raise ValueError('classic_income_retention_gap')
             started = int(time.time()*1000)
+            first_start=tap.stamp()
             first = await client.get_account_info()
             point_time = int(time.time()*1000)
+            tap.account('main',uid,first,first_start,'primary_first',getattr(client,'_classic_clock_probe',None))
             events = await native_income_window(client, cursor+1, point_time)
+            second_start=tap.stamp()
             second = await client.get_account_info()
             as_of = int(time.time()*1000)
+            tap.account('main',uid,second,second_start,'primary_second',getattr(client,'_classic_clock_probe',None))
             gap = await native_income_window(client, point_time+1, as_of) if as_of > point_time else []
             if gap or number(first['totalWalletBalance']) != number(second['totalWalletBalance']):
                 raise ValueError('classic_snapshot_income_race_retry')
             if as_of-started > MAX_AGE_MS:
                 raise ValueError('classic_capture_stale')
+            tap.interval('main',uid,'income',cursor+1,as_of,events)
             assets = second.get('assets')
             single = isinstance(assets, list) and all(row.get('asset') == 'USDT' or
                 (number(row.get('walletBalance', 0)) == 0 and number(row.get('unrealizedProfit', 0)) == 0)

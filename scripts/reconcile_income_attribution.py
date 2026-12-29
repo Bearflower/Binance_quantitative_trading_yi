@@ -42,8 +42,8 @@ FROM trading.execution_fact_fill WHERE account_id=$1 AND symbol=ANY($2::text[])
 AND ((trade_time_utc >= $3 AND trade_time_utc < $4)
 OR trade_id = ANY($5::bigint[]))"""
 _TRADE_SQL = """SELECT id, account_id, symbol, order_id, strategy, executed_at
-FROM trading.trade_records WHERE account_id=$1 AND symbol=ANY($2::text[])
-AND order_id IS NOT NULL"""
+FROM trading.trade_records WHERE account_id=$1 AND order_id IS NOT NULL
+AND order_id = ANY($2::text[])"""
 _CONDITION_SQL = """SELECT account_id, symbol, algo_id, strategy_name
 FROM btc_eth.condition_orders WHERE account_id=$1 AND symbol=ANY($2::text[])
 AND algo_id IS NOT NULL AND ($3::bigint IS NULL OR created_at < to_timestamp($3::double precision / 1000)::timestamp)"""
@@ -173,8 +173,26 @@ async def verified_position_at_cutoff(client, symbol, cutoff_ms):
 
 
 def _order_map(account_id, symbol, fills, trade_records, algo_links, condition_orders):
+    """按 order_id 归属每笔成交的订单策略（Patch B-3：预分组消除 O(fills×trades) 重扫）。
+
+    旧实现对每个 fill 重扫全部 trade_records / algo_links 求 epoch 子集，
+    在 serializable 事务内随 fills×trades 线性放大。这里把 trade_records 按 epoch、
+    algo_links 按 account_mode 各预分组一次（与 fill 无关，每调用只算一遍），
+    同一 (epoch) 子集供该 epoch 下所有 fill 复用。返回结构（rows/by_id 字典）、
+    classic side 相反跳过语义、歧义检测结果均与旧实现逐字段一致。
+    """
     rows, by_id = {}, {}
     cutover = account_cutover_ms(account_id)
+    # 预分组：trade_records 按 epoch、algo_links 按 account_mode，避免每个 fill 重扫。
+    trades_by_epoch = {}
+    for tr in trade_records:
+        ep = order_epoch(tr.get("executed_at"), cutover)
+        if ep is not None:
+            trades_by_epoch.setdefault(ep, []).append(tr)
+    links_by_mode = {}
+    for lk in algo_links:
+        mode = lk.get("account_mode", "pm")
+        links_by_mode.setdefault(mode, []).append(lk)
     for fill in fills:
         order_id = fill.get("order_id")
         if order_id is None:
@@ -182,8 +200,8 @@ def _order_map(account_id, symbol, fills, trade_records, algo_links, condition_o
         epoch = order_epoch(fill.get("trade_time_utc"), cutover)
         if epoch is None:
             continue
-        scoped_trades = [row for row in trade_records if order_epoch(row.get("executed_at"), cutover) == epoch]
-        scoped_links = [row for row in algo_links if row.get("account_mode", "pm") == epoch]
+        scoped_trades = trades_by_epoch.get(epoch, [])
+        scoped_links = links_by_mode.get(epoch, [])
         if epoch == "classic" and any(
             str(row.get("actual_order_id")) == str(order_id) and row.get("symbol") == symbol
             and row.get("side") != fill.get("side") for row in scoped_links
@@ -224,60 +242,79 @@ def plan_reconciliation(incomes, fills, trade_records, algo_links,
                         condition_orders, manual_rows, existing_rows,
                         replay_by_symbol):
     """Build candidates without database or exchange side effects."""
-    manual = {_key(row): row for row in manual_rows}
-    existing = {_key(row): row for row in existing_rows}
+    planner = snapshot_planner(fills, trade_records, algo_links, condition_orders, replay_by_symbol)
+    return planner(incomes, manual_rows, existing_rows)
+
+
+def snapshot_planner(fills, trade_records, algo_links, condition_orders, replay_by_symbol, *, incremental=False):
+    """One transaction only. Cache scope lookups, never income or owner decisions."""
     by_symbol = defaultdict(list)
     for fill in fills:
         by_symbol[(str(fill["account_id"]), str(fill["symbol"]))].append(fill)
     # One immutable source snapshot per plan. Never reuse owners across
     # calls, accounts, symbols, or the PM / classic account cutover.
     scopes = {}
-    order_rows, derived_rows, rejected, conflicts = {}, [], [], []
-    for income in incomes:
-        account, symbol = str(income["account_id"]), str(income["symbol"])
-        cutover = account_cutover_ms(account)
-        epoch = order_epoch(income.get("event_time_utc"), cutover)
-        scope = (account, symbol, epoch)
-        if scope not in scopes:
-            scoped_fills = [fill for fill in by_symbol[(account, symbol)]
-                            if epoch and order_epoch(fill.get("trade_time_utc"), cutover) == epoch]
-            by_trade = {str(fill["trade_id"]): fill for fill in scoped_fills}
-            scoped_rows, order_evidence = _order_map(
-                account, symbol, scoped_fills, trade_records, algo_links, condition_orders)
-            scopes[scope] = by_trade, scoped_rows, order_evidence
-        by_trade, scoped_rows, order_evidence = scopes[scope]
-        # Preserve last-writer order for keys shared across epochs.
-        order_rows.update(scoped_rows)
-        replay = replay_by_symbol.get((account, symbol))
-        derived, reason = derive_income(income, by_trade, order_evidence, replay)
-        if derived is None:
-            rejected.append({"account_id": account, "income_type": income["income_type"],
-                             "tran_id": str(income["tran_id"]), "symbol": symbol,
-                             "reason": reason})
-            continue
-        key = _key(income)
-        reviewed = manual.get(key)
-        if reviewed:
-            if not _identity_matches(reviewed, income) or str(reviewed["strategy"]) != derived["strategy"]:
-                conflicts.append({"account_id": account, "income_type": key[1],
-                                  "tran_id": key[2], "reason": "manual_owner_conflict"})
-            continue
-        old = existing.get(key)
-        if old:
-            if not _identity_matches(old, derived) or str(old["strategy"]) != derived["strategy"]:
-                conflicts.append({"account_id": account, "income_type": key[1],
-                                  "tran_id": key[2], "reason": "derived_owner_conflict"})
-            elif old["method"] != "verified_position_interval" and not _same_derivation(old, derived):
-                conflicts.append({"account_id": account, "income_type": key[1],
-                                  "tran_id": key[2], "reason": "derived_evidence_conflict"})
-            continue
-        if derived["method"] == "exact_order":
-            # Keep mutable ownership evidence private to each new income.
-            derived["evidence"]["order_evidence"] = deepcopy(derived["evidence"]["order_evidence"])
-        derived_rows.append(derived)
-    return {"order_rows": list(order_rows.values()), "derived_rows": derived_rows,
-            "rejected": rejected, "conflicts": conflicts,
-            "examined": len(incomes)}
+    def page(incomes, manual_rows, existing_rows):
+        manual = {_key(row): row for row in manual_rows}
+        existing = {_key(row): row for row in existing_rows}
+        order_rows, derived_rows, rejected, conflicts = {}, [], [], []
+        for income in incomes:
+            account, symbol = str(income["account_id"]), str(income["symbol"])
+            cutover = account_cutover_ms(account)
+            epoch = order_epoch(income.get("event_time_utc"), cutover)
+            scope = (account, symbol, epoch)
+            if scope not in scopes:
+                scoped_fills = [fill for fill in by_symbol[(account, symbol)]
+                                if epoch and order_epoch(fill.get("trade_time_utc"), cutover) == epoch]
+                by_trade = {str(fill["trade_id"]): fill for fill in scoped_fills}
+                scoped_rows, order_evidence = _order_map(
+                    account, symbol, scoped_fills, trade_records, algo_links, condition_orders)
+                scopes[scope] = by_trade, scoped_rows, order_evidence
+            by_trade, scoped_rows, order_evidence = scopes[scope]
+            # Preserve last-writer order for keys shared across epochs.
+            order_rows.update(scoped_rows)
+            replay = replay_by_symbol.get((account, symbol))
+            key = _key(income)
+            old = existing.get(key)
+            if (incremental and key not in manual and old and old.get("method") == "verified_position_interval"
+                    and income["income_type"] in FUNDING_TYPES):
+                def unchanged(strategy):
+                    return str(old["strategy"]) == strategy and _identity_matches(old, income)
+                derived, reason = derive_income(income, by_trade, order_evidence, replay,
+                                                 check_existing=unchanged)
+                if reason == "existing_interval_reverified":
+                    continue
+            else:
+                derived, reason = derive_income(income, by_trade, order_evidence, replay)
+            if derived is None:
+                rejected.append({"account_id": account, "income_type": income["income_type"],
+                                 "tran_id": str(income["tran_id"]), "symbol": symbol,
+                                 "reason": reason})
+                continue
+            key = _key(income)
+            reviewed = manual.get(key)
+            if reviewed:
+                if not _identity_matches(reviewed, income) or str(reviewed["strategy"]) != derived["strategy"]:
+                    conflicts.append({"account_id": account, "income_type": key[1],
+                                      "tran_id": key[2], "reason": "manual_owner_conflict"})
+                continue
+            old = existing.get(key)
+            if old:
+                if not _identity_matches(old, derived) or str(old["strategy"]) != derived["strategy"]:
+                    conflicts.append({"account_id": account, "income_type": key[1],
+                                      "tran_id": key[2], "reason": "derived_owner_conflict"})
+                elif old["method"] != "verified_position_interval" and not _same_derivation(old, derived):
+                    conflicts.append({"account_id": account, "income_type": key[1],
+                                      "tran_id": key[2], "reason": "derived_evidence_conflict"})
+                continue
+            if derived["method"] == "exact_order":
+                # Keep mutable ownership evidence private to each new income.
+                derived["evidence"]["order_evidence"] = deepcopy(derived["evidence"]["order_evidence"])
+            derived_rows.append(derived)
+        return {"order_rows": list(order_rows.values()), "derived_rows": derived_rows,
+                "rejected": rejected, "conflicts": conflicts,
+                "examined": len(incomes)}
+    return page
 
 
 def apply_plan(connection, plan, *, coverage_complete):
@@ -507,7 +544,9 @@ async def _run(month, account_id, apply, requested_end_ms=None):
                 trade_ids = sorted({int(row["trade_id"]) for row in incomes if row.get("trade_id") is not None})
                 fills = [dict(row) for row in await connection.fetch(
                     _FILL_SQL, account_id, symbols, earliest, end, trade_ids)]
-                trades = [dict(row) for row in await connection.fetch(_TRADE_SQL, account_id, symbols)]
+                # Patch B-4：trades 按窗口内 fills 的 order_id 集合收敛（同一 order_id 全量行返回）。
+                fill_order_ids = sorted({str(row["order_id"]) for row in fills if row.get("order_id") is not None})
+                trades = [dict(row) for row in await connection.fetch(_TRADE_SQL, account_id, fill_order_ids)]
                 cutover = account_cutover_ms(account_id)
                 conditions = [dict(row) for row in await connection.fetch(_CONDITION_SQL, account_id, symbols, cutover)]
                 if cutover is not None:

@@ -16,6 +16,9 @@ from ai_tuner.allocation.activity_evidence import (
     collect_entry_activity, collect_flat_anchors,
 )
 from ai_tuner.monitor.job_runtime import HistoryGate
+from ai_tuner.monitor import sampler
+from shared.accounting.risk_memory import ReplayPressure
+import logging
 from ai_tuner.monitor import history_process
 from ai_tuner.monitor.trial_risk_evidence import account_initial_margin
 from ai_tuner.allocation.shadow_allocation import preview_monthly_allocation
@@ -60,8 +63,8 @@ def atomic_report(path: Path, value: dict):
 # Bound the whole classic observation, not each individual HTTP request.
 # Leave time before the next minute tick; cancellation rolls back DB contexts.
 CLASSIC_SAMPLE_TIMEOUT_SECONDS = 45.0
-# End only attribution HTTP work early. Replay and capture share the remaining
-# budget. The outer sample deadline remains the only whole-transaction limit.
+# Include admission, database replay and cleanup in the attribution budget.
+# Keep the original outer 45 s guard and never overlap a cancelled writer.
 CLASSIC_ATTRIBUTION_READ_SECONDS = 36.0
 CLASSIC_ANCHOR_READ_SECONDS = 50.0
 
@@ -140,7 +143,12 @@ class EvidenceJobs:
                     'current_drawdown_ratio': None,
                     'reasons': ['account_risk_latest_unverified']}
 
+    async def risk_for_consumer(self):
+        return await sampler.committed(self)
+
     async def sample_risk(self):
+        if sampler.external() and not getattr(self,'_isolated_writer',False):
+            raise RuntimeError('only independent sampler can collect')
         pin_path = self.state_dir / 'account-risk-baseline-pin.json'
         budget = dict(self.budget)
         try:
@@ -207,8 +215,35 @@ class EvidenceJobs:
         if not self.classic:
             summary['exchange_account_initial_margin_usd'] = account_initial_margin(
                 result.get('evidence'), result.get('as_of_ms'))
-        atomic_report(self.state_dir / 'account-risk-latest.json', summary)
-        await self._notify_risk(summary)
+        # Patch C：采样耗时留痕。把每次采样的 sample_timing_ms / collection_stage /
+        # collection_elapsed_ms 追加写到 state_dir/sample-timing.jsonl，用于修复后生产
+        # 验收度量。仅诊断文件，不写不可变风险点、不改 payload schema；写失败不得影响
+        # 采样主流程（吞掉异常，仅警告日志）。
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            timing_record = {
+                'account_id': budget.get('account_id'),
+                'as_of_ms': summary.get('as_of_ms'),
+                'collection_elapsed_ms': summary.get('collection_elapsed_ms'),
+                'collection_stage': summary.get('collection_stage'),
+                'sample_timing_ms': summary.get('sample_timing_ms'),
+                'status': summary.get('status'),
+                'logged_ms': time.time_ns() // 1000000,
+            }
+            with (self.state_dir / 'sample-timing.jsonl').open('a', encoding='utf-8') as fh:
+                fh.write(json.dumps(timing_record, sort_keys=True, default=str) + '\n')
+        except Exception as exc:
+            logging.getLogger(__name__).warning('sample-timing log unavailable: %s', type(exc).__name__)
+        hook=getattr(self,'_commit_hook',None)
+        if hook:
+            await hook(summary)
+            try:
+                await asyncio.wait_for(self._notify_risk(summary), 10)
+            except Exception as exc:
+                logging.getLogger(__name__).warning('risk notification unavailable: %s',type(exc).__name__)
+        else:
+            atomic_report(self.state_dir / 'account-risk-latest.json', summary)
+            await self._notify_risk(summary)
         return summary
 
     async def _capture_classic_risk(self, budget, *, stages=None):
@@ -244,10 +279,26 @@ class EvidenceJobs:
                         remaining = global_cooldown_remaining()
                         if remaining > 0 and time.monotonic() + remaining + 1 >= read_deadline:
                             raise BudgetYieldError(-1003, 'process cooldown exceeds attribution deadline')
-                        with attribution_priority(budget['account_id'], deadline=read_deadline):
-                            await egress_budget.check_attribution_start(read_deadline)
-                            attribution = await reconcile_classic_attribution(
-                                self.db, self.pm, acceptance=self._classic_policy, read_deadline=read_deadline)
+                        left = read_deadline - time.monotonic()
+                        if left <= 0:
+                            raise AttributionReadTimeout('whole_attribution')
+                        scope = asyncio.timeout(left)
+                        try:
+                            async with scope:
+                                with attribution_priority(budget['account_id'], deadline=read_deadline):
+                                    await egress_budget.check_attribution_start(read_deadline)
+                                    attribution = await reconcile_classic_attribution(
+                                        self.db, self.pm, acceptance=self._classic_policy, read_deadline=read_deadline)
+                        except TimeoutError as exc:
+                            if not scope.expired():
+                                raise
+                            raise AttributionReadTimeout('whole_attribution') from exc
+                        if scope.expired() or time.monotonic() >= read_deadline:
+                            raise AttributionReadTimeout('whole_attribution')
+                    except ReplayPressure:
+                        reason='classic_attribution_memory_pressure'
+                        attribution=dict(ready=False,status='BLOCKED_DATA',reason=reason,
+                            pending=[reason],account_id=budget['account_id'],receipt_sha256=receipt)
                     except (AttributionReadTimeout, BudgetYieldError, egress_budget.Deferred) as exc:
                         # No prior ownership receipt is reusable. Native collection
                         # rechecks UID and policy, then applies the normal gate.
@@ -790,6 +841,25 @@ class EvidenceJobs:
             from ai_tuner.allocation.three_strategy_plan import approved_rule
             result['approved_rule'] = approved_rule()
             try:
+                if local.year >= 2027 and os.getenv("THREE_STRATEGY_PUBLICATION")=="three_strategy_v1":
+                    from shared.accounting.allocation_provenance import validate_allocation_chain, entries_list
+                    from shared.live_portfolio import MAIN
+                    active = await asyncio.wait_for(self.db.fetch_all(
+                        "SELECT id,entries FROM public.capital_allocation WHERE status='active' "
+                        "AND left(month::text,7)=$1 LIMIT 2", right.strftime('%Y-%m')), timeout=4)
+                    if active:
+                        if len(active)!=1 or account!='default':
+                            raise ValueError('ambiguous_month')
+                        items = entries_list(active[0]['entries'])
+                        if set(e['strategy_id'] for e in items)!=set(MAIN) or not all(
+                                e.get('allocation_constraint')=='three_strategy_v1' for e in items):
+                            raise ValueError('invalid_scope')
+                        await asyncio.wait_for(validate_allocation_chain(self.db,active[0]),timeout=4)
+                        result.update(status='PUBLISHED', ledger_id=active[0]['id'],activation_blocks=[],
+                                      ledger=dict(main_allocations={e['strategy_id']:e['allocated_amount'] for e in items},
+                                                  frozen_hrs_usdt='0',grid_account='separate'))
+                        atomic_report(self.state_dir / 'allocation-shadow-latest.json', result)
+                        return result
                 transition = (local.year, local.month) == (2027, 1) and local.day <= 3
                 month = (left if transition else right).strftime('%Y-%m')
                 # Active production uses varchar, some restore fixtures use date.
@@ -830,7 +900,7 @@ class EvidenceJobs:
                 self._classic_policy = await read_history_acceptance(self.db, account)
             except Exception:
                 self._classic_policy = None
-        risk = self.latest_risk()
+        risk = await self.risk_for_consumer() if sampler.external() else self.latest_risk()
         live = None
         if self.classic:
             policy = self._classic_policy
@@ -896,22 +966,36 @@ def register_evidence_jobs(scheduler, jobs):
         scheduler.add_job(jobs.check_entry_expiry, 'interval', minutes=30, id='entry_expiry',
                           max_instances=1, replace_existing=True, coalesce=True,
                           misfire_grace_time=300, next_run_time=base + timedelta(seconds=30))
+    def auxiliary(name,fn):
+        if not sampler.external():return fn
+        async def queued():
+            if name in ('observation','valuation'):
+                from shared.work_priority import waiting
+                from shared.accounting.risk_memory import pressure
+                if (pressure() or waiting('grid') or waiting('notice')
+                        or (name=='valuation' and waiting('evidence'))):
+                    logging.getLogger(__name__).info('optional observation deferred %s',name)
+                    return
+            return await fn()
+        return jobs.history_gate.scheduled(name,queued)
     if jobs.classic:
-        scheduler.add_job(jobs.sample_classic_observation, 'interval', minutes=1,
+        scheduler.add_job(auxiliary('observation',jobs.sample_classic_observation), 'interval', minutes=1,
                           id='classic_observation_shadow', max_instances=1,
                           replace_existing=True, coalesce=True, misfire_grace_time=15,
                           next_run_time=base + timedelta(seconds=15 if stagger else 0))
     for name, callback in (('account_risk', jobs.sample_risk),
                            ('entry_activity', jobs.history_gate.scheduled('entry_activity', jobs.sample_activity))):
+        if sampler.external() and name=='account_risk':
+            continue
         scheduler.add_job(callback, 'interval', minutes=1, id=name, max_instances=1,
                           replace_existing=True, coalesce=True, misfire_grace_time=30,
-                          next_run_time=base)
-    scheduler.add_job(jobs.sample_equity_valuation, 'interval', minutes=5,
+                          next_run_time=base+timedelta(seconds=10 if sampler.external() else 0))
+    scheduler.add_job(auxiliary("valuation",jobs.sample_equity_valuation), 'interval', minutes=5,
                       id=('classic_equity_valuation' if jobs.classic else 'pm_equity_valuation'), max_instances=1, replace_existing=True,
                       coalesce=True, misfire_grace_time=60, next_run_time=base + timedelta(seconds=50 if stagger else 0))
-    scheduler.add_job(jobs.sample_new_coin_recovery, 'interval', minutes=5,
+    scheduler.add_job(auxiliary("recovery",jobs.sample_new_coin_recovery), 'interval', minutes=5,
                       id='new_coin_recovery', max_instances=1, replace_existing=True,
-                      coalesce=True, misfire_grace_time=60, next_run_time=datetime.now(BEIJING))
+                      coalesce=True, misfire_grace_time=60, next_run_time=base+timedelta(seconds=35 if sampler.external() else 0))
     scheduler.add_job(jobs.history_gate.scheduled('allocation_shadow', jobs.run_allocation_shadow),
                       'cron', hour=10, minute=5,
                       timezone='Asia/Shanghai', id='allocation_shadow', max_instances=1,

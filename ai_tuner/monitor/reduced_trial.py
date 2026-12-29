@@ -798,7 +798,9 @@ class ReducedTrialEvaluator:
                 strategy, evidence.get("cohort_ceiling")
             )
             if self.account_risk_provider is not None:
-                evidence["account_risk"] = self.account_risk_provider()
+                import inspect
+                risk = self.account_risk_provider()
+                evidence["account_risk"] = await risk if inspect.isawaitable(risk) else risk
             left = datetime.fromisoformat(evidence["window_start"])
             right = datetime.fromisoformat(evidence["window_end"])
             capital = await read_capital_evidence(

@@ -26,6 +26,7 @@ def report(lines):
         result['samples'] += 1
         result['guard_ok'] &= row['guard'] == '0'
         result['min_available_kib'] = min(result['min_available_kib'], row['available_kib'])
+        result['peak_swap_kib'] = max(result.get('peak_swap_kib',0), row['swap_kib'])
         result['last_swap_kib'] = row['swap_kib']
         result['last_grid_swap_bytes'] = row['grid_swap']
         for name in ('grid', 'facts', 'tuner', 'postgres'):

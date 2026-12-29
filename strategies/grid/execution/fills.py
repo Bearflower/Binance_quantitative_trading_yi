@@ -85,6 +85,8 @@ class FillCoordinator:
                 raise ValueError("trade update has no owned order intent")
             if intent["exchange_order_id"] not in (None, event.exchange_order_id):
                 raise ValueError("exchange order ID changed")
+            if intent["status"] == "REJECTED":
+                raise ValueError("unexpected exchange update for denied intent")
             previous = Decimal(intent["executed_qty"])
             duplicate = None
             if event.execution_type == "TRADE":
@@ -192,7 +194,7 @@ class FillCoordinator:
             allocated = conn.execute("""SELECT p.quantity,o.executed_qty,o.status FROM pair p
                 JOIN order_intent o ON o.client_order_id=p.reverse_client_order_id
                 WHERE p.source_client_order_id=?""", (source_client_order_id,)).fetchall()
-            residual = facts - sum((Decimal(row[1]) if row[2] in TERMINAL_ORDER_STATUSES
+            residual = facts - sum((Decimal(row[1]) if row[2] in TERMINAL_ORDER_STATUSES or row[2] == "REJECTED"
                                     else Decimal(row[0]) for row in allocated), Decimal(0))
             if residual < 0:
                 raise ValueError("pair allocations exceed fills")

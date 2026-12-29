@@ -55,6 +55,7 @@ from ai_tuner.allocation.daily_refresher import DailyAllocationRefresher  # noqa
 from ai_tuner.cleanup.orphan_cleanup import OrphanCleanupJob  # noqa: E402
 from ai_tuner.monitor.job_runtime import JobJournal, phase_entry_activity
 from ai_tuner.monitor.evidence_jobs import EvidenceJobs, register_evidence_jobs
+from ai_tuner.monitor import sampler
 from ai_tuner.monitor.daily_health_check import DailyHealthCheck  # noqa: E402
 from ai_tuner.monitor.reduced_trial import (  # noqa: E402
     ReducedTrialEvaluator, TRIAL_STRATEGIES, register_reduced_trial_jobs,
@@ -184,6 +185,10 @@ class StratTuneAI:
 
         # 1. 加载配置
         self.config = self.load_config()
+        if sampler.external():
+            sampler.validate()
+            if self.config.get('account_risk',{}).get('enabled') is not True:
+                raise RuntimeError('risk sampling must be enabled')
         from shared.live_portfolio import four_live
         from shared.binance_account_mode import configured_pm
         legacy_allocation = not four_live()
@@ -385,7 +390,7 @@ class StratTuneAI:
                     self.db_manager, self.reduced_trial_exchange, self.evidence_wallet,
                     self.messenger, self.config, Path("/app/logs/trial_evidence"))
                 if self.monthly_job is not None:
-                    self.monthly_job.account_risk_provider = self.evidence_jobs.sample_risk
+                    self.monthly_job.account_risk_provider = (self.evidence_jobs.risk_for_consumer if sampler.external() else self.evidence_jobs.sample_risk)
             else:
                 logger.error("主账户考核缺少生产只读凭据，自动分配仍冻结")
 
@@ -422,7 +427,7 @@ class StratTuneAI:
                 account=os.getenv("TRADE_ACCOUNT_ID", "default"),
                 strategies=trial_ids, trial_starts=trial_starts,
                 cohort_ceilings=cohort_ceilings,
-                account_risk_provider=(self.evidence_jobs.latest_risk if self.evidence_jobs else None),
+                account_risk_provider=((self.evidence_jobs.risk_for_consumer if sampler.external() else self.evidence_jobs.latest_risk) if self.evidence_jobs else None),
             )
             logger.info("缩量试跑只读评估器已初始化")
 
@@ -749,6 +754,13 @@ class StratTuneAI:
 
         from shared.live_portfolio import four_live
         if four_live():
+            if os.getenv("THREE_STRATEGY_PUBLICATION") == "three_strategy_v1" and now.year >= 2027:
+                from ai_tuner.allocation.three_publication import publish
+                if self.evidence_jobs is None:
+                    raise RuntimeError("monthly_risk_service_missing")
+                outcome = await publish(self.evidence_jobs)
+                logger.info("三策略月度结算", outcome=outcome)
+                return
             # Never route a retired ledger through the legacy publisher.
             if (now.year, now.month) == (2027, 1):
                 if self.evidence_jobs is None:
@@ -907,11 +919,22 @@ class StratTuneAI:
         ]
         sampling = "not_applicable"
         if self.config.get("account_risk", {}).get("enabled") is True:
-            sampling = self.evidence_jobs.sampling_health() if self.evidence_jobs else "unavailable"
-        healthy = self._running and sampling in ("fresh", "not_applicable")
+            if sampler.external():
+                sampling = "independent"
+            else:
+                sampling = self.evidence_jobs.sampling_health() if self.evidence_jobs else "unavailable"
+        worker_status = None
+        if sampling == 'independent':
+            try:
+                sampler.read_stamp(self.evidence_jobs.state_dir, 120000)
+                worker_status = 'fresh'
+            except (AttributeError, OSError, KeyError, TypeError, ValueError):
+                worker_status = 'unavailable'
+        healthy = self._running and sampling in ("fresh", "not_applicable", "independent")
         return web.json_response({
             "status": "healthy" if healthy else "degraded",
             "classic_sampling": sampling,
+            "independent_risk_worker": worker_status,
             "scheduler": "running" if self._running else "stopped",
             "strategies": enabled_strategies,
         })

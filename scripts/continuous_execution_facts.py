@@ -17,7 +17,6 @@ from pathlib import Path
 import tempfile
 import time
 
-from scripts.execution_facts_health import DEFAULT_HEALTH_PATH, healthy
 from scripts.collect_execution_facts import (
     BEIJING, CoveragePreservingSink, collector_writer_lock,
     CollectorExporter, _build_client_from_env, _maybe_open_sink, _maybe_close_sink,
@@ -202,6 +201,18 @@ def write_health(path, report):
             temporary.unlink(missing_ok=True)
 
 
+def healthy(path, now_ms=None):
+    try:
+        row=json.loads(Path(path).read_text())
+        now_ms=int(time.time()*1000) if now_ms is None else now_ms
+        return (isinstance(row, dict) and row.get('complete') is True and type(row.get('observed_at_ms')) is int
+                and 0<=now_ms-row['observed_at_ms']<=90000
+                and type(row.get('common_covered_until_ms')) is int
+                and 0<=now_ms-row['common_covered_until_ms']<=120000)
+    except (OSError,ValueError,TypeError):
+        return False
+
+
 def collection_failure(account, exc, now_ms, path, streak):
     busy = isinstance(exc, RuntimeError) and str(exc) == 'execution_facts_writer_busy'
     report = dict(account_id=account, complete=False, observed_at_ms=now_ms,
@@ -271,6 +282,8 @@ async def _run(args):
                         key=(attempt['income_type'],attempt['symbol'])
                         limits[key]=max(1000,(attempt['end_ms']-attempt['start_ms'])//2)
                 report.update(uid_sha256=uid,collector_recovery_sha256=pin)
+                from shared.evidence_tap import trades
+                trades(report)
             except Exception as exc:
                 rotation+=1
                 report = collection_failure(account, exc, int(time.time()*1000),
@@ -298,7 +311,7 @@ def main():
     parser.add_argument('--max-pages',type=int,default=2)
     parser.add_argument('--max-window-ms',type=int,default=604799999)
     parser.add_argument('--overlap-ms',type=int,default=60000)
-    parser.add_argument('--health-path',default=DEFAULT_HEALTH_PATH)
+    parser.add_argument('--health-path',default='/app/logs/execution-facts-health.json')
     parser.add_argument('--healthcheck',action='store_true')
     parser.add_argument('--once',action='store_true')
     args=parser.parse_args()

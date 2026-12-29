@@ -16,7 +16,7 @@ def _decimal(value):
     return result if result.is_finite() else None
 
 
-def derive_income(income, fills_by_trade_id, order_evidence, replay):
+def derive_income(income, fills_by_trade_id, order_evidence, replay, *, check_existing=None):
     """Return (insert-only derived row, None) or (None, typed rejection)."""
     asset = str(income.get("asset") or "").upper()
     if asset != "USDT":
@@ -33,6 +33,10 @@ def derive_income(income, fills_by_trade_id, order_evidence, replay):
         strategy, reason = owner_at(replay, event_time)
         if strategy is None:
             return None, reason
+        # Only omit proof construction for an existing immutable interval
+        # after rechecking current owner and exact income identity.
+        if check_existing is not None and check_existing(strategy):
+            return None, "existing_interval_reverified"
         method = "verified_position_interval"
         interval = next(row for row in replay.intervals
                         if row.strategy == strategy and row.start < event_time < row.end)

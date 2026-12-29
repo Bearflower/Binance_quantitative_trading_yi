@@ -94,7 +94,15 @@ def _remaining_timeout():
 def attribution_priority(account, *, deadline):
     from shared.live_portfolio import four_live
     if account == 'default' and egress_budget.ENV in os.environ and four_live():
-        with egress_budget.main_attribution(deadline=deadline), request_priority(ATTRIBUTION_PRIORITY, deadline=deadline):
+        from shared.attribution_slot import attribution_slot
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(attribution_slot(Path(os.environ[egress_budget.ENV]).with_name('attribution.slot')))
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise egress_budget.Deferred("custody attribution slot unavailable") from exc
+            stack.enter_context(egress_budget.main_attribution(deadline=deadline))
+            stack.enter_context(request_priority(ATTRIBUTION_PRIORITY, deadline=deadline))
             yield
     else:
         with request_priority(BACKGROUND_PRIORITY, deadline=deadline):

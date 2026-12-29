@@ -6,6 +6,8 @@ transitions are added after the reconciliation contract is tested.
 
 from decimal import Decimal, ROUND_FLOOR
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import json
 import time
@@ -21,7 +23,7 @@ from .request_budget import request_priority
 from shared.binance_api import BinanceAPIError
 
 from .exposure import projected_exposure, validate_exposure
-from .exchange import MakerOrderRejected
+from .exchange import MakerOrderRejected, UnknownOrderResultError
 from .planner import PlanLimitExceeded
 
 from .policy import Action, decide, grid_candles_current
@@ -55,6 +57,59 @@ class _PositionSnapshotMismatch(Exception):
         self.journal = journal
 
 
+_maintenance = ContextVar("grid_pair_maintenance", default=None)
+
+
+@contextmanager
+def pair_maintenance(engine, epoch):
+    """Do not resubmit a denied source from nested trailing work in this pass."""
+    token = _maintenance.set((engine, epoch, asyncio.current_task(), set()))
+    try:
+        yield
+    finally:
+        _maintenance.reset(token)
+
+
+class _PairUnverified(Exception):
+    """An unverified acknowledgement is neither a fill nor an exit instruction."""
+
+
+def _matches_pair(row, draft, *, exact=False):
+    if not isinstance(row, dict) or not row.get("orderId") or isinstance(row.get("orderId"), bool):
+        return False
+    expected = {"clientOrderId":draft.client_order_id, "symbol":"ETHUSDT",
+                "side":draft.side, "positionSide":"BOTH", "type":"LIMIT", "timeInForce":"GTX"}
+    if any(k in row and row[k]!=v for k,v in expected.items()):
+        return False
+    if exact and not {"symbol","clientOrderId","side","price","origQty","executedQty"} <= row.keys():
+        return False
+    if row.get("reduceOnly",False) not in (False,"false") or row.get("code",0) not in (0,"0",200,"200"):
+        return False
+    try:
+        for key,value in (("price",draft.price),("origQty",draft.quantity),("quantity",draft.quantity)):
+            if key in row and Decimal(str(row[key]))!=value:
+                return False
+        qty = Decimal(str(row.get("executedQty",0)))
+        if not qty.is_finite() or not 0<=qty<=draft.quantity:
+            return False
+        status = row.get("status")
+        if status=="NEW":
+            return qty==0
+        return exact and ((status=="PARTIALLY_FILLED" and 0<qty<draft.quantity)
+                          or (status=="FILLED" and qty==draft.quantity)
+                          or (status in ("CANCELED","EXPIRED") and qty<draft.quantity))
+    except (ArithmeticError,ValueError,TypeError):
+        return False
+
+
+class _PairDenied(Exception):
+    """Verified venue rejection. No new order exists. Keep the obligation."""
+
+
+class _PairPositionChanged(Exception):
+    """Discard the unsent draft and end this batch until fresh reconciliation."""
+
+
 class GridEngine:
     def __init__(self, store, exchange, limits=None,
                  stream_grace_ms: int = DEFAULT_READ_STREAM_GRACE_MS):
@@ -64,6 +119,22 @@ class GridEngine:
         self.trailing = None
         self.read_recovery = ProtectedReadRecovery(self, stream_grace_ms=stream_grace_ms)
         self.quota_wait = QuotaWait(self)
+        self._pair_wait_events = {}
+
+    def _pair_event(self, source, step, count=None):
+        # Bound diagnostic state. Nothing here is an admission decision.
+        now = time.monotonic()
+        if step.startswith("wait"):
+            previous = self._pair_wait_events.get(source)
+            if previous and previous[0]==step and now-previous[1]<30:
+                return
+            if len(self._pair_wait_events)>=256:
+                self._pair_wait_events.pop(next(iter(self._pair_wait_events)))
+            self._pair_wait_events[source] = (step, now)
+        else:
+            self._pair_wait_events.pop(source, None)
+        logger.info("grid pair stage: source=%s stage=%s pending=%s mono_ms=%d",
+                    source, step, count, int(now*1000))
 
     def _lock(self, reason: str) -> bool:
         # The store persists each distinct cause and prevents cleanup from
@@ -94,7 +165,7 @@ class GridEngine:
                                 (1 if f["side"] == "BUY" else -1)
                                 for f in self.store.all_fills()), Decimal(0))
         orders = {o["client_order_id"]: dict(o) for o in self.store.active_orders()}
-        known = {o["client_order_id"]: o for o in self.store.all_orders()}
+        known = self.store.exposure_index()
         for actual in await self.exchange.open_orders():
             client_id = actual.get("clientOrderId")
             intent = known.get(client_id)
@@ -112,6 +183,7 @@ class GridEngine:
             positions, list(orders.values()) + list(extra_orders),
             mark, journal_position)
         validate_exposure(exposure, self.limits)
+        return Decimal(str(positions[0]["positionAmt"]))
 
     async def enforce_limits(self, epoch_id):
         if self.limits is None or self.store.engine_state()["state"] not in ("ACTIVE", "PAUSED"):
@@ -223,9 +295,17 @@ class GridEngine:
                 return True
             for client_id in self.pending_obligations(epoch_id, levels, filters):
                 if not admit_work(self.exchange, 160, 'pair_submit'):
+                    self._pair_event(client_id, 'wait_callback')
                     return True
-                if not await self._replenish(client_id, levels, filters):
-                    return False
+                try:
+                    if not await self._replenish(client_id, levels, filters):
+                        return False
+                except _PairDenied:
+                    continue
+            return True
+        except _PairUnverified:
+            return False
+        except _PairPositionChanged:
             return True
         except ExchangeReadUnavailable:
             raise
@@ -236,9 +316,13 @@ class GridEngine:
             return await self._secure_locked_epoch(epoch_id, stop_loss_low, stop_loss_high)
 
     def pending_obligations(self, epoch_id, levels, filters):
+        from .settlement import terminal_sources
+        if terminal_sources(self.store.conn, epoch_id):
+            return []
         pending = []
-        for source in self.store.all_orders():
-            if source["epoch_id"] != epoch_id or source["role"] not in ("ENTRY", "REVERSE"):
+        for source in self.store.pair_sources(epoch_id):
+            # Zero fills cannot yield positive residual under any valid allocation.
+            if Decimal(source["executed_qty"]) == 0:
                 continue
             adjacent = self.store.adjacent_level(source, levels)
             if adjacent is None:
@@ -247,13 +331,20 @@ class GridEngine:
             rows = self.store.conn.execute("""SELECT p.quantity,o.executed_qty,o.status
                 FROM pair p JOIN order_intent o ON o.client_order_id=p.reverse_client_order_id
                 WHERE p.source_client_order_id=?""", (source["client_order_id"],)).fetchall()
-            allocated = sum((Decimal(row[1]) if row[2] in ("FILLED", "CANCELED", "EXPIRED")
+            allocated = sum((Decimal(row[1]) if row[2] in ("FILLED", "CANCELED", "EXPIRED", "REJECTED")
                              else Decimal(row[0]) for row in rows), Decimal(0))
             residual = Decimal(source["executed_qty"]) - allocated
             quantity = (residual / filters.step_size).to_integral_value(rounding=ROUND_FLOOR) * filters.step_size
             if quantity >= filters.min_qty and quantity * target_price >= filters.min_notional:
                 pending.append(source["client_order_id"])
         return pending
+
+    async def _finish_failed_recovery(self, epoch_id):
+        # A nested protection exit can already have verified flatness, reconciled
+        # and committed the close. Never repeat cleanup against a closed epoch.
+        epoch = self.store.epoch(epoch_id)
+        if not epoch or epoch["status"] != "CLOSED":
+            await self.exit_all(epoch_id)
 
     async def recover_obligations(self, epoch_id, filters, *, allow_moving=False):
         """One bounded pair job: WAIT, IDLE (no passive work), or PROGRESS."""
@@ -267,8 +358,16 @@ class GridEngine:
         import json
         levels = tuple(Decimal(value) for value in json.loads(context['levels_json']))
         pending = self.pending_obligations(epoch_id, levels, filters)
+        scope = _maintenance.get()
+        denied = (scope[3] if scope and scope[0] is self and scope[1]==epoch_id
+                  and scope[2] is asyncio.current_task() else None)
+        if denied:
+            pending = [key for key in pending if key not in denied]
         if not pending:return 'IDLE'
-        if not admit_work(self.exchange, 300, 'pair_recovery'):return 'WAIT'
+        if not admit_work(self.exchange, 300, 'pair_recovery'):
+            for source in pending:
+                self._pair_event(source, 'wait_recovery_before_price', len(pending))
+            return 'WAIT'
         try:
             passive = pending
             if self.trailing is not None:
@@ -277,29 +376,92 @@ class GridEngine:
                 for client_id in pending:
                     source=self.store.get_order(client_id)
                     _, target=self.store.adjacent_level(source, levels)
-                    if (target>mark if source['side']=='BUY' else target<mark):passive.append(client_id)
+                    if (target>mark if source['side']=='BUY' else target<mark):
+                        passive.append(client_id)
+                    else:
+                        self._pair_event(client_id, 'wait_passive_price', len(pending))
             if not passive:return 'IDLE'
             if not await self.reconcile() or self.store.engine_state()['state'] != 'ACTIVE':
-                await self.exit_all(epoch_id)
+                await self._finish_failed_recovery(epoch_id)
                 return 'WAIT'
+            saw_denial = False
             for client_id in passive:
-                if not admit_work(self.exchange, 160, 'pair_submit'):return 'WAIT'
-                before=self.store.recovery_journal_digest()
-                if not await self._replenish(client_id, levels, filters):
-                    await self.exit_all(epoch_id)
+                if not admit_work(self.exchange, 160, 'pair_submit'):
+                    self._pair_event(client_id, 'wait_submit', len(pending))
                     return 'WAIT'
-                if self.store.recovery_journal_digest()!=before:return 'PROGRESS'
-            return 'IDLE'
+                before=self.store.pair_progress_snapshot()
+                try:
+                    if not await self._replenish(client_id, levels, filters):
+                        await self._finish_failed_recovery(epoch_id)
+                        return 'WAIT'
+                except _PairDenied:
+                    saw_denial = True
+                    if denied is not None:
+                        denied.add(client_id)
+                    continue
+                if self.store.pair_progress_snapshot()!=before:return 'PROGRESS'
+            return 'WAIT' if saw_denial and denied is None else 'IDLE'
+        except (_PairPositionChanged, _PairUnverified):
+            return 'WAIT'
         except ExchangeReadUnavailable:
             raise
         except Exception:
             self._lock('pending fill obligation recovery failed')
-            await self.exit_all(epoch_id)
+            await self._finish_failed_recovery(epoch_id)
             return 'WAIT'
 
     async def _replenish(self, source_client_id, levels, filters):
         with request_priority("normal"):
             return await self._replenish_normal(source_client_id, levels, filters)
+
+    async def _resolve_pair_ack(self, draft, reply, *, exhausted=False):
+        key = draft.client_order_id
+        # Fence the allocation before any network await. A crash cannot make it free.
+        changed = self.store.conn.execute(
+            "UPDATE order_intent SET status='UNKNOWN' WHERE client_order_id=? "
+            "AND status='PREPARED' AND exchange_order_id IS NULL AND executed_qty='0'",
+            (key,)).rowcount
+        try:
+            if exhausted or changed != 1:
+                raise ValueError("concurrent pair state change")
+            row = await self.exchange.query_order(key)
+            if (not _matches_pair(row,draft,exact=True) or
+                    (isinstance(reply,dict) and reply.get('orderId') is not None
+                     and str(reply['orderId'])!=str(row['orderId']))):
+                raise ValueError("pair lookup mismatch")
+            if self.store.get_order(key)['status']!='UNKNOWN':
+                raise ValueError("pair changed during lookup")
+            # Keep a live lookup fenced until the account-wide read confirms it.
+            status = row["status"]
+            if status in ("NEW", "PARTIALLY_FILLED"):
+                status = "UNKNOWN"
+            self.store.record_order(key,str(row["orderId"]),status,Decimal(str(row["executedQty"])))
+            if not await self.reconcile():
+                raise ValueError("pair facts not verified")
+            self._pair_event(key,'verified_lookup')
+            return True
+        except Exception as exc:
+            # A missing order is not proof that the position is unprotected.
+            # Verify native protection independently before fencing new risk.
+            self._lock("reverse acknowledgement requires reconciliation")
+            try:
+                with request_priority("protection"):
+                    epoch = self.store.active_epoch_id()
+                    bounds = self.store.epoch(epoch)
+                    rows = await self.exchange.position()
+                    if (bounds and len(rows)==1 and rows[0].get("symbol")=="ETHUSDT"
+                            and rows[0].get("positionSide")=="BOTH"):
+                        amount = Decimal(str(rows[0]["positionAmt"]))
+                        if amount.is_finite() and amount:
+                            protected = await ProtectionCoordinator(self.store, self.exchange).ensure(
+                                epoch, amount, Decimal(bounds["stop_loss_low"]), Decimal(bounds["stop_loss_high"]))
+                            if not protected:
+                                await self.exit_all(epoch)
+            except Exception:
+                logger.warning("unconfirmed protection during pair lookup")
+            finally:
+                self._lock("reverse acknowledgement requires reconciliation")
+            raise _PairUnverified() from exc
 
     async def _replenish_normal(self, source_client_id, levels, filters):
         allowed = getattr(self, 'submission_allowed', None)
@@ -353,24 +515,29 @@ class GridEngine:
             if prepared.status != "READY":
                 return True
         try:
-            await self.check_limits()
+            checked_position = await self.check_limits()
             if self.limits is not None:
                 account = await self.exchange.account_info()
                 free = Decimal(str(account["totalAvailableBalance"]))
                 # A closing order may require no new margin. The exchange still
                 # validates actual PM availability when accepting this order.
-                position = Decimal(str((await self.exchange.position())[0]["positionAmt"]))
+                latest = await self.exchange.position()
+                if len(latest) != 1 or latest[0].get("positionSide") != "BOTH":
+                    raise _PairPositionChanged()
+                position = Decimal(str(latest[0]["positionAmt"]))
                 adding = max(abs(position + (prepared.quantity if prepared.side == "BUY"
                                              else -prepared.quantity)) - abs(position), Decimal(0))
                 if not free.is_finite() or free < adding * prepared.price / self.limits.leverage:
                     raise PlanLimitExceeded("insufficient free margin for reverse order")
+                if latest[0].get("symbol") != "ETHUSDT" or position != checked_position:
+                    raise _PairPositionChanged()
         except PlanLimitExceeded as exc:
             self.store.discard_prepared_reverse(prepared.client_order_id)
             logging.getLogger(__name__).warning("grid reverse deferred: %s", exc)
             context = self.store.epoch(self.store.active_epoch_id())
             return await self.pause(context["id"], stop_loss_low=Decimal(context["stop_loss_low"]),
                                     stop_loss_high=Decimal(context["stop_loss_high"]), trigger="reverse_order_budget")
-        except ExchangeReadUnavailable:
+        except (_PairPositionChanged, ExchangeReadUnavailable):
             # This draft was prepared in this call; no POST was attempted yet.
             self.store.discard_prepared_reverse(prepared.client_order_id)
             raise
@@ -380,18 +547,38 @@ class GridEngine:
             await self.exit_all(self.store.active_epoch_id())
             return False
         try:
+            self._pair_event(source_client_id, 'ready_submit')
             with request_priority('normal'):
                 result = await self.exchange.place_limit(
                     prepared.side, prepared.quantity, prepared.price, prepared.client_order_id)
+        except UnknownOrderResultError:
+            # The adapter already exhausted the exact-client-ID lookup.
+            return await self._resolve_pair_ack(prepared, None, exhausted=True)
+        except MakerOrderRejected as exc:
+            # A typed error from this exact ordinary GTX POST is the only
+            # non-acceptance proof. A timeout, lookup miss or -2022 is not.
+            if (exc.args != (prepared.client_order_id,)
+                    or not isinstance(exc.__cause__, BinanceAPIError)
+                    or str(exc.__cause__.code) != '-5022'):
+                raise
+            self.store.reject_reverse(source_client_id, prepared)
+            self._pair_event(source_client_id, 'confirmed_denial')
+            if not await self.reconcile():
+                return False
+            if self.store.engine_state()['state'] != 'ACTIVE':
+                return False
+            # Do not report a journal mutation as a successful replacement.
+            raise _PairDenied() from exc
         except QuotaDeferred as exc:
             if exc.before_transport and exc.method=='POST':
                 self.store.discard_prepared_reverse(prepared.client_order_id)
             raise
-        if result.get("status") != "NEW":
-            return self._lock("reverse order was not passive")
+        if not _matches_pair(result, prepared):
+            return await self._resolve_pair_ack(prepared, result)
         self.store.record_order(prepared.client_order_id,
                                 str(result["orderId"]), "NEW",
                                 Decimal(str(result.get("executedQty", "0"))))
+        self._pair_event(source_client_id, 'confirmed_new')
         logger.info(
             "grid pair placed: epoch=%s source_client_order_id=%s client_order_id=%s exchange_order_id=%s side=%s price=%s quantity=%s since_latest_journal_fill_ms=%s",
             self.store.active_epoch_id(), source_client_id, prepared.client_order_id,
@@ -638,13 +825,20 @@ class GridEngine:
             return False
         if not plan.orders or len({o.price for o in plan.orders}) != len(plan.orders):
             return False
-        from .exchange import GridExchange
+        from .exchange import GridExchange, ClassicGridExchange
+        fast = (type(self.exchange) is ClassicGridExchange and len(plan.orders)==13
+                and getattr(self,'startup_snapshot_allowed',lambda:False)() is True)
+        self.batch_deferred = False
         if (isinstance(self.exchange, GridExchange)
-                and not self.exchange.can_start_batch(len(plan.orders), planning=False)):
+                and not self.exchange.can_start_batch(len(plan.orders), planning=False, **({'fast_start': True} if fast else {}))):
+            self.batch_deferred = True
             return False
         try:
-            verified_filters = await self.exchange.verify_account(leverage)
-            account = await self.exchange.account_info()
+            if fast:
+                verified_filters, _, account = await self.exchange.verify_start(leverage, planning=False)
+            else:
+                verified_filters = await self.exchange.verify_account(leverage)
+                account = await self.exchange.account_info()
             if Decimal(str(account["totalAvailableBalance"])) < plan.max_margin_usdt:
                 return self._lock("insufficient free balance")
             if not await self.reconcile():
@@ -874,6 +1068,10 @@ class GridEngine:
                 if self.trailing is not None and self.trailing.keep_active(decision, epoch_id):
                     self.store.acknowledge(decision['decision_id'])
                     return True
+                # A missing plan is not a change to an existing plan. Hard
+                # exits and confirmed trailing holds are handled above.
+                if not plan or not plan.orders:
+                    return False
                 epoch = self.store.epoch(epoch_id)
                 if (state == "ACTIVE" and epoch["plan_digest"] ==
                         self._plan_digest(plan, stop_loss_low, stop_loss_high)):
@@ -881,6 +1079,8 @@ class GridEngine:
                     return True
                 if not await self.exit_all(epoch_id, trigger=f"signal_replan:{market_state}"):
                     return False
+            if not plan or not plan.orders:
+                return False
             return await self.start_grid(decision, plan, risk_assessment,
                                          leverage=leverage, now_ms=now_ms)
         return False
@@ -973,6 +1173,13 @@ class GridEngine:
                 return self._lock("order result unknown: %s" % client_id)
             if intent["role"] != "STOP" and row.get("clientOrderId", client_id) != client_id:
                 return self._lock("order client ID mismatch")
+            if intent["role"] == "REVERSE" and intent["status"] == "UNKNOWN":
+                from .fills import PairPreparation
+                expected = PairPreparation("READY", intent["side"], Decimal(intent["price"]),
+                                           Decimal(intent["quantity"]), client_id)
+                if (not _matches_pair(row,expected,exact=True)
+                        or (intent["exchange_order_id"] and str(row["orderId"])!=intent["exchange_order_id"])):
+                    return self._lock("reverse order identity changed during reconciliation")
             status = row.get("status")
             if status not in ("NEW", "PARTIALLY_FILLED", "FILLED", "CANCELED", "EXPIRED"):
                 return self._lock("unknown exchange order status")
@@ -984,7 +1191,7 @@ class GridEngine:
         # REST trade facts fill gaps left by a disconnected user stream. A
         # missing integer trade ID is normal; exact per-order quantity is the
         # completeness check.
-        for intent in self.store.all_orders():
+        for intent in self.store.reconciliation_orders():
             executed = Decimal(intent["executed_qty"])
             known = sum((Decimal(fill["quantity"]) for fill in self.store.fills(
                 intent["client_order_id"])), Decimal(0))

@@ -32,6 +32,7 @@ class MarketState(Enum):
         WEAK_TREND: 弱趋势
         OSCILLATION: 震荡市场
     """
+    HISTORY_INSUFFICIENT = "行情历史不连续"
     PRICE_EMERGENCY = "价格行为紧急触发"
     EARLY_WARNING_15M = "15m ADX 早期预警"
     TREND_CONFIRMED_1H = "1h ADX 趋势确认"
@@ -275,7 +276,14 @@ class MarketStateDetector:
             price_early_warning_1h=float(price_early_warning_1h)
         )
 
+    async def resume(self, symbol, history, now, current=None):
+        from .history import resume
+        return await resume(self, symbol, history, now, current)
+
     async def detect_market_state(self, symbol: str) -> MarketAnalysis:
+        return await self._analyze(symbol, None)
+
+    async def _analyze(self, symbol, supplied) -> MarketAnalysis:
         """
         检测市场状态（V2.4 三层预警架构）
 
@@ -300,7 +308,33 @@ class MarketStateDetector:
 
         try:
             # 1. 获取多时间框架数据
-            tf_data = await self._get_multi_timeframe_data(symbol)
+            tf_data = supplied or await self._get_multi_timeframe_data(symbol)
+
+            if supplied is None:
+                from .history import STEPS, qualified_frames, safe_fallback
+                import time
+                # Standalone analysis must not treat separated closes as one
+                # return, or advance the detector state with such an observation.
+                if any(len(tf_data[tf]) < 30 for tf in STEPS):
+                    raise ValueError("K线数据不足，至少需要30根K线")
+                for tf, step in STEPS.items():
+                    times = [bar.get("close_time") for bar in tf_data[tf]]
+                    if any(type(a) is int and type(b) is int and b - a != step
+                           for a, b in zip(times, times[1:])):
+                        good = qualified_frames(tf_data, symbol, int(time.time() * 1000))
+                        result = await safe_fallback(self, symbol, good)
+                        result.history_error = "discontinuous_frame"
+                        result.validated_frame = False
+                        if not getattr(result, "exit_inputs", ()):
+                            result.state = MarketState.HISTORY_INSUFFICIENT
+                            # Preserve the diagnostic last price on a continuous
+                            # hourly stream. It carries no execution evidence.
+                            hourly = tf_data["1h"]
+                            if (tf != "1h" and all(
+                                    b.get("close_time", 0) - a.get("close_time", 0) == STEPS["1h"]
+                                    for a, b in zip(hourly, hourly[1:]))):
+                                result.current_price = Decimal(str(hourly[-1]["close"]))
+                        return result
 
             # 2. 计算1小时指标（使用缩短后的ADX周期）
             indicators_1h = self._calculate_indicators(tf_data['1h'], adx_period=self.adx_period)
@@ -392,6 +426,12 @@ class MarketStateDetector:
                 adx_prev_1h=float(adx_prev_1h)
             )
 
+            if supplied is None:
+                from .history import qualified_frames
+                # Structural proof uses the visible end of this observation.
+                # The publisher independently checks all ages against its clock.
+                end = max(analysis.last_closed_kline_ms.values())
+                analysis.validated_frame = len(qualified_frames(tf_data, symbol, end+1)) == 3
             return analysis
 
         except Exception as e:
@@ -419,10 +459,10 @@ class MarketStateDetector:
         intervals = ['15m', '1h', '4h']
 
         # 获取多时间框架数据
-        tf_data = await self.kline_service.get_multi_timeframe_data(
-            symbol=symbol,
-            intervals=intervals
-        )
+        from shared.kline_service import require_grid_origin
+        with require_grid_origin():
+            tf_data = await self.kline_service.get_multi_timeframe_data(
+                symbol=symbol, intervals=intervals)
 
         # 验证数据完整性
         for interval in intervals:

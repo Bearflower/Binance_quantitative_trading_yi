@@ -1206,10 +1206,20 @@ async def entry_allowed(strategy, strategy_id, *, adding=False, stage='submit', 
         return denied('entry_authorization_error')
 
 
-async def current_allocation(connection, strategy):
+def _allocation_month():
     from datetime import datetime
     from zoneinfo import ZoneInfo
-    month=datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m')
+    return datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m')
+
+
+async def current_allocation(connection, strategy):
+    month = _allocation_month()
+    from shared.accounting.monthly_receipt import applies, verified_amount
+    if applies(month, strategy):
+        try:
+            return number(await verified_amount(connection, month, strategy))
+        except Exception as exc:
+            raise EntryDenied('unverified monthly settlement') from exc
     row=await connection.fetchrow('''SELECT entries FROM public.capital_allocation
         WHERE left(month::text,7)=$1 AND status='active' ORDER BY created_at DESC LIMIT 1''',month)
     if not row:

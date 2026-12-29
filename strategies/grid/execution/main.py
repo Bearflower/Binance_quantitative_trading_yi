@@ -111,6 +111,8 @@ class ExecutorService:
 
     @protected_read_boundary('reconnect')
     async def _on_reconnect(self):
+        self._stream_generation = getattr(self, '_stream_generation', 0) + 1
+        self._idle_receipt = None
         async with self.guard:
             self._account_checked_at = None
             self._require_read_batch(250)
@@ -147,6 +149,8 @@ class ExecutorService:
 
     @protected_read_boundary('disconnect')
     async def _on_disconnect(self):
+        self._stream_generation = getattr(self, '_stream_generation', 0) + 1
+        self._idle_receipt = None
         async with self.guard:
             self._account_checked_at = None
             recovery = getattr(self, 'read_recovery', None)
@@ -174,6 +178,7 @@ class ExecutorService:
 
     @protected_read_boundary('idle')
     async def _on_idle(self):
+        self._idle_receipt = None
         async with self.guard:
             if self.read_recovery.active():
                 return
@@ -183,14 +188,38 @@ class ExecutorService:
             self._account_checked_at = None
             if self.store.engine_state()["state"] == "LOCKED" and self.store.active_epoch_id() is None:
                 return
+            # A full recovery audit just ran. Do not spend the next audit's
+            # headroom on idle polling between two independent confirmations.
+            quota = getattr(self.engine, 'quota_wait', None)
+            if (isinstance(quota, QuotaWait) and quota.recent_confirmation(int(time.time()*1000))
+                    and epoch is not None and getattr(self, 'trailing', None)
+                    and self._quiet_account_window(epoch)
+                    and getattr(self, '_confirmation_generation', None) == getattr(self, '_stream_generation', 0)):
+                return
+            started = time.monotonic()
+            before = self._idle_signature(epoch)
             if not await self.engine.reconcile():
                 epoch = self.store.active_epoch_id()
                 if epoch is not None:
                     await self.engine.exit_all(epoch)
                 raise RuntimeError("user stream idle reconciliation failed")
 
+            if before is not None and before == self._idle_signature(epoch):
+                self._idle_receipt = (started, before)
+
+    def _idle_signature(self, epoch):
+        if (epoch is None or not getattr(self, 'trailing', None)
+                or not self._quiet_account_window(epoch) or self.read_recovery.active()
+                or self.read_recovery.events() or self.engine.quota_wait.active()):
+            return None
+        return epoch, getattr(self, '_stream_generation', 0), self.store.recovery_journal_digest()
+
     @protected_read_boundary('event')
     async def _on_event(self, event: dict):
+        from shared.evidence_tap import activity
+        activity(getattr(self,'exchange',None),event)
+        self._stream_generation = getattr(self, '_stream_generation', 0) + 1
+        self._idle_receipt = None
         if event.get("e") in ("ACCOUNT_UPDATE", "ACCOUNT_CONFIG_UPDATE"):
             async with self.guard:
                 self._account_checked_at = None
@@ -257,26 +286,52 @@ class ExecutorService:
         return (not decision.get("executable") or
                 not 0 <= now_ms - decision["calculated_at_ms"] <= 90 * 60_000)
 
+    async def _recovery_risk(self, now_ms):
+        # Full recovery still requires 200. When only the risk reads fit,
+        # collect a due checkpoint without permitting replay or clearing a hold.
+        try:
+            self._require_read_batch(200)
+        except QuotaDeferred:
+            from .exchange import ClassicGridExchange
+            if (type(getattr(self,'exchange',None)) is ClassicGridExchange
+                    and now_ms - getattr(self,'_last_risk_ms',0) >= 30000
+                    and self.exchange.client.request_budget.has_capacity(40,priority='safety')):
+                self._risk_result = None
+                current = await self._risk(now_ms)
+                if current.status != RiskStatus.ALLOW:
+                    return current
+            raise
+        self._risk_result = None
+        return await self._risk(now_ms)
+
     async def _risk(self, now_ms: int):
         if self._risk_result is None or now_ms - self._last_risk_ms >= 30_000:
             with request_priority('safety'):
                 self._risk_result = await self.risk_tracker.assess(now_ms)
             self._last_risk_ms = now_ms
+            self._soft_risk_wait = False
         return self._risk_result
 
     async def _plan(self, decision: dict):
         self._plan_receipt = None
         params = decode_grid_params(decision["grid_params"])
         feasibility = decode_feasibility(decision["feasibility"])
-        self.filters = await self.exchange.verify_account(
-            self.settings.expected_leverage)
-        price = await self.exchange.ticker_price()
+        from .exchange import ClassicGridExchange
+        combined = (type(self.exchange) is ClassicGridExchange and getattr(self,'store',None) is not None
+                    and self.store.active_epoch_id() is None and decision['grid_params']['grid_count'] == 12)
+        if combined:
+            self.filters, price, account = await self.exchange.verify_start(
+                self.settings.expected_leverage, planning=True)
+        else:
+            self.filters = await self.exchange.verify_account(self.settings.expected_leverage)
+            price = await self.exchange.ticker_price()
         limits = HardLimits(self.settings.max_margin_usdt,
                             self.settings.max_notional_usdt,
                             self.settings.max_open_orders,
                             self.settings.expected_leverage)
         signal_margin = Decimal(str(decision["margin_used"]))
-        account = await self.exchange.account_info()
+        if not combined:
+            account = await self.exchange.account_info()
         available = Decimal(str(account["totalAvailableBalance"]))
         if not signal_margin.is_finite() or signal_margin <= 0 or not available.is_finite():
             raise ValueError("invalid execution margin evidence")
@@ -319,7 +374,27 @@ class ExecutorService:
         client = getattr(getattr(self,'exchange',None),'client',None)
         if isinstance(client, GridBinanceClient):
             payload['request_budget'] = client.request_metrics()
-        payload['quota_deferred'] = bool(getattr(self.engine,'quota_wait',None) and self.engine.quota_wait.active())
+        wait = getattr(self.engine, 'quota_wait', None) and self.engine.quota_wait.active()
+        payload['planning_deferred'] = bool(getattr(self,'_planning_wait',None))
+        payload['quota_deferred'] = bool(wait) or payload['planning_deferred']
+        if os.getenv('TRADING_AUX_QUEUE'):
+            try:
+                from shared.work_priority import publish
+                publish('grid',payload['quota_deferred'] or getattr(self,'_pair_deferred',False))
+            except Exception:
+                logger.warning('grid scheduling hint unavailable')
+        if isinstance(wait, dict) and wait:
+            payload['quota_since_ms'] = wait.get('started_ms')
+            payload['quota_reason'] = wait.get('reason')
+            verified = payload['risk_status'] == 'ALLOW'
+            if verified:
+                payload['risk_status'] = 'UNKNOWN'
+            if ((verified or (self._risk_result is None and getattr(self, '_soft_risk_wait', False)))
+                    and payload['stream_ready'] and not payload['read_deferred']
+                    and payload['state'] not in ('LOCKED', 'EXITING')
+                    and now_ms < wait.get('deadline_ms', 0)):
+                payload.update(risk_status='DEFERRED', risk_reason='awaiting_confirmation' if verified else wait.get('reason'),
+                               last_risk_check_ms=self._last_risk_ms)
         payload['stream_collecting'] = getattr(self.stream,'collecting',False) is True
         temporary = self.heartbeat.with_suffix(".tmp")
         temporary.write_text(json.dumps(payload), encoding="utf-8")
@@ -483,7 +558,12 @@ class ExecutorService:
         self._account_checked_at = None
         if self.store.engine_state()['state'] != 'ACTIVE':
             return await self.engine.enforce_limits(epoch)
-        if not await self.engine.reconcile():
+        # Consume once, never for a submission, recovery proof or a risk assessment.
+        receipt = getattr(self, '_idle_receipt', None)
+        self._idle_receipt = None
+        same = (receipt is not None and 0 <= time.monotonic()-receipt[0] <= 1
+                and receipt[1] == self._idle_signature(epoch))
+        if not same and not await self.engine.reconcile():
             await self.engine.exit_all(epoch)
             return False
         if not await self.engine.enforce_limits(epoch):
@@ -491,7 +571,7 @@ class ExecutorService:
         if self._quiet_account_window(epoch):
             self._account_position = self._journal_position()
             self._account_epoch = epoch
-            self._account_checked_at = time.monotonic()
+            self._account_checked_at = receipt[0] if same else time.monotonic()
             self._account_digest = self.store.recovery_journal_digest()
         return True
 
@@ -518,7 +598,22 @@ class ExecutorService:
                 await self.engine.exit_all(epoch)
             return False
 
+    async def _maintain_paused_pairs(self, epoch):
+        from .paused_pairs import PausedPairs, pause_pair_interval
+        worker = PausedPairs(self.engine)
+        after = time.monotonic() + pause_pair_interval(getattr(self, "env", {}))
+        self._paused_pairs_after = after
+        await worker.maintain(epoch, self.filters)
+        self._pair_deferred=getattr(worker, 'budget_deferred', False)
+        if self._pair_deferred and self._paused_pairs_after == after:
+            self._paused_pairs_after = 0
+
     async def _maintain_active_grid(self, epoch):
+        from .engine import pair_maintenance
+        with pair_maintenance(self.engine, epoch):
+            return await self._maintain_active_once(epoch)
+
+    async def _maintain_active_once(self, epoch):
         context = self.store.epoch(epoch)
         if context and context['levels_json'] and self.filters is not None:
             levels = tuple(Decimal(v) for v in json.loads(context['levels_json']))
@@ -593,6 +688,9 @@ class ExecutorService:
         try:
             await self._tick()
         finally:
+            budget = getattr(getattr(getattr(self,'exchange',None),'client',None),'request_budget',None)
+            if getattr(budget,'risk_tick',None) and budget.risk_tick[0] is asyncio.current_task():
+                budget.risk_tick = None
             writer = getattr(self, 'signal_receipts', None)
             if writer is not None:
                 try:
@@ -624,6 +722,8 @@ class ExecutorService:
         return True
 
     async def _tick(self):
+        self._planning_wait = None
+        self._pair_deferred = False
         now_ms = int(time.time() * 1000)
         trailing = getattr(self, 'trailing', None)
         async with self.guard:
@@ -654,9 +754,7 @@ class ExecutorService:
                         self._write_heartbeat(now_ms)
                         return  # Bootstrap owns REST retries while collection continues.
                     with request_priority('safety'):
-                        self._require_read_batch(200)
-                        self._risk_result = None
-                        risk = await self._risk(now_ms)
+                        risk = await self._recovery_risk(now_ms)
                         if risk.status != RiskStatus.ALLOW:
                             self.engine._lock('risk: '+','.join(risk.reasons))
                             await self.engine.exit_all(epoch)
@@ -714,9 +812,7 @@ class ExecutorService:
                 if not self.stream.ready:
                     self._write_heartbeat(now_ms);return
                 with request_priority('safety'):
-                    self._require_read_batch(200)
-                    self._risk_result=None
-                    risk=await self._risk(now_ms)
+                    risk=await self._recovery_risk(now_ms)
                     if risk.status!=RiskStatus.ALLOW:
                         self.engine._lock('risk: '+','.join(risk.reasons))
                         if epoch is not None:await self.engine.exit_all(epoch)
@@ -724,12 +820,29 @@ class ExecutorService:
                         self._write_heartbeat(int(time.time()*1000));return
                     elif await self._replay_read_events(epoch) and await self.engine.reconcile():
                         quota.confirm(now_ms=int(time.time()*1000))
+                        self._confirmation_generation = getattr(self, '_stream_generation', 0)
                 self._write_heartbeat(int(time.time()*1000));return
             if (getattr(getattr(self,'stream',None),'collecting',False) is True
                     and not self.stream.ready):
                 self._write_heartbeat(now_ms)
                 return
+            # Only the actual, fresh risk read in this flat tick can displace
+            # an optional receipt. Never discount cached or unrelated traffic.
+            budget = None
+            if epoch is None and os.getenv('GRID_DEFER_OPTIONAL_READS') == '1':
+                from .exchange import ClassicGridExchange
+                if type(getattr(self,'exchange',None)) is ClassicGridExchange:
+                    budget = getattr(self.exchange.client, 'request_budget', None)
+            if budget is not None:
+                budget.risk_tick = None
+                baseline = tuple(budget.used)
+                last_risk = getattr(self,"_last_risk_ms",None)
             risk = await self._risk(now_ms)
+            if budget is not None and risk.status == RiskStatus.ALLOW and last_risk != getattr(self,"_last_risk_ms",None):
+                tickets = tuple(budget.used)
+                extra = tickets[len(baseline):]
+                if tickets[:len(baseline)] == baseline and sum(w for _,w in extra) == 40:
+                    budget.risk_tick = (asyncio.current_task(), extra)
             if risk.status != RiskStatus.ALLOW:
                 self.engine._lock("risk: " + ",".join(risk.reasons))
                 if epoch is not None:
@@ -764,9 +877,7 @@ class ExecutorService:
             if decision is None:
                 if (epoch is not None and self.store.engine_state()["state"] == "PAUSED"
                         and self.stream.ready and time.monotonic() >= getattr(self, "_paused_pairs_after", 0)):
-                    from .paused_pairs import PausedPairs, pause_pair_interval
-                    self._paused_pairs_after = time.monotonic() + pause_pair_interval(getattr(self, "env", {}))
-                    await PausedPairs(self.engine).maintain(epoch, self.filters)
+                    await self._maintain_paused_pairs(epoch)
                 if (epoch is not None and self.store.engine_state()["state"] == "ACTIVE"
                         and not self._signal_stale(now_ms) and self.stream.ready):
                     await self._maintain_active_grid(epoch)
@@ -797,21 +908,24 @@ class ExecutorService:
                 if (tradable and not holding and epoch is None
                         and isinstance(getattr(self, "exchange", None), GridExchange)
                         and not self.exchange.can_start_batch(min(
-                            int(params['grid_count']) + 1, self.settings.max_open_orders))):
+                            int(params['grid_count']) + 1, self.settings.max_open_orders),
+                            fast_start=getattr(self.engine,'startup_snapshot_allowed',lambda:False)() is True)):
+                    self._planning_wait = decision['decision_id']
                     # Do not consume the decision or create a partial grid while
                     # waiting for request headroom. The next tick refreshes risk.
                     self._write_heartbeat(int(time.time() * 1000))
                     return
                 plan = await self._plan(decision) if tradable and not holding else None
+                self.engine.batch_deferred = False
                 await self.engine.apply_decision(
                     decision, plan, risk,
                     leverage=self.settings.expected_leverage, now_ms=int(time.time() * 1000),
                     stop_loss_low=stop_low, stop_loss_high=stop_high)
+                if self.engine.batch_deferred is True:
+                    self._planning_wait = decision['decision_id']
                 current = self.store.active_epoch_id()
                 if current is not None and self.store.engine_state()["state"] == "PAUSED":
-                    from .paused_pairs import PausedPairs, pause_pair_interval
-                    await PausedPairs(self.engine).maintain(current, self.filters)
-                    self._paused_pairs_after = time.monotonic() + pause_pair_interval(getattr(self, "env", {}))
+                    await self._maintain_paused_pairs(current)
                     from .risk_evidence import record_safely
                     record_safely(self.store,decision,'after')
                 if (trailing is not None and current is not None
@@ -896,7 +1010,7 @@ def healthcheck(env: Mapping[str, str]) -> int:
         age_ms = int(time.time() * 1000) - int(data["updated_at_ms"])
         return 0 if (0 <= age_ms <= 120_000 and data["state"] != "LOCKED"
                      and data["risk_status"] == "ALLOW" and data["stream_ready"]
-                     and not data.get("read_deferred", False)) else 1
+                     and not data.get("quota_deferred", False) and not data.get("read_deferred", False)) else 1
     except (OSError, ValueError, KeyError, TypeError):
         return 1
 

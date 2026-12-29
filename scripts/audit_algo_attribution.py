@@ -117,7 +117,20 @@ def assemble_candidates(events, links, condition_owners, existing_owners, cutove
             "rejected": sorted(rejected, key=sort_key)}
 
 
-async def _fetch_links(client, symbols, start_ms, end_ms):
+async def _fetch_links(client, symbols, start_ms, end_ms, window_indexes=None, on_window=None):
+    """抓取 (symbol, 6天窗口) 的 algo 链接行。
+
+    ``window_indexes`` 为可选的窗口索引集合（相对 start_ms 的
+    ``floor((left-start_ms)/MAX_ALGO_WINDOW_MS)``）。为 ``None`` 时保持历史行为：
+    对每个 symbol 抓取 [start_ms, end_ms) 内全部窗口。调用方已知只有部分窗口
+    含成交时传入该集合，可显著减少签名 GET 次数；传入空集合等价于无窗口可抓。
+
+    ``on_window`` 为可选回调 ``on_window(symbol, index, left, right, window_links)``，
+    在每个「实际发出签名 GET」的窗口抓取并处理完后调用一次（sync）。left/right 为
+    该窗口的毫秒边界；window_links 为该窗口已过滤 actualOrderId 无效行的链接行列表。
+    供调用方做窗口粒度冻结缓存。不在 window_indexes 内、或被调用方自行缓存命中的
+    窗口，不触发本回调。
+    """
     pm = getattr(client, "use_unified_account", True) is not False
     cutover = classic_cutover_ms()
     if not pm and cutover is None:
@@ -133,12 +146,17 @@ async def _fetch_links(client, symbols, start_ms, end_ms):
         left = start_ms
         while left < end_ms:
             right = min(left + MAX_ALGO_WINDOW_MS, end_ms)
+            index = (left - start_ms) // MAX_ALGO_WINDOW_MS
+            if window_indexes is not None and index not in window_indexes:
+                left = right
+                continue
             rows = await client._request("GET", endpoint, {
                 "symbol": symbol, "startTime": left, "endTime": right - 1,
                 "limit": 1000,
             }, signed=True)
             if not isinstance(rows, list) or len(rows) >= 1000:
                 raise RuntimeError(f"条件单历史未证实完整: {symbol} {left}-{right}")
+            window_links = []
             for row in rows:
                 if str(row.get("symbol")) != symbol:
                     raise RuntimeError(f"条件单币种不符: {symbol}")
@@ -152,13 +170,17 @@ async def _fetch_links(client, symbols, start_ms, end_ms):
                     raise ValueError("经典条件单缺少切换后创建时间或方向")
                 digest = hashlib.sha256(json.dumps(row, sort_keys=True,
                     separators=(",", ":"), default=str).encode()).hexdigest()
-                links.append({"symbol": symbol, "algo_id": algo_id,
+                window_links.append({"symbol": symbol, "algo_id": algo_id,
                               "actual_order_id": order_id, "account_mode": "pm" if pm else "classic",
                               "side": row.get("side"),
                               "payload_sha256": digest,
                               "algo_status": row.get("algoStatus"),
                               "create_time_ms": row.get("createTime"),
                               "trigger_time_ms": row.get("triggerTime")})
+            links.extend(window_links)
+            if on_window is not None:
+                # 回调接收窗口边界，供调用方计算缓存键与冻结判定。
+                on_window(symbol, index, left, right, window_links)
             left = right
     return links
 

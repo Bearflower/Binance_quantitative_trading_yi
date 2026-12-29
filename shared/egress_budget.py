@@ -207,7 +207,13 @@ def initialize(path, *, limit, reserve, _version=1):
                    f'reported INTEGER NOT NULL{extra})')
 
 
+# wall-clock 偏移（time.time() - time.monotonic()）上次观测值，用于检测跳变并回退旧公式。
+# 模块级单值：同一进程内只有一个时钟命名空间，且 _update 在写线程串行执行。
+_LAST_OFF = None
+
+
 def _update(path, cost, priority, report=0, until=0, *, check_only=False):
+    global _LAST_OFF
     clock = _clock_id()
     with closing(_open(path)) as db, db:
         if db.execute('PRAGMA journal_mode').fetchone() != ('wal',):
@@ -252,12 +258,47 @@ def _update(path, cost, priority, report=0, until=0, *, check_only=False):
                     db.execute('DELETE FROM usage WHERE second=?', (stamp-WINDOW,))
                     rows.pop()
         local = peak = 0
+        R = s_R = 0
         for second, used, reported in rows:
             if second > stamp or type(used) is not int or type(reported) is not int or min(used,reported) < 0:
                 raise ValueError('共享消耗记录异常')
             # 同秒内无法判明回报先后，保守计入同秒本地预留。
             local += used
             peak = max(peak, local + reported)
+            if reported > 0:
+                R, s_R = reported, second
+        # Patch A：滚动 60 秒上界估算（取代旧 peak 通胀）。
+        # 语义：固定分钟窗 ⊆ 滚动 60 秒窗，守住滚动窗即守住 429 风险；
+        # 前提是「本 IP 全部流量都记入本库，外流量由 R 残差兜住」。
+        # estimate = A + max(0, R - L_le)，其中：
+        #   A    = 最近 60 秒本地扣费合计（沿用 local 累加，不分段）
+        #   R    = 最新一条 reported>0 的交易所回报值
+        #   s_R  = 该回报对应的秒（monotonic 域）
+        #   L_le = [分钟起点-1s, s_R) 区间内本地扣费合计（严格不含 s_R 行）
+        # 不使用常数余量：判定与借记在本事务（BEGIN IMMEDIATE）内原子完成，真实请求
+        # 没有「准入→派发」的竞争窗口可被别的请求抢占；check_only 与实际借记之间
+        # 确有间隔，但 NATIVE_RESERVE=200 远大于可观测的竞争超发，无需额外常数。
+        # 数学安全性不依赖该常数：estimate 恒 >= max(A, R)，而 A 即滚动 60 秒本地
+        # 用量本身（oracle），故上界性质与 estimate >= R 同时成立。
+        #
+        # 为什么 L_le 严格不含 s_R 行：usage 表同秒合并（cost 累加、reported 取 max），
+        # R 观测后若同秒又有本地扣费，s_R 行的 used 会被更新成「R 之后的本地」。
+        # 若把这行 used 从 R 里减，就错误扣减了 R 不含的后续本地，estimate 沦为下界。
+        # 保守上界：s_R 行的 used 全部计入 A（本地），不从 R 减。
+        #
+        # off 严格用真实墙钟与真实单调钟之差，不随 _now() 的测试 mock 漂移：
+        # 生产中 _now()=time.monotonic()，off 与「monotonic 域的 second」同源；
+        # 测试 mock _now() 只改变 second 所在的单调轴，不应被误判为墙钟跳变。
+        off = time.time() - time.monotonic()
+        if _LAST_OFF is None or abs(off - _LAST_OFF) <= 1.0:
+            minute_start = ((now + off) // 60) * 60 - off - 1  # 保守再减 1 秒
+            L_le = sum(used for second, used, reported in rows
+                       if s_R > second >= minute_start)
+            estimate = local + max(0, R - L_le)
+        else:
+            # wall clock 跳变 >1s：回退旧公式，不得下调安全性
+            estimate = peak
+        _LAST_OFF = off
         # asyncio.to_thread propagates both contexts, including temporary UID reads.
         headroom = 0 if priority else reserved
         if version in (2, 3):
@@ -272,7 +313,10 @@ def _update(path, cost, priority, report=0, until=0, *, check_only=False):
                 headroom += max(0, ATTRIBUTION_RESERVE - attr)
                 if not _FACTS.get():
                     headroom += max(0, FACTS_RESERVE - facts)
-        if cost and (now < blocked or peak + cost > limit - headroom):
+        # 判定用滚动 60 秒上界 estimate（而非旧 peak）。旧 peak 把同一 R
+        # 在多秒间 max 保留，导致估算随秒数翻倍（实测最高 3.9 倍通胀）。
+        # estimate 见上方注释：固定分钟窗 ⊆ 滚动窗，守住滚动即守住 429。
+        if cost and (now < blocked or estimate + cost > limit - headroom):
             if (version == 3 and now >= blocked and not priority and not _NATIVE.get()
                     and check_only and _ATTRIBUTION.get() and _PREFLIGHT.get() is not None
                     and os.environ.get('TRADING_PORTFOLIO') == 'four-v1'):
