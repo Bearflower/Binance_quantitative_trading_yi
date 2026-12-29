@@ -252,7 +252,9 @@ class EvidenceJobs:
             AttributionReadTimeout, ClassicAttributionBlocked, reconcile_classic_attribution,
         )
         from ai_tuner.engine.request_budget import (
-            request_priority, NATIVE_PRIORITY, attribution_priority, BudgetYieldError, global_cooldown_remaining)
+            request_priority, NATIVE_PRIORITY, attribution_priority, BudgetYieldError,
+            global_cooldown_remaining, queue_timeout)
+
         stages = [] if stages is None else stages
         started = time.monotonic()
         read_deadline = started + CLASSIC_ATTRIBUTION_READ_SECONDS
@@ -282,7 +284,7 @@ class EvidenceJobs:
                         left = read_deadline - time.monotonic()
                         if left <= 0:
                             raise AttributionReadTimeout('whole_attribution')
-                        scope = asyncio.timeout(left)
+                        scope = queue_timeout(left)
                         try:
                             async with scope:
                                 with attribution_priority(budget['account_id'], deadline=read_deadline):

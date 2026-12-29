@@ -244,6 +244,26 @@ async def collect_tick(db, exporter, args, cutover, rotation, limits):
     return report
 
 
+async def _verify_startup_identity(client, db, account, cutover, health_path):
+    """启动身份核验遇到共享出口预算让路时保持存活并重试，不因瞬时拥塞崩溃退出。"""
+    from shared.egress_budget import Deferred, continuous_facts
+    delay = 1.0
+    while True:
+        try:
+            with continuous_facts(account):
+                await verify_trading_mode(client)
+                uid=await signed_spot_uid_sha256(client,require_classic_trading=True)
+                if not isinstance(uid,str) or len(uid)!=64:
+                    raise ValueError('continuous_uid_invalid')
+                pin=await verify_collector_ledger(client,db,account,cutover,int(time.time()*1000))
+            return uid, pin
+        except Deferred:
+            write_health(health_path, dict(complete=False, status='STARTING',
+                observed_at_ms=int(time.time()*1000), reason='egress_budget_wait'))
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 15.0)
+
+
 async def _run(args):
     # A previous process's recent report cannot certify this process before its
     # configuration, database and signed identity have been verified. This is
@@ -262,11 +282,7 @@ async def _run(args):
         if client is None or code or client.use_unified_account or client.testnet:
             raise ValueError('continuous_classic_readonly_client_required')
         async with collector_writer_lock(db,account,wait_seconds=30):
-            await verify_trading_mode(client)
-            uid=await signed_spot_uid_sha256(client,require_classic_trading=True)
-            if not isinstance(uid,str) or len(uid)!=64:
-                raise ValueError('continuous_uid_invalid')
-            pin=await verify_collector_ledger(client,db,account,cutover,int(time.time()*1000))
+            uid,pin=await _verify_startup_identity(client,db,account,cutover,args.health_path)
         exporter=CollectorExporter(account_id=account,api_client=client,
             sink=CoveragePreservingSink(sink,replay_partial=False),refresh_completed=True,
             page_limit=1000,max_pages=args.max_pages)
