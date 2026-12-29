@@ -64,9 +64,27 @@ def _sign_identity_at_transport(spot):
     spot.session._request_class = IdentityRequest
 
 
-async def signed_spot_uid_sha256(client, *, require_classic_trading=False):
-    """复用当前签名凭据查询 Binance 账户 UID；只保存域分隔的摘要。"""
+def _classic_permissions_ok(account, permissions, *, require_futures) -> bool:
+    """经典账户模式与 API Key 权限的纯函数校验；require_futures 决定是否额外要求合约交易权。"""
+    if not isinstance(account, dict) or account.get("isPortfolioMarginRetailEnabled") is not False:
+        return False
+    if not isinstance(permissions, dict) or permissions.get("enableReading") is not True:
+        return False
+    if require_futures and permissions.get("enableFutures") is not True:
+        return False
+    return True
+
+
+async def signed_spot_uid_sha256(client, *, require_classic_trading=False, require_classic_read=False):
+    """复用当前签名凭据查询 Binance 账户 UID；只保存域分隔的摘要。
+
+    require_classic_trading：经典合约读写权限（要求 enableFutures + enableReading + 经典账户模式）。
+    require_classic_read：经典只读权限（只要求 enableReading + 经典账户模式，不要求 enableFutures）。
+    两个参数互斥，同时为 True 时抛 ValueError；默认两者都不校验。
+    """
     from shared.readonly_client import ReadOnlyBinanceClient
+    if require_classic_trading and require_classic_read:
+        raise ValueError("经典交易与经典只读权限校验互斥，不可同时启用")
     if client.testnet:
         raise ValueError("实盘切换锚点需要生产账户身份")
     async with ReadOnlyBinanceClient(client._api_key, client._api_secret, use_unified_account=False,
@@ -81,13 +99,13 @@ async def signed_spot_uid_sha256(client, *, require_classic_trading=False):
             raise ValueError("账户身份连接预检未返回有效服务器时间")
         _sign_identity_at_transport(spot)
         result = await spot._request("GET", "/api/v3/account", {"omitZeroBalances": "true"}, signed=True)
-        if require_classic_trading:
+        if require_classic_trading or require_classic_read:
             account = await spot._request("GET", "/sapi/v1/account/info", signed=True)
             permissions = await spot._request("GET", "/sapi/v1/account/apiRestrictions", signed=True)
-            if (not isinstance(account, dict) or account.get("isPortfolioMarginRetailEnabled") is not False
-                    or not isinstance(permissions, dict) or permissions.get("enableFutures") is not True
-                    or permissions.get("enableReading") is not True):
-                raise ValueError("当前币安账户模式或 API Key 的经典合约读写权限不符")
+            if not _classic_permissions_ok(account, permissions, require_futures=require_classic_trading):
+                if require_classic_trading:
+                    raise ValueError("当前币安账户模式或 API Key 的经典合约读写权限不符")
+                raise ValueError("当前币安账户模式或 API Key 的经典账户只读权限不符")
     uid = result.get("uid") if isinstance(result, dict) else None
     if type(uid) is not int or uid <= 0:
         raise ValueError("签名现货账户响应缺少有效 Binance UID")

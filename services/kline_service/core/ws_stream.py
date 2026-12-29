@@ -1,0 +1,283 @@
+"""K 线 WebSocket 实时流采集。
+
+用合约合并流（wss://fstream.binance.com/stream?streams=<sym>@kline_<interval>/...）
+替代 REST 定时轮询：只在 K 线收盘（k.x=True）时把终值交给 on_kline 入库。
+- 按 WS_MAX_STREAMS_PER_CONN 把 (symbol, interval) 订阅切分成多批，每批一条连接；
+- 单条连接失败/重连不影响其他连接；
+- 指数退避重连（起点与封顶可配置），重连成功后触发缺口回填回调；
+- 订阅集合变化时重连（按新集合切批重建）。
+
+所有网络交互通过 settings 注入的工厂完成，测试中可整体 mock。
+"""
+import asyncio
+import json
+from typing import Callable, Dict, List, Optional, Set, Tuple
+
+import aiohttp
+
+from shared.utils.logger import get_logger
+from models.kline import KlineData
+
+logger = get_logger(__name__)
+
+# Binance 合约合并流消息结构：{"stream": "<sym>@kline_<interval>", "data": {"e": "kline", "k": {...}}}
+_KLINE_EVENT = "kline"
+
+
+def parse_kline_stream(payload) -> Optional[KlineData]:
+    """解析合并流消息；仅当 e == "kline" 且 k.x 为 True（K 线收盘）时返回可入库数据。
+
+    字段非法、非 kline 事件、未收盘（x=False）一律返回 None。
+    """
+    if not isinstance(payload, dict):
+        return None
+    data = payload.get("data")
+    if not isinstance(data, dict) or data.get("e") != _KLINE_EVENT:
+        return None
+    kline = data.get("k")
+    if not isinstance(kline, dict) or kline.get("x") is not True:
+        return None
+    try:
+        return KlineData(
+            symbol=kline["s"],
+            interval=kline["i"],
+            open_time=int(kline["t"]),
+            open_price=float(kline["o"]),
+            high_price=float(kline["h"]),
+            low_price=float(kline["l"]),
+            close_price=float(kline["c"]),
+            volume=float(kline["v"]),
+            close_time=int(kline["T"]),
+            quote_volume=float(kline["q"]),
+            trade_count=int(kline["n"]),
+            taker_buy_volume=float(kline["V"]),
+            taker_buy_quote_volume=float(kline["Q"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        # 字段缺失或非法（非数值/无法转 int/float）：丢弃该条，不抛
+        return None
+
+
+def _subscription_key(symbol: str, interval: str) -> str:
+    """构造单条流名：小写 symbol + @kline_<interval>。"""
+    return f"{symbol.lower()}@kline_{interval}"
+
+
+def _build_stream_url(base_url: str, stream_names: List[str]) -> str:
+    """由流名列表构造合约合并流 URL。"""
+    return f"{base_url}/stream?streams={'/'.join(stream_names)}"
+
+
+def _chunk_streams(symbols: List[str], intervals: List[str], max_per_conn: int) -> List[List[str]]:
+    """把 (symbol × interval) 订阅名按每批 max_per_conn 切分。"""
+    names = [_subscription_key(s, i) for s in symbols for i in intervals]
+    return [names[i:i + max_per_conn] for i in range(0, len(names), max_per_conn)] or [[]]
+
+
+class _Connection:
+    """单批订阅的一条 WebSocket 连接：负责连接、收流、退避重连与缺口回填触发。"""
+
+    def __init__(self, stream_names: List[str], on_kline, settings, gap_backfill, ws_factory, on_state):
+        self.stream_names = stream_names
+        self.on_kline = on_kline
+        self.settings = settings
+        self.gap_backfill = gap_backfill
+        self.ws_factory = ws_factory
+        self.on_state = on_state
+        self._backoff = float(settings.WS_RECONNECT_INITIAL_SECONDS)
+        self._closed = False
+        self._ws = None
+        self._session = None
+
+    async def run(self):
+        """持续运行本连接：连接→收流→异常退避重连，直到 close()。"""
+        while not self._closed:
+            try:
+                url = _build_stream_url(self.settings.WS_BASE_URL, self.stream_names)
+                self._session, self._ws = await self.ws_factory(url, heartbeat=self.settings.WS_HEARTBEAT_SECONDS)
+                self._backoff = float(self.settings.WS_RECONNECT_INITIAL_SECONDS)
+                await self.on_state(connected=True)
+                await self._consume()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    f"K 线 WS 连接异常（{len(self.stream_names)} 条流）："
+                    f"{type(exc).__name__}: {exc}"
+                )
+            finally:
+                await self._close_transport()
+                await self.on_state(connected=False)
+            if self._closed:
+                break
+            # 指数退避重连，封顶可配置
+            await asyncio.sleep(self._backoff)
+            self._backoff = min(self._backoff * 2, float(self.settings.WS_RECONNECT_MAX_SECONDS))
+            if self._closed:
+                break
+            # 重连成功后触发缺口回填（由外部实现 REST 回填）
+            try:
+                await self.gap_backfill(self.stream_names)
+            except Exception as exc:
+                logger.warning(f"K 线 WS 重连后缺口回填失败：{type(exc).__name__}: {exc}")
+
+    async def _consume(self):
+        """从 WebSocket 持续读取消息并解析入库。"""
+        async for raw in self._ws:
+            if raw.type == aiohttp.WSMsgType.ERROR:
+                raise ConnectionError("WebSocket 收到 ERROR 帧")
+            if raw.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSE):
+                return
+            if raw.type != aiohttp.WSMsgType.TEXT:
+                continue
+            try:
+                payload = json.loads(raw.data)
+            except (TypeError, ValueError):
+                continue
+            kline = parse_kline_stream(payload)
+            if kline is not None:
+                await self.on_kline(kline)
+
+    async def _close_transport(self):
+        """关闭当前连接与会话。"""
+        for closer in (self._ws, self._session):
+            if closer is None:
+                continue
+            try:
+                close = getattr(closer, "close", None)
+                if close is not None:
+                    await close() if asyncio.iscoroutinefunction(close) else close()
+            except Exception as exc:
+                # 关闭失败不静默：记录 debug 日志，仍置空引用以继续清理其余资源
+                logger.debug(
+                    f"K 线 WS 关闭传输失败：{type(exc).__name__}: {exc}"
+                )
+        self._ws = None
+        self._session = None
+
+    async def close(self):
+        """标记关闭并释放传输。"""
+        self._closed = True
+        await self._close_transport()
+
+
+class KlineStream:
+    """K 线 WebSocket 实时流管理器：按订阅集合分批建立/重建连接。"""
+
+    def __init__(self, symbols, intervals, on_kline, settings, gap_backfill=None, ws_factory=None):
+        """
+        Args:
+            symbols: 订阅标的列表
+            intervals: 订阅周期列表
+            on_kline: 收盘 K 线入库回调 async (KlineData) -> None
+            settings: 配置（提供 WS_* 项）
+            gap_backfill: 重连后缺口回填回调 async (stream_names) -> None；None 表示不回填
+            ws_factory: 连接工厂 async (url, heartbeat) -> (session, ws)；测试可 mock
+        """
+        self.symbols = list(symbols or [])
+        self.intervals = list(intervals or [])
+        self.on_kline = on_kline
+        self.settings = settings
+        self.gap_backfill = gap_backfill or (lambda stream_names: asyncio.sleep(0))
+        self.ws_factory = ws_factory or self._default_ws_factory
+        self.connections: List[_Connection] = []
+        self._tasks: List[asyncio.Task] = []
+        self._reconnects = 0
+        self._connected_count = 0
+        self._closed = False
+        # subscribe_set 标记的待重建订阅集合：run() 循环在批次任务收尾后处理
+        self._resubscribe_requested = False
+
+    async def _default_ws_factory(self, url: str, heartbeat: int):
+        """在线 WS 连接（aiohttp）；返回 (session, ws)。"""
+        session = aiohttp.ClientSession()
+        try:
+            ws = await session.ws_connect(url, heartbeat=heartbeat)
+        except Exception:
+            await session.close()
+            raise
+        return session, ws
+
+    async def _on_connection_state(self, connected: bool):
+        """统计连接状态：每批连接上下线计数与重连次数。"""
+        self._connected_count += 1 if connected else -1
+        if not connected:
+            self._reconnects += 1
+
+    def subscribe_set(self, symbols, intervals):
+        """更新订阅集合；run() 循环在下一重建点按新集合关闭旧连接并重建。"""
+        new_symbols = list(symbols or [])
+        new_intervals = list(intervals or [])
+        if new_symbols == self.symbols and new_intervals == self.intervals:
+            return
+        self.symbols = new_symbols
+        self.intervals = new_intervals
+        self._resubscribe_requested = True
+        # 关闭旧批次连接（conn.run 检测 _closed 后 break），让 run() 循环 gather 返回并重建
+        asyncio.ensure_future(self._teardown_connections())
+
+    async def _teardown_connections(self):
+        """关闭所有现有连接（用于订阅集合变化或整体关闭）。"""
+        for conn in self.connections:
+            try:
+                await conn.close()
+            except Exception as exc:
+                # 关闭旧连接失败不静默：记录 debug 日志，继续关闭其余连接
+                logger.debug(
+                    f"K 线 WS 关闭旧批次连接失败：{type(exc).__name__}: {exc}"
+                )
+        self.connections = []
+
+    def _build_connections(self):
+        """按当前订阅集合切批，构造连接列表。"""
+        batches = _chunk_streams(
+            self.symbols, self.intervals, self.settings.WS_MAX_STREAMS_PER_CONN
+        )
+        self.connections = [
+            _Connection(batch, self.on_kline, self.settings, self.gap_backfill,
+                        self.ws_factory, self._on_connection_state)
+            for batch in batches if batch
+        ]
+
+    async def run(self):
+        """启动全部批次连接并持续运行，直到 close()。
+
+        订阅集合（subscribe_set）变化时：先关闭旧批次全部连接，再按新集合切批重建；
+        每条新连接各自保留指数退避重连与重连后缺口回填语义（见 _Connection.run）。
+        """
+        try:
+            while not self._closed:
+                self._build_connections()
+                self._tasks = [asyncio.create_task(conn.run()) for conn in self.connections]
+                try:
+                    # 等待批次任务收尾：整体关闭，或订阅集合变更导致旧连接全部 close
+                    await asyncio.gather(*self._tasks, return_exceptions=False)
+                finally:
+                    # 释放旧批次传输，避免新旧连接重叠
+                    await self._teardown_connections()
+                if self._closed or not self._resubscribe_requested:
+                    break
+                self._resubscribe_requested = False
+                logger.info(
+                    "K 线 WS 订阅集合已变更，按新集合重建连接："
+                    f"{len(self.symbols)} 个标的 × {self.intervals} 个周期"
+                )
+        except asyncio.CancelledError:
+            raise
+        finally:
+            await self.close()
+
+    async def close(self):
+        """关闭所有连接并取消任务。"""
+        self._closed = True
+        await self._teardown_connections()
+        for task in self._tasks:
+            task.cancel()
+        self._tasks = []
+
+    def stats(self) -> Dict:
+        """只读统计：已连接批次数与累计重连次数。"""
+        return {
+            "ws_connected": max(self._connected_count, 0),
+            "ws_reconnects": self._reconnects,
+        }

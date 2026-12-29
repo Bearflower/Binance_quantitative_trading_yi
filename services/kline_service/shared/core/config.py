@@ -85,6 +85,31 @@ class Settings(BaseSettings):
     # 首次采集最小窗口（分钟），确保足够数据用于 ATR 计算
     MIN_INITIAL_COLLECT_MINUTES: int = Field(default=1000, ge=60, le=10080, description="首次采集最小窗口（分钟）")
 
+    # ===== K 线采集方式：WebSocket 实时流 vs REST 定时轮询 =====
+    # websocket：以合约合并流实时采集已收盘 K 线；rest：沿用既有 REST 定时轮询
+    KLINE_COLLECTION_MODE: str = Field(
+        default="websocket",
+        description="K 线采集模式：websocket（默认，实时流）或 rest（定时轮询）",
+    )
+    # WebSocket 流配置（env 驱动，均带默认值）
+    WS_BASE_URL: str = Field(default="wss://fstream.binance.com", description="合约 WebSocket 基础端点")
+    WS_HEARTBEAT_SECONDS: int = Field(default=30, ge=5, le=300, description="WebSocket 心跳间隔（秒）")
+    WS_RECONNECT_INITIAL_SECONDS: float = Field(
+        default=1.0, gt=0, le=60, description="WebSocket 重连指数退避起点（秒）"
+    )
+    WS_RECONNECT_MAX_SECONDS: float = Field(
+        default=60.0, gt=0, le=600, description="WebSocket 重连指数退避封顶（秒）"
+    )
+    WS_MAX_STREAMS_PER_CONN: int = Field(
+        default=50, ge=1, le=1024, description="单条 WebSocket 连接最大订阅流数（按此分批）"
+    )
+    WS_GAP_BACKFILL_MINUTES: int = Field(
+        default=60, ge=1, le=1440, description="重连后缺口回填窗口（分钟）"
+    )
+    WS_SAMPLE_VALIDATE_MINUTES: int = Field(
+        default=5, ge=1, le=1440, description="WebSocket 模式下定期抽样校验周期（分钟）"
+    )
+
     # 通知服务配置
     BTC_ETH_WEBHOOK: Optional[str] = None
     NEW_COIN_WEBHOOK: Optional[str] = None
@@ -150,3 +175,19 @@ def get_settings() -> Settings:
 
 # 全局配置实例
 settings = get_settings()
+
+
+# K 线采集模式合法取值与统一兜底（websocket / rest）
+COLLECTION_MODES = ("websocket", "rest")
+COLLECTION_MODE_DEFAULT = "websocket"
+
+
+def normalize_collection_mode(value: Optional[str]) -> str:
+    """归一化 K 线采集模式：strip + lower；空值统一兜底为 websocket。
+
+    调用方（src/main.py、api/routes.py、core/scheduler.py）统一使用本函数，
+    避免各处重复归一化且兜底值不一致（历史 routes.py 兜底 rest 曾造成漂移）。
+    非 websocket 的取值一律回落为默认值，保持二分语义（websocket / 其余=rest）。
+    """
+    mode = (value or COLLECTION_MODE_DEFAULT).strip().lower()
+    return mode if mode in COLLECTION_MODES else COLLECTION_MODE_DEFAULT

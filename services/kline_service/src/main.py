@@ -15,7 +15,7 @@ import signal
 from typing import Optional
 
 from shared.core.database import db_manager
-from shared.core.config import settings
+from shared.core.config import normalize_collection_mode, settings
 from shared.utils.logger import get_logger
 from shared.utils.table_exists import table_exists
 
@@ -23,6 +23,7 @@ from core.binance_client import BinanceClient
 from core.collector import KlineCollector
 from core.scheduler import TaskScheduler
 from core.registry import registry
+from core.ws_stream import KlineStream
 from api import routes
 from api import registry_routes
 
@@ -32,6 +33,7 @@ logger = get_logger("kline_service")
 binance_client: Optional[BinanceClient] = None
 collector: Optional[KlineCollector] = None
 scheduler: Optional[TaskScheduler] = None
+kline_stream: Optional[KlineStream] = None
 
 # CORS 配置：根据环境区分允许的来源
 ALLOWED_ORIGINS = [
@@ -216,23 +218,67 @@ async def lifespan(app: FastAPI):
 
         # 初始化调度器
         try:
-            scheduler = TaskScheduler(collector)
+            # 采集模式：websocket（默认，实时流 + 定期抽样校验）或 rest（定时轮询）
+            collection_mode = normalize_collection_mode(settings.KLINE_COLLECTION_MODE)
+            scheduler = TaskScheduler(collector, collection_mode=collection_mode)
 
-            # 添加固定标的的定时任务
-            for symbol in fixed_symbols:
-                for interval in collect_intervals:
-                    scheduler.add_job(symbol, interval)
+            if collection_mode == "websocket":
+                # WebSocket 模式：定时任务只保留注册表刷新/校验与定期抽样校验，
+                # 不启动 REST 高频轮询；收盘 K 线由 KlineStream 实时入库。
+                logger.info("采集模式：websocket（实时流采集，REST 仅用于回填与抽样校验）")
+                # 启动调度器（内部会装载刷新/校验任务与注册表）；_trigger_initial_collection
+                # 在 WebSocket 模式下由 start() 内的首次采集承担启动回填。
+                scheduler.start()
 
-            # 添加已注册标的的定时任务
-            registered = registry.get_active_symbols()
-            for config in registered:
-                for interval in config.intervals:
-                    scheduler.add_job(config.symbol, interval)
-                logger.info(f"已添加注册标的 {config.symbol} 的采集任务：{config.intervals}")
+                # 启动 K 线实时流：订阅固定标的 + 已注册标的的全部周期
+                stream_symbols = list(fixed_symbols)
+                registered = registry.get_active_symbols()
+                stream_intervals = set(collect_intervals)
+                for config in registered:
+                    if config.symbol not in stream_symbols:
+                        stream_symbols.append(config.symbol)
+                    stream_intervals.update(config.intervals)
 
-            # 启动调度器
-            scheduler.start()
-            logger.info(f"定时任务调度器已启动 ({len(scheduler.get_tasks())} 个任务)")
+                async def _on_kline(kline):
+                    await collector.store_kline_stream(kline)
+
+                async def _gap_backfill(stream_names):
+                    # 重连后缺口回填：按订阅名反解 symbol/interval 走 REST 回填最近窗口
+                    for name in stream_names:
+                        sym_part, _, rest = name.partition("@kline_")
+                        try:
+                            await collector.collect_recent(
+                                sym_part.upper(), rest, minutes=settings.WS_GAP_BACKFILL_MINUTES
+                            )
+                        except Exception as e:
+                            logger.warning(f"WS 缺口回填失败：{name} - {e}")
+
+                kline_stream = KlineStream(
+                    symbols=stream_symbols,
+                    intervals=sorted(stream_intervals),
+                    on_kline=_on_kline,
+                    settings=settings,
+                    gap_backfill=_gap_backfill,
+                )
+                asyncio.create_task(kline_stream.run())
+                logger.info(f"K 线 WebSocket 实时流已启动（{len(stream_symbols)} 个标的）")
+            else:
+                # REST 模式（默认既有行为）：定时轮询采集
+                # 添加固定标的的定时任务
+                for symbol in fixed_symbols:
+                    for interval in collect_intervals:
+                        scheduler.add_job(symbol, interval)
+
+                # 添加已注册标的的定时任务
+                registered = registry.get_active_symbols()
+                for config in registered:
+                    for interval in config.intervals:
+                        scheduler.add_job(config.symbol, interval)
+                    logger.info(f"已添加注册标的 {config.symbol} 的采集任务：{config.intervals}")
+
+                # 启动调度器
+                scheduler.start()
+                logger.info(f"定时任务调度器已启动 ({len(scheduler.get_tasks())} 个任务)")
         except Exception as e:
             logger.error(f"调度器初始化失败: {e}", exc_info=True)
             raise
@@ -240,6 +286,7 @@ async def lifespan(app: FastAPI):
         # 初始化 API 路由
         try:
             routes.init_globals(db_manager, binance_client, collector)
+            routes.init_kline_stream(kline_stream)
 
             # 初始化注册管理 API 的调度器和采集器引用
             # 调度器：用于动态添加/移除采集任务
@@ -256,6 +303,14 @@ async def lifespan(app: FastAPI):
     finally:
         # 关闭时
         logger.info("K 线数据服务关闭中...")
+
+        # 停止 K 线实时流
+        if kline_stream:
+            try:
+                await kline_stream.close()
+                logger.info("K 线 WebSocket 实时流已停止")
+            except Exception as e:
+                logger.error(f"K 线 WebSocket 实时流关闭失败: {e}", exc_info=True)
 
         # 停止调度器
         if scheduler:

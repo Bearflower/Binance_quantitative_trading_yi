@@ -7,24 +7,33 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from shared.utils.logger import get_logger
+from shared.core.config import normalize_collection_mode
 from .collector import KlineCollector
 from .registry import registry
 from .table_name_guard import read_non_negative_int
 
 logger = get_logger(__name__)
 
+# WebSocket 模式定期抽样校验：兜底周期（分钟）与 REST 取数窗口（分钟）
+# 与 settings.WS_SAMPLE_VALIDATE_MINUTES 默认值保持一致，集中管理避免魔法数字
+_WS_SAMPLE_VALIDATE_MINUTES_DEFAULT = 5
+_WS_SAMPLE_RECENT_WINDOW_MINUTES = 2
+
 
 class TaskScheduler:
     """定时任务调度器"""
 
-    def __init__(self, collector: KlineCollector):
+    def __init__(self, collector: KlineCollector, collection_mode: str = "rest"):
         """
         初始化调度器
 
         Args:
             collector: K 线采集器
+            collection_mode: 采集模式（websocket / rest）；websocket 模式下
+                start() 只保留注册表刷新/校验与定期抽样校验，不触发 REST 高频回填
         """
         self.collector = collector
+        self.collection_mode = normalize_collection_mode(collection_mode)
         self.scheduler = AsyncIOScheduler()
         self.tasks = {}
 
@@ -222,11 +231,26 @@ class TaskScheduler:
             )
             logger.info(f"🔄 已添加注册表缓存刷新任务（每 {refresh_seconds} 秒）")
 
+        # WebSocket 模式：追加定期抽样校验任务（每品种×周期用 REST 取最近已收盘 K 线幂等修正）
+        if self.collection_mode == "websocket":
+            sample_minutes = self._sample_validate_minutes()
+            if sample_minutes > 0:
+                self.scheduler.add_job(
+                    self._sample_validate_recent,
+                    trigger='interval',
+                    minutes=sample_minutes,
+                    id='ws_sample_validate',
+                    name='WS Sample Validate Recent Kline',
+                )
+                logger.info(f"🧪 已添加 WebSocket 抽样校验任务（每 {sample_minutes} 分钟）")
+
         self.scheduler.start()
         logger.info("✅ 定时任务调度器已启动")
-        
+
         # 触发启动后的首次采集，避免重启后数据为空（策略查询时无数据）
-        self._trigger_initial_collection()
+        # WebSocket 模式不触发 REST 高频回填（由实时流 + 抽样校验 + 重连回填承担）
+        if self.collection_mode != "websocket":
+            self._trigger_initial_collection()
     
     def _trigger_initial_collection(self):
         """触发启动后的首次采集（异步执行，不阻塞启动流程）
@@ -302,6 +326,33 @@ class TaskScheduler:
         return read_non_negative_int(
             getattr(_settings, "REGISTRY_CACHE_REFRESH_SECONDS", None), 0
         )
+
+    def _sample_validate_minutes(self) -> int:
+        """读取 WebSocket 模式定期抽样校验周期（分钟）；缺失/非法回退命名常量默认值"""
+        from shared.core.config import settings as _settings
+
+        return read_non_negative_int(
+            getattr(_settings, "WS_SAMPLE_VALIDATE_MINUTES", None),
+            _WS_SAMPLE_VALIDATE_MINUTES_DEFAULT,
+        )
+
+    async def _sample_validate_recent(self):
+        """WebSocket 模式定期抽样校验：每品种×周期用 REST 取最近已收盘 K 线，
+        经 store_klines 幂等修正（ON CONFLICT 终值更新），不新增 REST 高频采集。
+
+        WS 模式下 scheduler.tasks 为空（不注册 REST 高频 job），故遍历
+        collector 的订阅集合（symbols × intervals）。
+        """
+        for symbol in self.collector.symbols:
+            if not self._symbol_is_active(symbol):
+                continue
+            for interval in self.collector.intervals:
+                try:
+                    await self.collector.collect_recent(
+                        symbol, interval, minutes=_WS_SAMPLE_RECENT_WINDOW_MINUTES
+                    )
+                except Exception as e:
+                    logger.warning(f"WS 抽样校验失败：{symbol} {interval} - {e}")
 
     async def _refresh_registry_cache(self):
         """周期重载注册表内存缓存（refresh_active 内部已做异常兜底并保留旧缓存）"""

@@ -1,0 +1,21 @@
+[Unit]
+Description=Grid custody holder boot-time restore (issue gate and start holder)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# 环境变量通过 EnvironmentFile 注入（不含密钥；密钥文件路径也在其中）
+EnvironmentFile=/etc/grid-custody-restore.env
+# 经 restore-custody.sh 包装：先等待 docker 就绪，再 exec issue_gate.py，退出码透传
+ExecStart=/root/trading_system/deployment/grid-custody/restore-custody.sh
+# 失败固定重试（不用较新 systemd 的长选项，避免旧版不兼容）
+Restart=on-failure
+RestartSec=30
+# 用 StartLimitIntervalSec / StartLimitBurst 限制重试次数避免空转
+StartLimitIntervalSec=600
+StartLimitBurst=5
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

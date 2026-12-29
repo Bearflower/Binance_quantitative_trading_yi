@@ -183,6 +183,20 @@ class KlineCollector:
                 raise
             return 0
 
+    async def store_kline_stream(self, kline: KlineData) -> int:
+        """入库一条 WebSocket 收盘 K 线；复用 _batch_insert 的终值修正语义（ON CONFLICT 更新）。
+
+        与 store_klines 共用同一批量插入路径，单条走分组批量逻辑，
+        已收盘 K 线到达时以最终值幂等修正既有行。
+
+        Args:
+            kline: WebSocket 解析出的已收盘 K 线
+
+        Returns:
+            实际新增条数（终值修正计入 total_corrected，不计入返回值）
+        """
+        return await self.store_klines([kline])
+
     async def _batch_insert(
         self, table_name: str, data_list: List[Dict]
     ) -> int:

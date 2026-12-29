@@ -89,7 +89,7 @@ async def reconcile_classic_attribution(db, client, acceptance=None):
             or client.testnet or client.base_url.rstrip('/')!='https://fapi.binance.com'):
         raise ClassicAttributionBlocked('classic_readonly_production_client_required')
     account=os.environ.get('TRADE_ACCOUNT_ID','default')
-    uid=await signed_spot_uid_sha256(client,require_classic_trading=True)
+    uid=await signed_spot_uid_sha256(client,require_classic_read=True)
     policy=await read_history_acceptance(db,account,expected_uid=uid)
     if policy is None:
         return dict(status='NOT_ENABLED',ready=False,pending=['classic_history_acceptance_missing'],reason='classic_history_acceptance_missing')

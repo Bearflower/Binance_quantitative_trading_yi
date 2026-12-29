@@ -254,8 +254,8 @@ async def collect_classic_risk(db, client, account='default', *, attribution=Non
     if (not isinstance(client, ReadOnlyBinanceClient) or client.use_unified_account or client.testnet
             or client.base_url.rstrip('/') != 'https://fapi.binance.com'):
         raise ValueError('classic_readonly_production_client_required')
-    await verify_trading_mode(client)
-    uid = await signed_spot_uid_sha256(client, require_classic_trading=True)
+    await verify_trading_mode(client, require_can_trade=False)
+    uid = await signed_spot_uid_sha256(client, require_classic_read=True)
     if uid != policy.exchange_uid_sha256:
         raise ValueError('classic_account_identity_mismatch')
     async with db.pool.acquire() as conn:

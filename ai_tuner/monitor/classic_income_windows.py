@@ -116,8 +116,8 @@ async def capture_income_window(client, state_dir, *, account_id, expected_uid_s
             or client.testnet or client.base_url.rstrip('/') != 'https://fapi.binance.com'):
         raise ValueError('classic_readonly_production_client_required')
     try:
-        await verify_trading_mode(client)
-        uid = await signed_spot_uid_sha256(client, require_classic_trading=True)
+        await verify_trading_mode(client, require_can_trade=False)
+        uid = await signed_spot_uid_sha256(client, require_classic_read=True)
         if uid != expected_uid_sha256:
             raise ValueError('classic_account_identity_mismatch')
         started = int(clock()*1000)
