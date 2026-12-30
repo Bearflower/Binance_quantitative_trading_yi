@@ -16,17 +16,25 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import sqlite3
 import time
 from pathlib import Path
 from typing import AsyncIterator, Callable, Dict, List, Optional, Sequence
 
+import aiohttp
+
 from . import manifest as manifest_mod
 from . import repository as repo
 from .config import CollectorConfig, load_config
 from .importer import load_sample_trades
 from .rest_client import AggTradesRESTClient
+from .ws_stream import (
+    build_agg_trade_stream_url,
+    default_ws_factory,
+    parse_agg_trade_message,
+)
 
 logger = logging.getLogger("aggtrade_collector")
 
@@ -174,19 +182,26 @@ def cmd_incremental(cfg: CollectorConfig, until_now: bool) -> None:
     asyncio.run(_run_incremental(cfg, until_now))
 
 
+async def _fill_incremental_from_cursor(cfg: CollectorConfig, conn: sqlite3.Connection,
+                                        until_ms: Optional[int]) -> int:
+    """从库内 max agg_trade_id（含）REST 逐页补齐到 until_ms/当前。"""
+    max_id = repo.get_latest_agg_trade_id(conn, cfg.symbol)
+    if max_id is None:
+        raise RuntimeError("库内无成交记录，请先 backfill 或 import-sample")
+    total = 0
+    async with AggTradesRESTClient(cfg) as client:
+        stream = client.fetch_incremental_agg_trades(cfg.symbol, max_id, until_ms)
+        async for batch in _chunks(stream, cfg.insert_batch_size):  # pragma: no branch
+            total += _commit_trades(conn, batch)
+    return total
+
+
 async def _run_incremental(cfg: CollectorConfig, until_now: bool) -> None:
     """轨道B 一轮：fromId=库内 max 补齐到当前（常驻编排见 serve）。"""
     conn = _open(cfg)
-    total = 0
     try:
-        max_id = repo.get_latest_agg_trade_id(conn, cfg.symbol)
-        if max_id is None:
-            raise RuntimeError("库内无成交记录，请先 backfill 或 import-sample")
         until_ms = int(time.time() * 1000) if until_now else None
-        async with AggTradesRESTClient(cfg) as client:
-            stream = client.fetch_incremental_agg_trades(cfg.symbol, max_id, until_ms)
-            async for batch in _chunks(stream, cfg.insert_batch_size):  # pragma: no branch
-                total += _commit_trades(conn, batch)
+        total = await _fill_incremental_from_cursor(cfg, conn, until_ms)
         with conn:
             repo.materialize_closed_seconds(conn, cfg.symbol, manifest_mod.now_ms())
         logger.info("增量补齐完成: 新增 %s 笔", total)
@@ -194,8 +209,21 @@ async def _run_incremental(cfg: CollectorConfig, until_now: bool) -> None:
         conn.close()
 
 
+def _cleanup_with_conn(cfg: CollectorConfig, conn: sqlite3.Connection) -> Dict[str, int]:
+    """在既有连接上执行物化+滚动清理，返回统计。"""
+    result = repo.materialize_and_cleanup(
+        conn, cfg.symbol, cfg.agg_trades_retention_hours, manifest_mod.now_ms())
+    logger.info("清理完成: 物化 %s，删除过期逐笔 %s（保留 %sh）",
+                result["materialized"], result["deleted"],
+                cfg.agg_trades_retention_hours)
+    return result
+
+
 def cmd_serve(cfg: CollectorConfig) -> None:
-    asyncio.run(_run_daemon(cfg))
+    if cfg.ws_enabled:
+        asyncio.run(_run_stream_daemon(cfg))
+    else:
+        asyncio.run(_run_daemon(cfg))
 
 
 async def _run_daemon(cfg: CollectorConfig, *,
@@ -224,6 +252,158 @@ async def _run_daemon(cfg: CollectorConfig, *,
             cmd_cleanup(cfg)
             elapsed = 0.0
         await sleep(interval)
+
+
+async def _close_ws_transport(ws, session) -> None:
+    """关闭 WS 与 session；关闭失败只记录 debug，不掩盖主流程。"""
+    for closer in (ws, session):
+        if closer is None:
+            continue
+        try:
+            close = getattr(closer, "close", None)
+            if close is not None:
+                result = close()
+                if asyncio.iscoroutine(result):
+                    await result
+        except Exception as exc:
+            logger.debug("aggTrade WS 关闭传输失败: %s: %s", type(exc).__name__, exc)
+
+
+async def _consume_ws_connection(cfg: CollectorConfig, conn: sqlite3.Connection, *,
+                                 ws_factory=None,
+                                 should_stop: Optional[Callable[[], bool]] = None) -> str:
+    """消费一条 aggTrade WS 连接直到断开/缺口/停止；返回原因字符串。
+
+    逐笔以 INSERT OR IGNORE 幂等落库；收到不连续 agg_trade_id 时提交已收批次并
+    返回 "gap"，由外层执行 REST 补齐后重连，避免缺口被静默跳过。
+    """
+    max_id = repo.get_latest_agg_trade_id(conn, cfg.symbol)
+    if max_id is None:
+        raise RuntimeError("库内无成交记录，请先 backfill 或 import-sample")
+    last_id = max_id
+    batch: List[Dict] = []
+    factory = ws_factory or default_ws_factory
+    url = build_agg_trade_stream_url(cfg)
+    session = None
+    ws = None
+    last_maint = time.monotonic()
+    last_cleanup = last_maint
+    try:
+        session, ws = await factory(url, cfg.ws_heartbeat_seconds)
+        logger.info("aggTrade WS 已连接（游标 agg_trade_id=%s）", last_id)
+        while should_stop is None or not should_stop():
+            now_mono = time.monotonic()
+            if now_mono - last_maint >= cfg.daemon_incremental_interval_seconds:
+                if batch:
+                    _commit_trades(conn, batch)
+                    batch.clear()
+                with conn:
+                    if now_mono - last_cleanup >= cfg.daemon_cleanup_interval_seconds:
+                        repo.materialize_and_cleanup(
+                            conn, cfg.symbol, cfg.agg_trades_retention_hours,
+                            manifest_mod.now_ms())
+                        last_cleanup = now_mono
+                    else:
+                        repo.materialize_closed_seconds(
+                            conn, cfg.symbol, manifest_mod.now_ms())
+                last_maint = now_mono
+            try:
+                message = await asyncio.wait_for(
+                    ws.receive(), timeout=cfg.ws_receive_timeout_seconds)
+            except asyncio.TimeoutError:
+                continue
+            mtype = getattr(message, "type", None)
+            if mtype == aiohttp.WSMsgType.TEXT:
+                trade = _decode_ws_trade(cfg, message.data)
+                if trade is None:
+                    continue
+                trade_id = trade["agg_trade_id"]
+                if trade_id <= last_id:
+                    continue
+                if trade_id > last_id + 1 and cfg.ws_gap_fill_enabled:
+                    if batch:
+                        _commit_trades(conn, batch)
+                        batch.clear()
+                    logger.warning("检测到 aggTrade ID 缺口: last=%s next=%s，触发 REST 补齐",
+                                   last_id, trade_id)
+                    return "gap"
+                last_id = trade_id
+                batch.append(trade)
+                if len(batch) >= cfg.insert_batch_size:
+                    _commit_trades(conn, batch)
+                    batch.clear()
+            elif mtype in (aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSE,
+                           aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING):
+                logger.warning("aggTrade WS 连接关闭: type=%s", mtype)
+                return "disconnected"
+        return "stopped"
+    finally:
+        if batch:
+            try:
+                _commit_trades(conn, batch)
+            except Exception:
+                logger.exception("aggTrade WS 退出前提交缓冲失败")
+        await _close_ws_transport(ws, session)
+
+
+def _decode_ws_trade(cfg: CollectorConfig, raw_text: str) -> Optional[Dict]:
+    """解码 WS 文本帧；非法 JSON/非 aggTrade 返回 None。"""
+    try:
+        payload = json.loads(raw_text)
+    except (TypeError, ValueError):
+        logger.warning("忽略无法解码的 aggTrade WS 消息")
+        return None
+    return parse_agg_trade_message(payload, cfg.symbol, manifest_mod.now_ms())
+
+
+async def _run_stream_daemon(cfg: CollectorConfig, *, ws_factory=None,
+                             sleep: Callable[[float], object] = asyncio.sleep,
+                             should_stop: Optional[Callable[[], bool]] = None) -> None:
+    """轨道B 常驻（WebSocket 主通道 + REST 启动/断连/缺口补齐）。
+
+    启动先引导回溯（仅空库）与清理；每轮连接前从库内游标 REST 补齐到当前，
+    再连 WS 增量消费。REST 只在启动、断连、缺口修复时调用，不再定时轮询。
+    """
+    logger.info("轨道B WS 常驻启动：维护周期 %ss，清理周期 %ss",
+                cfg.daemon_incremental_interval_seconds,
+                cfg.daemon_cleanup_interval_seconds)
+    await _ensure_seeded(cfg)
+    conn = _open(cfg)
+    try:
+        _cleanup_with_conn(cfg, conn)
+        delay = cfg.ws_reconnect_initial_seconds
+        last_cleanup = time.monotonic()
+        while should_stop is None or not should_stop():
+            connected = False
+            try:
+                if cfg.ws_gap_fill_enabled:
+                    total = await _fill_incremental_from_cursor(
+                        cfg, conn, int(time.time() * 1000))
+                    if total:
+                        logger.info("REST 缺口补齐完成: 新增 %s 笔", total)
+                with conn:
+                    repo.materialize_closed_seconds(conn, cfg.symbol, manifest_mod.now_ms())
+                reason = await _consume_ws_connection(
+                    cfg, conn, ws_factory=ws_factory, should_stop=should_stop)
+                connected = True
+                if reason == "stopped":
+                    break
+                delay = cfg.ws_reconnect_initial_seconds
+            except Exception as exc:  # 单轮故障不终止常驻；下轮先补齐再重连
+                logger.warning("轨道B WS 本轮失败，%.1fs 后重试：%s", delay, exc)
+            if time.monotonic() - last_cleanup >= cfg.daemon_cleanup_interval_seconds:
+                try:
+                    _cleanup_with_conn(cfg, conn)
+                except Exception as exc:
+                    logger.warning("轨道B 周期清理失败：%s", exc)
+                last_cleanup = time.monotonic()
+            if should_stop is not None and should_stop():
+                break
+            await sleep(delay)
+            if not connected:
+                delay = min(delay * 2, cfg.ws_reconnect_max_seconds)
+    finally:
+        conn.close()
 
 
 async def _ensure_seeded(cfg: CollectorConfig) -> None:

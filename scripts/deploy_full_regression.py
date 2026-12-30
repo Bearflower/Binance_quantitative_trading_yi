@@ -184,6 +184,7 @@ def expected_image_sources(image_name, source):
         'kline-service': tuple('services/kline_service/' + name + '/' for name in ('shared', 'core', 'api', 'models', 'db', 'scripts', 'src')),
         'kline-monitor': ('services/kline_monitor/src/',),
         'aggtrade-collector': ('services/aggtrade_collector/',),
+        'user-data-stream': ('services/user_data_stream/',),
         'hrs': ('ai_tuner/', 'dashboard/', 'strategies/', 'shared/', 'services/', 'scripts/', 'database/', 'deployment/', 'tools/'),
         'dashboard-api': ('ai_tuner/', 'dashboard/', 'strategies/', 'shared/', 'services/', 'scripts/', 'database/', 'deployment/', 'tools/'),
     }

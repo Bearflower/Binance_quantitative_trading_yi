@@ -1,0 +1,40 @@
+# 币安 User Data Stream 单实例采集器配置（阈值/路径/周期均在此，不散落代码）
+# 账户模式可由环境变量 BINANCE_ACCOUNT_MODE / BINANCE_USE_PM / USE_UNIFIED_ACCOUNT 覆盖。
+account:
+  mode: classic          # classic | pm
+  account_id: default
+
+rest:
+  classic_base_url: https://fapi.binance.com
+  pm_base_url: https://papi.binance.com
+  classic_listen_key_path: /fapi/v1/listenKey
+  pm_listen_key_path: /papi/v1/listenKey
+  timeout_seconds: 10
+  recv_window_ms: 5000
+  signed_snapshot_enabled: true
+  classic_account_path: /fapi/v3/account
+  classic_position_path: /fapi/v2/positionRisk
+  pm_account_path: /papi/v2/um/account
+  pm_position_path: /papi/v1/um/positionRisk
+
+stream:
+  base_url: wss://fstream.binance.com
+  # 与 strategies/grid/execution/stream.py 一致：经典 /private/ws，PM /pm/ws
+  classic_path_prefix: /private/ws
+  pm_path_prefix: /pm/ws
+  heartbeat_seconds: 20
+  lease_seconds: 3300              # listenKey 60 分钟过期，留 5 分钟安全余量
+  keepalive_interval_seconds: 1800 # 每 30 分钟续期一次
+  keepalive_retry_seconds: 5
+  connection_max_age_seconds: 82800  # 连接 24 小时上限前主动轮换（23h）
+  receive_timeout_seconds: 1
+  reconnect_initial_seconds: 1
+  reconnect_max_seconds: 30
+
+storage:
+  # 本地证据库（Docker 命名卷持久化）；服务器由 USER_DATA_BASE_DIR=/app 覆盖
+  db_path: data/user_stream/user_stream.sqlite
+  busy_timeout_ms: 5000
+  retention_hours: 168            # 原始事件保留 7 天
+  heartbeat_interval_seconds: 5
+  health_max_age_seconds: 90

@@ -10,7 +10,7 @@ EGRESS = (
     'btc-eth-aggressive-strategy', 'new-coin-strategy', 'grid-strategy',
     'grid-executor', 'grid-realtime', 'aggtrade-collector', 'ai-tuner',
     'ai-tuner-funding-schedule', 'kline-service', 'mtcps-xau-shadow',
-    'mtcps-xau-calibrated-shadow',
+    'mtcps-xau-calibrated-shadow', 'user-data-stream',
 )
 RETIRED = ('hrs-strategy', 'hrs-acceptance-reporter', 'ai-tuner-snapshot')
 JANUARY_PIN = 'fea6f138f2d5be5d0759d1412c4b6a868d780ba97d6732b76b3e8b5b5542420a'

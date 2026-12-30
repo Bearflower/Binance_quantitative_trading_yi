@@ -136,6 +136,7 @@ jobs:
           - { name: "dashboard-api",  dir: "dashboard/backend",               dockerfile: "dashboard/backend/Dockerfile" }
           - { name: "grid-dashboard-exporter", dir: "strategies/grid", dockerfile: "strategies/grid/Dockerfile" }
           - { name: "aggtrade-collector", dir: "services/aggtrade_collector", dockerfile: "services/aggtrade_collector/Dockerfile" }
+          - { name: "user-data-stream", dir: "services/user_data_stream", dockerfile: "services/user_data_stream/Dockerfile" }
 
     steps:
       - uses: actions/checkout@v4

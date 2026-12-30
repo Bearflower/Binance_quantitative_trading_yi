@@ -682,6 +682,52 @@ services:
       retries: 3
       start_period: 40s
 
+  # ============================================
+  # 币安 User Data Stream 单实例采集器（订单/持仓/成交事件 → 本地证据库）
+  # 仅允许 listenKey 生命周期（POST/PUT，权重 1）与只读账户快照；
+  # 不调用任何交易写接口，不写 trading.* 数据库，独立命名卷持久化。
+  # 单实例由本地 SQLite 文件锁强制（同一证据库只允许一个连接）。
+  # ============================================
+  user-data-stream:
+    image: ghcr.io/bearflower/trading-user-data-stream:latest
+    container_name: trading_system-user-data-stream
+    restart: unless-stopped
+    environment:
+      - USER_DATA_BASE_DIR=/app
+      - USER_DATA_DB_PATH=/app/data/user_stream/user_stream.sqlite
+      - BINANCE_API_KEY=${BINANCE_API_KEY}
+      - BINANCE_API_SECRET=${BINANCE_API_SECRET}
+      - BINANCE_ACCOUNT_MODE=${BINANCE_ACCOUNT_MODE:-}
+      - BINANCE_USE_PM=${BINANCE_USE_PM:-}
+      - USE_UNIFIED_ACCOUNT=${USE_UNIFIED_ACCOUNT:-}
+      - TZ=Asia/Shanghai
+      - TRADING_PORTFOLIO=four-v1
+      - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
+    volumes:
+      - ./data/egress123:/app/data/egress
+      - user-stream-data:/app/data
+    networks:
+      - trading-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-m", "services.user_data_stream.cli", "health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 45s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 256M
+        reservations:
+          cpus: '0.05'
+          memory: 64M
+
   # daily-report / weekly-report 已废弃（无 Dockerfile + 目录为空，2026-09-16 注释）
   # 原 docker-compose 块引用不存在的 strategies/daily_report/Dockerfile 和
   # strategies/weekly_report/Dockerfile，build 失败。如需恢复请先补 Dockerfile。
@@ -1075,6 +1121,8 @@ volumes:
   # aggTrades 落库器行情库（逐笔 72h 滚动 + 1s 稠密物化全量 30 天）
   # 独立命名卷，与 grid_realtime.sqlite3 的 ./data/grid 卷分离
   aggtrade-data:
+    driver: local
+  user-stream-data:
     driver: local
 
 # ============================================

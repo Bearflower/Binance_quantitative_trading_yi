@@ -247,17 +247,41 @@ async def test_daemon_skips_seed_and_contains_round_failure(tmp_path, monkeypatc
         conn.close()
 
 
-def test_serve_subcommand_wires_daemon(tmp_path, monkeypatch):
-    """serve 子命令接线到常驻编排（编排内层已被覆盖，这里不真跑无限循环）。"""
+def test_serve_subcommand_wires_stream_daemon(tmp_path, monkeypatch):
+    """serve 默认接线到 WS 常驻编排（编排内层已被覆盖，这里不真跑无限循环）。"""
     cfg_path = _write_config(tmp_path, 1)
-    called = {"n": 0}
+    called = {"stream": 0, "legacy": 0}
 
-    async def fake_daemon(_cfg):
-        called["n"] += 1
+    async def fake_stream(_cfg):
+        called["stream"] += 1
 
-    monkeypatch.setattr(cli, "_run_daemon", fake_daemon)
+    async def fake_legacy(_cfg):
+        called["legacy"] += 1
+
+    monkeypatch.setattr(cli, "_run_stream_daemon", fake_stream)
+    monkeypatch.setattr(cli, "_run_daemon", fake_legacy)
     main(["--config", str(cfg_path), "--base-dir", str(tmp_path), "serve"])
-    assert called["n"] == 1
+    assert called == {"stream": 1, "legacy": 0}
+
+
+def test_serve_subcommand_wires_legacy_daemon_when_stream_disabled(tmp_path, monkeypatch):
+    """stream.enabled=false 时保留旧 REST 常驻编排作为回退。"""
+    cfg_path = _write_config(tmp_path, 1)
+    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    raw["stream"]["enabled"] = False
+    cfg_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    called = {"stream": 0, "legacy": 0}
+
+    async def fake_stream(_cfg):
+        called["stream"] += 1
+
+    async def fake_legacy(_cfg):
+        called["legacy"] += 1
+
+    monkeypatch.setattr(cli, "_run_stream_daemon", fake_stream)
+    monkeypatch.setattr(cli, "_run_daemon", fake_legacy)
+    main(["--config", str(cfg_path), "--base-dir", str(tmp_path), "serve"])
+    assert called == {"stream": 0, "legacy": 1}
 
 
 async def test_daemon_without_stop_guard_keeps_looping(tmp_path, monkeypatch):

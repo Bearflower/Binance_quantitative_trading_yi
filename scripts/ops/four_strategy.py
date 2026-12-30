@@ -26,7 +26,7 @@ EGRESS_SERVICES = (
     'btc-eth-aggressive-strategy', 'new-coin-strategy', 'grid-strategy',
     'grid-executor', 'grid-realtime', 'aggtrade-collector', 'ai-tuner',
     'ai-tuner-funding-schedule', 'kline-service', 'mtcps-xau-shadow',
-    'mtcps-xau-calibrated-shadow',
+    'mtcps-xau-calibrated-shadow', 'user-data-stream',
 )
 
 

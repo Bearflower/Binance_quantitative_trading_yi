@@ -390,6 +390,8 @@ _ENDPOINT_WEIGHTS = {
     '/fapi/v1/income': 30,
     '/fapi/v1/positionSide/dual': 30,
     '/fapi/v1/aggTrades': 20,
+    '/fapi/v1/listenKey': 1,
+    '/papi/v1/listenKey': 1,
     '/fapi/v1/fundingRate': 1,
     '/fapi/v1/fundingInfo': 1,
     '/fapi/v1/openInterest': 1,

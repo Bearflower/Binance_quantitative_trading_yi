@@ -42,6 +42,14 @@ class CollectorConfig:
     validation_start_beijing: str
     validation_min_full_days: int
     base_dir: Path
+    ws_enabled: bool = True
+    ws_base_url: str = "wss://fstream.binance.com"
+    ws_stream_path: str = "/ws"
+    ws_heartbeat_seconds: float = 20.0
+    ws_reconnect_initial_seconds: float = 1.0
+    ws_reconnect_max_seconds: float = 30.0
+    ws_receive_timeout_seconds: float = 1.0
+    ws_gap_fill_enabled: bool = True
 
 
 def resolve_base_dir(cli_base_dir: Optional[str] = None) -> Path:
@@ -104,6 +112,27 @@ def _validate(raw: Dict[str, Any]) -> None:
         raise ValueError("validation_segment.start_rule_beijing 不能为空")
     _require_positive("validation_segment.min_full_days",
                       validation["min_full_days"])
+    stream = raw.get("stream")
+    if not isinstance(stream, dict):
+        raise ValueError("缺少 stream 配置段")
+    if not isinstance(stream.get("enabled"), bool):
+        raise ValueError("stream.enabled 必须为布尔值")
+    if not str(stream.get("base_url", "")).strip():
+        raise ValueError("stream.base_url 不能为空")
+    if not str(stream.get("stream_path", "")).strip():
+        raise ValueError("stream.stream_path 不能为空")
+    _require_positive("stream.heartbeat_seconds", stream["heartbeat_seconds"])
+    _require_positive("stream.reconnect_initial_seconds",
+                      stream["reconnect_initial_seconds"])
+    _require_positive("stream.reconnect_max_seconds",
+                      stream["reconnect_max_seconds"])
+    if stream["reconnect_initial_seconds"] > stream["reconnect_max_seconds"]:
+        raise ValueError(
+            "stream.reconnect_initial_seconds 不得大于 reconnect_max_seconds")
+    _require_positive("stream.receive_timeout_seconds",
+                      stream["receive_timeout_seconds"])
+    if not isinstance(stream.get("gap_fill_enabled"), bool):
+        raise ValueError("stream.gap_fill_enabled 必须为布尔值")
 
 
 def load_config(config_path: Optional[str] = None,
@@ -119,6 +148,7 @@ def load_config(config_path: Optional[str] = None,
         raw["backfill"], raw["sample_file"], raw["manifest"],
         raw["validation_segment"])
     daemon = raw["daemon"]
+    stream = raw["stream"]
     return CollectorConfig(
         symbol=raw["symbol"],
         base_url=rest["base_url"],
@@ -146,4 +176,12 @@ def load_config(config_path: Optional[str] = None,
         validation_start_beijing=str(validation["start_rule_beijing"]),
         validation_min_full_days=int(validation["min_full_days"]),
         base_dir=resolved_base,
+        ws_enabled=bool(stream["enabled"]),
+        ws_base_url=str(stream["base_url"]),
+        ws_stream_path=str(stream["stream_path"]),
+        ws_heartbeat_seconds=float(stream["heartbeat_seconds"]),
+        ws_reconnect_initial_seconds=float(stream["reconnect_initial_seconds"]),
+        ws_reconnect_max_seconds=float(stream["reconnect_max_seconds"]),
+        ws_receive_timeout_seconds=float(stream["receive_timeout_seconds"]),
+        ws_gap_fill_enabled=bool(stream["gap_fill_enabled"]),
     )

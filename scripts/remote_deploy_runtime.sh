@@ -636,6 +636,7 @@ ALL_CONTAINERS=$(docker ps -a --no-trunc --format '{{.ID}} {{.Names}}') || exit 
 RESIDUAL_CANDIDATES="trading_system-postgres trading_system-hrs trading_system-btc_eth \
   trading_system-btc_eth_aggressive trading_system-new_coin trading_system-grid \
   trading_system-grid-realtime trading_system-aggtrade-collector \
+  trading_system-user-data-stream \
   trading_system-mtcps-xau-shadow trading_system-mtcps-xau-calibrated-shadow \
   ai-tuner trading_system-kline trading_system-kline-monitor data-backend dashboard-api"
 while read -r cid name; do
@@ -1040,7 +1041,8 @@ for i in $(seq 1 60); do
     trading_system-btc_eth_aggressive trading_system-mtcps-xau-shadow \
     trading_system-mtcps-xau-calibrated-shadow \
     trading_system-new_coin main-risk-sampler $GRID_HEALTH_CONTAINERS \
-    trading_system-aggtrade-collector ai-tuner ai-tuner-funding-schedule \
+    trading_system-aggtrade-collector trading_system-user-data-stream \
+    ai-tuner ai-tuner-funding-schedule \
     trading_system-kline trading_system-kline-monitor data-backend dashboard-api \
     $GRID_EXTRA_HEALTH; do
     state=$(docker inspect -f '{{.State.Status}}' "$container" 2>/dev/null || echo missing)
