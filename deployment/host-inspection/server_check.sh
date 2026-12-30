@@ -978,12 +978,18 @@ try:
         print("✅ 飞书消息发送成功")
     else:
         print("❌ 飞书消息发送失败")
+        raise SystemExit(1)
+except SystemExit:
+    raise
 except Exception as e:
     print(f"❌ 飞书消息发送失败：{e}")
+    raise SystemExit(1)
 PYEOF
+    local send_status=$?
 
     # 清理临时文件
     rm -f /tmp/feishu_report.txt /tmp/feishu_webhook.txt
+    return "$send_status"
 }
 
 # HRS 验收来源检查：自然等待样本与来源读取失败分开。
@@ -1060,16 +1066,19 @@ main() {
         fi
     fi
     
-    send_feishu_message "$CHECK_RESULT" "$SSH_CHECK_STATUS"
+    if ! send_feishu_message "$CHECK_RESULT" "$SSH_CHECK_STATUS"; then
+        echo "❌ 飞书巡检报告发送失败"
+        return 2
+    fi
     
     echo "巡检完成！"
-    
-    # 如果有错误，返回错误码
     if (( ALERT_COUNT > 0 )); then
-        return 1
+        echo "巡检执行完成：业务告警 ${ALERT_COUNT} 项（已随飞书报告发送，非程序失败）"
     else
-        return 0
+        echo "巡检执行完成：无业务告警"
     fi
+    # 业务告警通过飞书报告与日志呈现；systemd 退出码只表示巡检程序是否成功完成并送达。
+    return 0
 }
 
 # 执行主函数

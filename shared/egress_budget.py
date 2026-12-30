@@ -512,6 +512,20 @@ def _serialized_admit(path, cost, priority, check_only, cancelled, deadline):
         if time.monotonic() >= deadline:
             raise _AdmissionQueueTimeout('本地配额准入已失效')
         with _GUARD:
+            pending = _PENDING.get(path)
+            if pending is None and _LOCAL_UNTIL.get(path, 0) > _now():
+                raise Deferred('共享回报未落库')
+        if pending is not None:
+            # 另一协程正在把交易所回报写入本地库；在本次准入排队预算内等待
+            # 落库完成，避免极小竞态窗口被直接判为“共享回报未落库”。
+            # 仅等待，不发送请求、不扣费；超时后仍按原语义拒绝。
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                try:
+                    pending.result(timeout=min(_FLUSH_SECONDS, remaining))
+                except Exception:
+                    pass
+        with _GUARD:
             if _LOCAL_UNTIL.get(path, 0) > _now() or path in _PENDING:
                 raise Deferred('共享回报未落库')
         if check_only:

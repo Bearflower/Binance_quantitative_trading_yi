@@ -1,5 +1,36 @@
 """币安主账户模式配置与经典合约启动检查。"""
+import asyncio
+import logging
 import os
+import random
+
+logger = logging.getLogger(__name__)
+
+# 启动核验遇到本地共享出口预算让路时退避等待，不退出进程。
+# 容器退出会触发 Docker 重启，多个策略同时重启会制造新一轮请求风暴。
+_EGRESS_RETRY_INITIAL_SECONDS = 1.0
+_EGRESS_RETRY_MAX_SECONDS = 15.0
+
+
+async def retry_on_egress_deferred(operation, *args, **kwargs):
+    """执行启动/保护读取；仅在本地共享出口预算让路时退避重试。"""
+    from shared.egress_budget import Deferred
+
+    delay = random.uniform(_EGRESS_RETRY_INITIAL_SECONDS,
+                           _EGRESS_RETRY_INITIAL_SECONDS * 2)
+    attempt = 0
+    while True:
+        try:
+            return await operation(*args, **kwargs)
+        except Deferred as exc:
+            attempt += 1
+            if attempt == 1 or attempt % 5 == 0:
+                logger.warning(
+                    "启动核验等待共享出口预算恢复 attempt=%d delay_seconds=%.2f error=%s",
+                    attempt, delay, exc)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2 * random.uniform(0.8, 1.2),
+                        _EGRESS_RETRY_MAX_SECONDS)
 
 
 def configured_pm(environ=None):
