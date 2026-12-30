@@ -168,7 +168,7 @@ async def test_r01_ac4_valid_request_returns_data():
     conn = _FakeConn(table_exists=True, rows=[_kline_row(0), _kline_row(3600)])
     db = _FakeDB(conn)
     routes.db = db
-    result = await routes.get_latest_klines(symbol="BTCUSDT", interval="1h", limit=10)
+    result = await routes.get_latest_klines(symbol="BTCUSDT", interval="1h", limit=10, allow_stale=True)
     assert result["code"] == 0
     assert result["message"] == "success"
     assert len(result["data"]) == 2

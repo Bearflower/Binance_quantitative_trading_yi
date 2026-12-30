@@ -1,16 +1,20 @@
 """K 线 WebSocket 实时流采集。
 
-用合约合并流（wss://fstream.binance.com/stream?streams=<sym>@kline_<interval>/...）
+用合约合并流（wss://fstream.binance.com/market/stream?streams=<sym>@kline_<interval>/...）
 替代 REST 定时轮询：只在 K 线收盘（k.x=True）时把终值交给 on_kline 入库。
+- 币安已迁移至 /market/stream；旧 /stream 仍可握手但静默不推送行情（2026-12-30 生产故障根因）。
 - 按 WS_MAX_STREAMS_PER_CONN 把 (symbol, interval) 订阅切分成多批，每批一条连接；
 - 单条连接失败/重连不影响其他连接；
-- 指数退避重连（起点与封顶可配置），重连成功后触发缺口回填回调；
+- 有效消息看门狗：超过 WS_MESSAGE_TIMEOUT_SECONDS 未收到 K 线事件即强制重连并回填；
+- 连接仅在收到首条有效 K 线事件后才计为已连接（不再以握手成功冒充连接正常）；
+- 指数退避重连（起点与封顶可配置），重连处触发缺口回填回调；
 - 订阅集合变化时重连（按新集合切批重建）。
 
 所有网络交互通过 settings 注入的工厂完成，测试中可整体 mock。
 """
 import asyncio
 import json
+import time
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import aiohttp
@@ -22,6 +26,8 @@ logger = get_logger(__name__)
 
 # Binance 合约合并流消息结构：{"stream": "<sym>@kline_<interval>", "data": {"e": "kline", "k": {...}}}
 _KLINE_EVENT = "kline"
+_DEFAULT_STREAM_PATH = "/market/stream"
+_DEFAULT_MESSAGE_TIMEOUT_SECONDS = 60.0
 
 
 def parse_kline_stream(payload) -> Optional[KlineData]:
@@ -63,9 +69,22 @@ def _subscription_key(symbol: str, interval: str) -> str:
     return f"{symbol.lower()}@kline_{interval}"
 
 
-def _build_stream_url(base_url: str, stream_names: List[str]) -> str:
-    """由流名列表构造合约合并流 URL。"""
-    return f"{base_url}/stream?streams={'/'.join(stream_names)}"
+def _build_stream_url(
+    base_url: str, stream_names: List[str], stream_path: str = _DEFAULT_STREAM_PATH
+) -> str:
+    """由流名列表构造合约合并流 URL（默认 /market/stream）。"""
+    path = (stream_path or _DEFAULT_STREAM_PATH).strip()
+    if not path.startswith("/"):
+        path = "/" + path
+    return f"{base_url.rstrip('/')}{path}?streams={'/'.join(stream_names)}"
+
+
+def _is_kline_event(payload) -> bool:
+    """判断合并流消息是否为 kline 事件（含未收盘推送，用于看门狗活性判定）。"""
+    if not isinstance(payload, dict):
+        return False
+    data = payload.get("data")
+    return isinstance(data, dict) and data.get("e") == _KLINE_EVENT
 
 
 def _chunk_streams(symbols: List[str], intervals: List[str], max_per_conn: int) -> List[List[str]]:
@@ -88,15 +107,25 @@ class _Connection:
         self._closed = False
         self._ws = None
         self._session = None
+        self._connected_reported = False
+        self.last_message_at: Optional[float] = None
+
+    async def _report_connected_once(self):
+        """收到首条有效 K 线事件后才上报已连接，避免握手成功即被视为正常。"""
+        if not self._connected_reported:
+            self._connected_reported = True
+            await self.on_state(connected=True)
 
     async def run(self):
         """持续运行本连接：连接→收流→异常退避重连，直到 close()。"""
         while not self._closed:
             try:
-                url = _build_stream_url(self.settings.WS_BASE_URL, self.stream_names)
+                stream_path = getattr(self.settings, "WS_STREAM_PATH", _DEFAULT_STREAM_PATH)
+                url = _build_stream_url(
+                    self.settings.WS_BASE_URL, self.stream_names, stream_path
+                )
                 self._session, self._ws = await self.ws_factory(url, heartbeat=self.settings.WS_HEARTBEAT_SECONDS)
                 self._backoff = float(self.settings.WS_RECONNECT_INITIAL_SECONDS)
-                await self.on_state(connected=True)
                 await self._consume()
             except asyncio.CancelledError:
                 raise
@@ -107,7 +136,9 @@ class _Connection:
                 )
             finally:
                 await self._close_transport()
-                await self.on_state(connected=False)
+                if self._connected_reported:
+                    self._connected_reported = False
+                    await self.on_state(connected=False)
             if self._closed:
                 break
             # 指数退避重连，封顶可配置
@@ -115,15 +146,28 @@ class _Connection:
             self._backoff = min(self._backoff * 2, float(self.settings.WS_RECONNECT_MAX_SECONDS))
             if self._closed:
                 break
-            # 重连成功后触发缺口回填（由外部实现 REST 回填）
+            # 断流/异常后触发缺口回填（按数据库最后可信 K 线自动计算缺口）
             try:
                 await self.gap_backfill(self.stream_names)
             except Exception as exc:
                 logger.warning(f"K 线 WS 重连后缺口回填失败：{type(exc).__name__}: {exc}")
 
     async def _consume(self):
-        """从 WebSocket 持续读取消息并解析入库。"""
-        async for raw in self._ws:
+        """从 WebSocket 持续读取消息并解析入库；看门狗超时抛 ConnectionError。"""
+        message_timeout = float(
+            getattr(self.settings, "WS_MESSAGE_TIMEOUT_SECONDS", _DEFAULT_MESSAGE_TIMEOUT_SECONDS)
+            or _DEFAULT_MESSAGE_TIMEOUT_SECONDS
+        )
+        iterator = self._ws.__aiter__()
+        while True:
+            try:
+                raw = await asyncio.wait_for(iterator.__anext__(), timeout=message_timeout)
+            except asyncio.TimeoutError as exc:
+                raise ConnectionError(
+                    f"WebSocket {message_timeout:.0f}s 未收到任何 K 线消息（疑似静默断流）"
+                ) from exc
+            except StopAsyncIteration:
+                return
             if raw.type == aiohttp.WSMsgType.ERROR:
                 raise ConnectionError("WebSocket 收到 ERROR 帧")
             if raw.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSE):
@@ -134,6 +178,11 @@ class _Connection:
                 payload = json.loads(raw.data)
             except (TypeError, ValueError):
                 continue
+            if not _is_kline_event(payload):
+                continue
+            # 任何 kline 事件（含未收盘推送）都证明流仍在推送
+            self.last_message_at = time.monotonic()
+            await self._report_connected_once()
             kline = parse_kline_stream(payload)
             if kline is not None:
                 await self.on_kline(kline)

@@ -1,6 +1,7 @@
 """K 线数据采集器"""
 
 import asyncio
+import time
 from typing import List, Dict, Optional
 from datetime import datetime, timedelta
 import traceback
@@ -8,13 +9,18 @@ import traceback
 from shared.core.database import DatabaseManager
 from shared.utils.logger import get_logger
 from shared.utils.table_exists import table_exists
-from . import hourly_gap
+from . import freshness, hourly_gap
 from .binance_client import BinanceClient
 from .registry import registry
-from .table_name_guard import build_kline_table_name
+from .table_name_guard import build_kline_table_name, read_non_negative_int
 from models.kline import KlineData
 
 logger = get_logger(__name__)
+
+# 空表首次回填的默认窗口（分钟）与单页条数/最大页数护栏
+_EMPTY_TABLE_BACKFILL_MINUTES = 1000
+_BACKFILL_PAGE_LIMIT = 500
+_BACKFILL_MAX_PAGES = 2000
 
 
 class KlineCollector:
@@ -56,6 +62,7 @@ class KlineCollector:
             "total_collected": 0,
             "total_stored": 0,
             "total_corrected": 0,
+            "total_backfilled": 0,
             "total_errors": 0,
             "last_collect_time": None,
         }
@@ -67,7 +74,7 @@ class KlineCollector:
         start_time: Optional[int] = None,
         end_time: Optional[int] = None,
         limit: int = 500,
-        *, history=None,
+        *, history=None, strict_errors: Optional[bool] = None,
     ) -> List[KlineData]:
         """
         采集单个交易对的 K 线数据
@@ -78,10 +85,12 @@ class KlineCollector:
             start_time: 开始时间（毫秒）
             end_time: 结束时间（毫秒）
             limit: 每次请求数量
+            strict_errors: 单次调用覆盖 strict_errors 行为；None 使用实例默认值
 
         Returns:
             KlineData 列表
         """
+        strict = self.strict_errors if strict_errors is None else strict_errors
         try:
             requested_at_ms = int(datetime.now().timestamp() * 1000)
             raw_data = await self.binance_client.get_klines(
@@ -95,7 +104,7 @@ class KlineCollector:
             # BinanceClient 用 None 表示请求/重试最终失败；空列表才是合法的
             # “该窗口没有数据”。严格补采不能把失败误报成成功空结果。
             if raw_data is None:
-                if self.strict_errors:
+                if strict:
                     raise RuntimeError(
                         f"Binance API 获取 {symbol} {interval} K 线失败"
                     )
@@ -121,7 +130,7 @@ class KlineCollector:
                 except Exception as e:
                     logger.error(f"解析 K 线数据失败：{e}")
                     self.stats["total_errors"] += 1
-                    if self.strict_errors:
+                    if strict:
                         raise
                     continue
 
@@ -136,7 +145,7 @@ class KlineCollector:
         except Exception as e:
             logger.error(f"采集 {symbol} {interval} 失败：{e}")
             self.stats["total_errors"] += 1
-            if self.strict_errors:
+            if strict:
                 raise
             return []
 
@@ -196,6 +205,7 @@ class KlineCollector:
 
         与 store_klines 共用同一批量插入路径，单条走分组批量逻辑，
         已收盘 K 线到达时以最终值幂等修正既有行。
+        入库前校验时间边界与 OHLC/成交量合法性，非法数据直接丢弃不入库。
 
         Args:
             kline: WebSocket 解析出的已收盘 K 线
@@ -203,7 +213,276 @@ class KlineCollector:
         Returns:
             实际新增条数（终值修正计入 total_corrected，不计入返回值）
         """
+        error = freshness.validate_kline(kline)
+        if error:
+            logger.warning(
+                f"丢弃无效 WebSocket K 线：symbol={getattr(kline, 'symbol', None)} "
+                f"interval={getattr(kline, 'interval', None)} "
+                f"open_time={getattr(kline, 'open_time', None)} 原因={error}"
+            )
+            self.stats["total_errors"] += 1
+            return 0
         return await self.store_klines([kline])
+
+    async def latest_kline_row(self, symbol: str, interval: str) -> Optional[Dict]:
+        """读取该表最新一行（UTC naive datetime 原样返回）；表不存在或无数据返回 None。"""
+        table_name = build_kline_table_name(symbol, interval, registry=registry)
+        async with self.db.get_connection() as conn:
+            if not await table_exists(conn, table_name):
+                return None
+            rows = await conn.fetch_all(
+                f"SELECT open_time, close_time, open_price, high_price, low_price, close_price, "
+                f"volume, quote_volume, trade_count, taker_buy_volume, taker_buy_quote_volume "
+                f"FROM {table_name} ORDER BY open_time DESC LIMIT 1",
+                {},
+            )
+            return dict(rows[0]) if rows else None
+
+    @staticmethod
+    def _ms_to_db_datetime(ms: int) -> datetime:
+        """K 线表时间口径：naive UTC（与写入端 UTC 容器一致，不依赖进程时区）。"""
+        return datetime.utcfromtimestamp(ms / 1000)
+
+    async def _verify_gap_rows(
+        self, symbol: str, interval: str, gap_start: int, expected_open: int, step: int
+    ) -> int:
+        """逐行核验回补区间在库内连续、无重复、时间边界与 OHLC 有效；返回行数。"""
+        table_name = build_kline_table_name(symbol, interval, registry=registry)
+        async with self.db.get_connection() as conn:
+            rows = await conn.fetch_all(
+                f"SELECT open_time, close_time, open_price, high_price, low_price, close_price, "
+                f"volume, quote_volume, trade_count, taker_buy_volume, taker_buy_quote_volume "
+                f"FROM {table_name} WHERE open_time >= :lo AND open_time <= :hi ORDER BY open_time",
+                {
+                    "lo": self._ms_to_db_datetime(gap_start),
+                    "hi": self._ms_to_db_datetime(expected_open),
+                },
+            )
+        expected_count = (expected_open - gap_start) // step + 1
+        if len(rows) != expected_count:
+            raise RuntimeError(
+                f"回补后连续性核验失败：期望 {expected_count} 行，实际 {len(rows)} 行"
+            )
+        previous_open = None
+        for raw in rows:
+            row = dict(raw)
+            error = freshness.validate_row(row, interval)
+            if error:
+                raise RuntimeError(f"回补后库内 K 线无效（{error}）：{row.get('open_time')}")
+            open_ms = freshness.utc_ms_from_db(row.get("open_time"))
+            if open_ms is None:
+                raise RuntimeError("回补后库内 K 线开盘时间无法解析")
+            if previous_open is not None and open_ms != previous_open + step:
+                raise RuntimeError(
+                    f"回补后库内 K 线不连续：{previous_open} -> {open_ms}"
+                )
+            previous_open = open_ms
+        if previous_open is not None and previous_open != expected_open:
+            raise RuntimeError(
+                f"回补后最新一根不符：期望 {expected_open}，实际 {previous_open}"
+            )
+        return len(rows)
+
+    async def backfill_gap(
+        self,
+        symbol: str,
+        interval: str,
+        *,
+        now_ms: Optional[int] = None,
+        max_pages: Optional[int] = None,
+        bootstrap_empty: bool = False,
+    ) -> Dict:
+        """按数据库最后一根可信 K 线自动计算并分页回补全部历史缺口。
+
+        仅写库，不触发任何交易信号或回调，避免历史行情重放产生交易信号。
+        回补后逐行核验连续性、重复记录、时间边界与 OHLC 有效性，失败抛异常。
+        bootstrap_empty=False 时，表不存在或表为空会跳过（避免为未采集周期建噪）。
+
+        Returns:
+            dict：gap_bars / pages / fetched / inserted / verified / gap_start / gap_end
+        """
+        from shared.core.config import settings as _settings
+
+        step = freshness.interval_ms(interval)
+        if step is None:
+            raise ValueError(f"不支持的新鲜度/回补周期：{interval}")
+        now_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        expected_open = freshness.expected_latest_open_ms(interval, now_ms)
+
+        latest = await self.latest_kline_row(symbol, interval)
+        if latest is not None:
+            error = freshness.validate_row(latest, interval)
+            if error:
+                raise RuntimeError(
+                    f"最后一根 K 线不可信（{error}）：{latest.get('open_time')}，拒绝以错误基准回补"
+                )
+            last_open = freshness.utc_ms_from_db(latest.get("open_time"))
+            if last_open is None:
+                raise RuntimeError("最后一根 K 线开盘时间无法解析")
+            gap_start = last_open + step
+        else:
+            if not bootstrap_empty:
+                return {
+                    "gap_bars": 0,
+                    "pages": 0,
+                    "fetched": 0,
+                    "inserted": 0,
+                    "verified": True,
+                    "skipped": "empty_or_missing_table",
+                    "gap_start": expected_open,
+                    "gap_end": expected_open,
+                }
+            minutes = read_non_negative_int(
+                getattr(_settings, "MIN_INITIAL_COLLECT_MINUTES", None),
+                _EMPTY_TABLE_BACKFILL_MINUTES,
+            ) or _EMPTY_TABLE_BACKFILL_MINUTES
+            if interval == "1d":
+                minutes = max(minutes, 43200)
+            bars = max(1, minutes * 60_000 // step)
+            gap_start = expected_open - (bars - 1) * step
+
+        if latest is not None and gap_start > expected_open:
+            return {
+                "gap_bars": 0,
+                "pages": 0,
+                "fetched": 0,
+                "inserted": 0,
+                "verified": True,
+                "gap_start": gap_start,
+                "gap_end": expected_open,
+            }
+
+        gap_bars = (expected_open - gap_start) // step + 1
+        page_limit = read_non_negative_int(
+            getattr(_settings, "KLINE_BACKFILL_MAX_PAGES", None), _BACKFILL_MAX_PAGES
+        ) or _BACKFILL_MAX_PAGES
+        if max_pages is not None:
+            page_limit = max(1, int(max_pages))
+        expected_end_ms = expected_open + step - 1
+
+        cursor = gap_start
+        pages = 0
+        fetched = 0
+        inserted = 0
+        seen: Dict[int, tuple] = {}
+        while cursor <= expected_open:
+            if pages >= page_limit:
+                raise RuntimeError(
+                    f"分页回补超过最大页数 {page_limit}，仍未补齐到 {expected_open}"
+                )
+            page = await self.collect_klines(
+                symbol,
+                interval,
+                start_time=cursor,
+                end_time=expected_end_ms,
+                limit=_BACKFILL_PAGE_LIMIT,
+                strict_errors=True,
+            )
+            pages += 1
+            if not page:
+                raise RuntimeError(
+                    f"回补窗口无数据：{symbol} {interval} {cursor}..{expected_open}"
+                )
+            page.sort(key=lambda item: item.open_time)
+            normalized: List[KlineData] = []
+            for kline in page:
+                if kline.symbol != symbol or kline.interval != interval:
+                    raise RuntimeError(
+                        f"回补返回交易对/周期不符：{kline.symbol}/{kline.interval}"
+                    )
+                if kline.open_time < cursor or kline.open_time > expected_open:
+                    raise RuntimeError(
+                        f"回补返回越界 K 线：{kline.open_time}（窗口 {cursor}..{expected_open}）"
+                    )
+                error = freshness.validate_kline(kline)
+                if error:
+                    raise RuntimeError(
+                        f"回补 K 线无效（{error}）：{kline.open_time}"
+                    )
+                signature = (
+                    kline.close_time, str(kline.open_price), str(kline.high_price),
+                    str(kline.low_price), str(kline.close_price), str(kline.volume),
+                    str(kline.quote_volume), kline.trade_count,
+                )
+                if kline.open_time in seen:
+                    if seen[kline.open_time] != signature:
+                        raise RuntimeError(
+                            f"回补返回重复且内容不一致的 K 线：{kline.open_time}"
+                        )
+                    continue
+                seen[kline.open_time] = signature
+                normalized.append(kline)
+            if not normalized:
+                raise RuntimeError(f"回补分页无新增数据：{symbol} {interval} {cursor}")
+            expected_cursor = cursor
+            for kline in normalized:
+                if kline.open_time != expected_cursor:
+                    raise RuntimeError(
+                        f"回补 K 线不连续：期望 {expected_cursor}，实际 {kline.open_time}"
+                    )
+                expected_cursor += step
+            fetched += len(normalized)
+            stored = await self.store_klines(normalized, fail_on_error=True)
+            inserted += stored
+            self.stats["total_backfilled"] = self.stats.get("total_backfilled", 0) + stored
+            cursor = normalized[-1].open_time + step
+
+        verified_rows = await self._verify_gap_rows(
+            symbol, interval, gap_start, expected_open, step
+        )
+        logger.info(
+            f"历史缺口回补完成（仅写库，不触发交易信号）：{symbol} {interval} "
+            f"缺口 {gap_bars} 根，分页 {pages}，新增 {inserted}，核验 {verified_rows} 行"
+        )
+        return {
+            "gap_bars": gap_bars,
+            "pages": pages,
+            "fetched": fetched,
+            "inserted": inserted,
+            "verified": True,
+            "gap_start": gap_start,
+            "gap_end": expected_open,
+        }
+
+    async def reconcile_all(self, pairs: Optional[List] = None) -> Dict:
+        """对给定 (symbol, interval) 集合逐一执行缺口对账与回补（不触发交易信号）。"""
+        targets = list(pairs) if pairs is not None else [
+            (symbol, interval)
+            for symbol in self.symbols
+            for interval in self.intervals
+        ]
+        summary = {
+            "checked": 0,
+            "backfilled": 0,
+            "filled_bars": 0,
+            "failed": 0,
+            "failures": [],
+        }
+        for symbol, interval in targets:
+            summary["checked"] += 1
+            try:
+                result = await self.backfill_gap(symbol, interval)
+                if result.get("gap_bars", 0) > 0:
+                    summary["backfilled"] += 1
+                    summary["filled_bars"] += int(result.get("inserted", 0))
+            except Exception as exc:  # noqa: BLE001 - 单个标的失败不阻断其他标的对账
+                summary["failed"] += 1
+                detail = f"{symbol} {interval}: {type(exc).__name__}: {exc}"
+                summary["failures"].append(detail)
+                logger.warning(f"K 线缺口对账失败：{detail}")
+            # 平滑 REST 突发，保护共享 egress 预算与交易所权重
+            await asyncio.sleep(0.05)
+        if summary["failures"]:
+            logger.warning(
+                f"K 线缺口对账存在失败：{summary['failed']}/{summary['checked']}，"
+                f"示例：{summary['failures'][:3]}"
+            )
+        else:
+            logger.info(
+                f"K 线缺口对账完成：检查 {summary['checked']} 组，"
+                f"回补 {summary['backfilled']} 组，共新增 {summary['filled_bars']} 根"
+            )
+        return summary
 
     async def _batch_insert(
         self, table_name: str, data_list: List[Dict]

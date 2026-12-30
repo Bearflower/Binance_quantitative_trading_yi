@@ -40,9 +40,9 @@ RUN mkdir -p /app/logs
 # 暴露端口
 EXPOSE 8000
 
-# 健康检查
+# 健康检查：必须 HTTP 200 且 body.status == healthy（过期行情由 /health 返回 503）
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD python -c "import requests; requests.get('http://localhost:8000/api/v1/health', timeout=5)" || exit 1
+    CMD python -c "import requests, sys; r = requests.get('http://localhost:8000/api/v1/health', timeout=5); sys.exit(0 if r.status_code == 200 and r.json().get('status') == 'healthy' else 1)" || exit 1
 
 # 启动命令
 CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000"]

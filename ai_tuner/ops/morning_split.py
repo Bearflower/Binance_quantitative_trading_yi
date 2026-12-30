@@ -287,6 +287,78 @@ def risk_gaps(risk):
     return total, approved, total - approved
 
 
+KLINE_SYMBOLS = ('BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'SOLUSDT', 'XRPUSDT')
+KLINE_INTERVALS = ('15m', '1h', '4h')
+KLINE_INTERVAL_MS = {'15m': 900000, '1h': 3600000, '4h': 14400000}
+
+
+def kline_freshness_sql():
+    """构造只读 SQL：返回核心标的×周期最新已收盘 K 线开盘时间（UTC 毫秒）。"""
+    parts = []
+    for symbol in KLINE_SYMBOLS:
+        for interval in KLINE_INTERVALS:
+            table = f'btc_eth.kline_{symbol.lower()}_{interval}'
+            parts.append(
+                f"SELECT '{symbol}' AS symbol, '{interval}' AS interval, "
+                f"(SELECT floor(extract(epoch from (max(open_time) AT TIME ZONE 'UTC'))*1000)::bigint "
+                f"FROM {table}) AS last_open_ms"
+            )
+    return (
+        "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
+        "SET LOCAL statement_timeout='6s';\n"
+        "SELECT json_build_object("
+        "'now_ms', floor(extract(epoch from clock_timestamp())*1000)::bigint, "
+        "'tables', (SELECT coalesce(json_agg(x), '[]'::json) FROM ("
+        + ' UNION ALL '.join(parts)
+        + ") x));\nROLLBACK;"
+    )
+
+
+def assess_kline_freshness(now_ms, rows):
+    """按最新已收盘 K 线评估核心行情新鲜度，返回 (ok, 文本)。"""
+    if not isinstance(rows, list):
+        return False, 'K 线行情新鲜度证据格式无效'
+    by_pair = {}
+    for item in rows:
+        if isinstance(item, dict) and item.get('symbol') and item.get('interval'):
+            try:
+                value = item.get('last_open_ms')
+                by_pair[(item['symbol'], item['interval'])] = None if value is None else int(value)
+            except (TypeError, ValueError):
+                continue
+    issues = []
+    total = 0
+    for symbol in KLINE_SYMBOLS:
+        for interval in KLINE_INTERVALS:
+            total += 1
+            step = KLINE_INTERVAL_MS[interval]
+            expected = int(now_ms) // step * step - step
+            latest = by_pair.get((symbol, interval))
+            if latest is None or latest % step != 0 or latest > expected:
+                issues.append(f'{symbol} {interval} 缺失或时间边界异常')
+            elif latest != expected:
+                issues.append(f'{symbol} {interval} 落后 {(expected - latest) // step} 根')
+    if not issues:
+        return True, (f'K 线行情新鲜：{total} 个核心标的×周期（15m/1h/4h）均包含最新已收盘 K 线。')
+    examples = '；'.join(issues[:5])
+    more = f' 等共 {len(issues)} 项' if len(issues) > 5 else ''
+    return False, f'K 线行情过期或缺失：{examples}{more}（>0 表示实时行情已停止更新）。'
+
+
+def kline_freshness():
+    """通过只读查询核验核心 K 线新鲜度；查询失败返回明确异常文本。"""
+    try:
+        cmd = ['docker', 'exec', '-i', 'trading_system-postgres', 'sh', '-c',
+               'psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+        result = subprocess.run(cmd, input=kline_freshness_sql(), text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=20, check=True)
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        return assess_kline_freshness(payload['now_ms'], payload['tables'])
+    except Exception as err:  # noqa: BLE001 - 巡检需要转为可读失败项而非中断
+        return False, f'K 线行情新鲜度查询失败：{type(err).__name__}'
+
+
 GRID_CUSTODY_STATE_DIR = Path('/root/trading_system/data/grid/.field122')
 GRID_CUSTODY_LOCK_PATH = Path('/root/trading_system/data/grid/grid_execution.lock')
 GRID_CUSTODY_RUN_DIR = Path('/run/grid-custody122')
@@ -419,6 +491,11 @@ def collect():
         data['grid_custody'] = (text, not ok)
     except Exception as err:
         print('read failure', 'grid_custody', type(err).__name__, file=sys.stderr)
+    try:
+        ok, text = kline_freshness()
+        data['kline_freshness'] = (text, not ok)
+    except Exception as err:
+        print('read failure', 'kline_freshness', type(err).__name__, file=sys.stderr)
     return data
 
 def policy(plan,policies,now):
@@ -506,6 +583,7 @@ def trading(entries,now,data):
         add(label,'\n'.join(lines),warn)
     grid_text,grid_warn=data.get('grid_custody',('网格留守证据缺失，待核查',True))
     add('网格实盘与检查点','网格交易已停用，当前仅留守监控。\n'+grid_text,grid_warn)
+    add('K 线行情完整性',*data.get('kline_freshness',('K 线行情新鲜度证据缺失，待核查',True)))
     add('成交与收入采集',*data.get('facts',unknown))
     try:
         capital=policy(plan,policies,now)
@@ -517,7 +595,7 @@ def trading(entries,now,data):
     msg=[f'【交易系统每日巡检汇总】{now:%Y-%m-%d %H:%M} 北京时间',
          '核心待核查项 '+(alerts or '未发现异常'),'统计来自本地交易账本，保护单覆盖需另行核验。']
     for i,(label,body,warn) in enumerate(sections,1):
-        msg.append(f"\n\n━━━━━━━━━━ {i}/8 {label} {'⚠' if warn else ''}\n{body}")
+        msg.append(f"\n\n━━━━━━━━━━ {i}/{len(sections)} {label} {'⚠' if warn else ''}\n{body}")
     msg.append('\n\n━━━━━━━━━━ 研究附录（不参与实盘放行）')
     msg.append('MCTPS 方向研究\n'+(shadow or '未取得独立影子明细'))
     for key in ('btc_xau','xau'):
@@ -604,6 +682,10 @@ if __name__=='__main__':
         raise SystemExit(0)
     if sys.argv[1:]==['grid-custody'] and os.environ.get('TRADING_PORTFOLIO')=='four-v1':
         ok,text=grid_custody()
+        print('OK' if ok else 'ERROR',text.replace('\t',' ').replace('\n',' '),sep='\t')
+        raise SystemExit(0)
+    if sys.argv[1:]==['kline-freshness'] and os.environ.get('TRADING_PORTFOLIO')=='four-v1':
+        ok,text=kline_freshness()
         print('OK' if ok else 'ERROR',text.replace('\t',' ').replace('\n',' '),sep='\t')
         raise SystemExit(0)
     if sys.argv[1:]!=['host'] or os.environ.get('TRADING_PORTFOLIO')!='four-v1':

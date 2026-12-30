@@ -19,12 +19,19 @@ logger = get_logger(__name__)
 # 与 settings.WS_SAMPLE_VALIDATE_MINUTES 默认值保持一致，集中管理避免魔法数字
 _WS_SAMPLE_VALIDATE_MINUTES_DEFAULT = 5
 _WS_SAMPLE_RECENT_WINDOW_MINUTES = 2
+# WebSocket 模式定期缺口对账周期默认值（分钟），与 settings.WS_RECONCILE_MINUTES 默认一致
+_WS_RECONCILE_MINUTES_DEFAULT = 5
 
 
 class TaskScheduler:
     """定时任务调度器"""
 
-    def __init__(self, collector: KlineCollector, collection_mode: str = "rest"):
+    def __init__(
+        self,
+        collector: KlineCollector,
+        collection_mode: str = "rest",
+        reconcile_pairs: Optional[List] = None,
+    ):
         """
         初始化调度器
 
@@ -32,9 +39,12 @@ class TaskScheduler:
             collector: K 线采集器
             collection_mode: 采集模式（websocket / rest）；websocket 模式下
                 start() 只保留注册表刷新/校验与定期抽样校验，不触发 REST 高频回填
+            reconcile_pairs: WebSocket 模式定期缺口对账的 (symbol, interval) 列表；
+                None 时使用 collector.symbols × collector.intervals
         """
         self.collector = collector
         self.collection_mode = normalize_collection_mode(collection_mode)
+        self.reconcile_pairs = list(reconcile_pairs) if reconcile_pairs is not None else None
         self.scheduler = AsyncIOScheduler()
         self.tasks = {}
 
@@ -246,6 +256,18 @@ class TaskScheduler:
                 )
                 logger.info(f"🧪 已添加 WebSocket 抽样校验任务（每 {sample_minutes} 分钟）")
 
+            # WebSocket 模式：定期按数据库最后可信 K 线对账补齐缺口（仅写库，不触发交易信号）
+            reconcile_minutes = self._reconcile_minutes()
+            if reconcile_minutes > 0:
+                self.scheduler.add_job(
+                    self._reconcile_gaps,
+                    trigger='interval',
+                    minutes=reconcile_minutes,
+                    id='ws_gap_reconcile',
+                    name='WS Gap Reconcile',
+                )
+                logger.info(f"🧩 已添加 WebSocket 缺口对账任务（每 {reconcile_minutes} 分钟）")
+
         self.scheduler.start()
         logger.info("✅ 定时任务调度器已启动")
 
@@ -337,6 +359,22 @@ class TaskScheduler:
             getattr(_settings, "WS_SAMPLE_VALIDATE_MINUTES", None),
             _WS_SAMPLE_VALIDATE_MINUTES_DEFAULT,
         )
+
+    def _reconcile_minutes(self) -> int:
+        """读取 WebSocket 模式定期缺口对账周期（分钟）；缺失/非法回退命名常量默认值"""
+        from shared.core.config import settings as _settings
+
+        return read_non_negative_int(
+            getattr(_settings, "WS_RECONCILE_MINUTES", None),
+            _WS_RECONCILE_MINUTES_DEFAULT,
+        )
+
+    async def _reconcile_gaps(self):
+        """定期按数据库最后可信 K 线对账补齐缺口；仅写库，不触发任何交易信号。"""
+        try:
+            await self.collector.reconcile_all(self.reconcile_pairs)
+        except Exception as e:
+            logger.warning(f"WS 缺口对账任务失败：{e}")
 
     async def _sample_validate_recent(self):
         """WebSocket 模式定期抽样校验：每品种×周期用 REST 取最近已收盘 K 线，

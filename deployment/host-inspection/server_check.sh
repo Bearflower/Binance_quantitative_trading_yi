@@ -1019,6 +1019,16 @@ main() {
         else
             record_result ERROR "网格留守联合核验执行失败"
         fi
+        if details=$(python3 "$SCRIPT_DIR/morning_split.py" kline-freshness) && [[ -n "$details" ]]; then
+            while IFS=$'\t' read -r level message; do
+                case "$level" in
+                    OK|WARN|ERROR) record_result "$level" "$message" ;;
+                    *) record_result ERROR "无法识别的 K 线行情新鲜度结果" ;;
+                esac
+            done <<< "$details"
+        else
+            record_result ERROR "K 线行情新鲜度检查执行失败"
+        fi
         if details=$(python3 "$SCRIPT_DIR/morning_split.py" host) && [[ -n "$details" ]]; then
             while IFS=$'\t' read -r level message; do
                 case "$level" in

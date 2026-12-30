@@ -24,7 +24,7 @@ AI_SOURCES = {
     "hrs_acceptance": "24e96d7bef760fd778b8a033ba022e484101852c64b42d45f31789cfe7facd4c",
     "hrs_observation": "e7a61417c19f1a8c4e9ff4730b1557ba4553af3a8be3edf11661f3d413966a40",
     "log_retention_check": "fee07a7a12482ce3333674b5ab06f11f867a30d1fd4eccc99508e4b00ed0c186",
-    "morning_split": "60b89026adc2480c04669d6fe67c8e25a54f245a3633dda9631480e6c1ea3f2f",
+    "morning_split": "c05766aeebed069336aa71565e88952e6dca29d3dc511eecde1b7e27712b16c8",
     "mtpcs_entry_probe": "535a0f79afa33fcb848cec5efabe4dde84a581bb82ef90c73e202d6ad3db0baf",
     "mtpcs_observation": "adc25ac3db3d3686d0657cf78e9e558d87423ee11eb5cbb97e479209b2abca60",
     "mtpcs_order_archive": "718a33c4cf727508b36fb380d14ce08b8e4deb547efc107157116f951e58511d",

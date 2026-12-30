@@ -2,6 +2,7 @@
 
 import time
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
 from typing import Optional
 from datetime import datetime, timezone
 
@@ -11,6 +12,7 @@ from shared.core.database import Database
 from shared.utils.table_exists import table_exists
 from core.binance_client import BinanceClient
 from core.collector import KlineCollector
+from core import freshness
 from core.indicator import TechnicalIndicatorCalculator
 from core.registry import registry
 from core.table_name_guard import (
@@ -51,10 +53,136 @@ def init_kline_stream(stream):
     kline_stream = stream
 
 
+# 健康检查默认覆盖的核心标的/周期（配置缺失或非法时回退）
+_HEALTH_SYMBOLS_DEFAULT = ("BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT")
+_HEALTH_INTERVALS_DEFAULT = ("15m", "1h", "4h")
+
+
+def _csv_config(raw, default) -> tuple:
+    """稳健解析逗号分隔配置：仅接受真实字符串/序列，其余（含 MagicMock）回退默认值。"""
+    if isinstance(raw, str):
+        items = tuple(item.strip() for item in raw.split(",") if item.strip())
+        return items or tuple(default)
+    if isinstance(raw, (list, tuple)):
+        items = tuple(str(item).strip() for item in raw if str(item).strip())
+        return items or tuple(default)
+    return tuple(default)
+
+
+def _max_lag_bars() -> int:
+    """读取允许落后的最新已收盘 K 线根数；缺失/非法回退 0（必须包含最新一根）。"""
+    return read_non_negative_int(
+        getattr(settings, "KLINE_FRESHNESS_MAX_LAG_BARS", None), 0
+    )
+
+
+async def _table_freshness(
+    conn, symbol: str, interval: str, now_ms: int, max_lag_bars: int
+) -> dict:
+    """读取单表最新一根 K 线并评估新鲜度（含行合法性校验）。"""
+    item = {
+        "symbol": symbol,
+        "interval": interval,
+        "fresh": False,
+        "latest_open_time": None,
+        "expected_open_time": None,
+        "lag_bars": None,
+        "reason": "",
+    }
+    try:
+        table_name = await build_readable_table_name(
+            symbol,
+            interval,
+            table_exists=_make_table_exists_checker(conn),
+            registry=registry,
+        )
+    except SymbolNotCollectedError:
+        item["reason"] = "table_missing"
+        return item
+    except Exception as e:  # noqa: BLE001 - 健康检查需要把不可用原因显式上报
+        item["reason"] = f"table_unavailable:{type(e).__name__}"
+        return item
+    rows = await conn.fetch_all(
+        f"SELECT * FROM {table_name} ORDER BY open_time DESC LIMIT 1", {}
+    )
+    if not rows:
+        item["reason"] = "no_kline"
+        return item
+    row = dict(rows[0])
+    latest_ms = freshness.utc_ms_from_db(row.get("open_time"))
+    assessment = freshness.assess(interval, latest_ms, now_ms, max_lag_bars)
+    item.update(assessment)
+    row_error = freshness.validate_row(row, interval)
+    if row_error:
+        item["fresh"] = False
+        item["reason"] = f"invalid_row:{row_error}"
+    return item
+
+
 @router.get("/health")
 async def health_check():
-    """健康检查"""
-    return {"status": "healthy", "timestamp": datetime.now()}
+    """健康检查：除进程存活外，验证核心标的/周期的最新已收盘 K 线真实新鲜。
+
+    存在过期/无效行情时返回 503 + stale 明细，避免「昨天行情仍显示 healthy」。
+    """
+    now_ms = int(time.time() * 1000)
+    symbols = _csv_config(
+        getattr(settings, "HEALTH_FRESHNESS_SYMBOLS", None), _HEALTH_SYMBOLS_DEFAULT
+    )
+    intervals = _csv_config(
+        getattr(settings, "HEALTH_FRESHNESS_INTERVALS", None), _HEALTH_INTERVALS_DEFAULT
+    )
+    max_lag_bars = _max_lag_bars()
+    if not db:
+        return JSONResponse(
+            status_code=503,
+            content={"status": "unhealthy", "reason": "database_not_initialized"},
+        )
+    items = []
+    try:
+        async with db.get_connection() as conn:
+            for symbol in symbols:
+                for interval in intervals:
+                    items.append(
+                        await _table_freshness(conn, symbol, interval, now_ms, max_lag_bars)
+                    )
+    except Exception as e:  # noqa: BLE001 - 新鲜度查询异常即 fail-closed
+        logger.error(f"K 线新鲜度健康检查失败：{type(e).__name__}: {e}")
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unhealthy",
+                "reason": "freshness_check_failed",
+                "message": f"{type(e).__name__}: {e}",
+                "timestamp": datetime.now().isoformat(),
+            },
+        )
+    stale = [item for item in items if not item["fresh"]]
+    if stale:
+        logger.warning(
+            f"K 线新鲜度检查未通过：{len(stale)}/{len(items)} 过期或缺失，"
+            f"示例：{[(i['symbol'], i['interval'], i['reason'], i['lag_bars']) for i in stale[:5]]}"
+        )
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unhealthy",
+                "reason": "kline_stale",
+                "checked": len(items),
+                "stale": stale[:20],
+                "timestamp": datetime.now().isoformat(),
+            },
+        )
+    return {
+        "status": "healthy",
+        "timestamp": datetime.now(),
+        "freshness": {
+            "checked": len(items),
+            "max_lag_bars": max_lag_bars,
+            "symbols": list(symbols),
+            "intervals": list(intervals),
+        },
+    }
 
 
 async def _table_exists(conn, table_name: str) -> bool:
@@ -195,6 +323,9 @@ async def get_latest_klines(
     interval: str = Query(..., description="时间间隔，如 1h"),
     limit: int = Query(10, ge=1, le=100, description="获取数量"),
     closed_before_ms: Optional[int] = None,
+    allow_stale: bool = Query(
+        False, description="是否允许返回已过期的行情（默认否；过期返回 503 并带 freshness 明细）"
+    ),
 ):
     """
     获取最新 K 线数据
@@ -241,6 +372,40 @@ async def get_latest_klines(
 
             if not rows:
                 return {**response, "code": 0, "message": "无数据", "data": []}
+
+            if closed_before_ms is None:
+                latest_row = dict(rows[0])
+                latest_open_ms = freshness.utc_ms_from_db(latest_row.get("open_time"))
+                assessment = freshness.assess(
+                    interval, latest_open_ms, int(time.time() * 1000), _max_lag_bars()
+                )
+                row_error = freshness.validate_row(latest_row, interval)
+                if row_error:
+                    assessment["fresh"] = False
+                    assessment["reason"] = f"invalid_row:{row_error}"
+                assessment["latest_close_time"] = freshness.utc_ms_from_db(
+                    latest_row.get("close_time")
+                )
+                response["fresh"] = assessment["fresh"]
+                response["freshness"] = assessment
+                if not assessment["fresh"] and not allow_stale:
+                    logger.warning(
+                        f"K 线行情过期拒绝返回：{symbol} {interval} "
+                        f"latest={latest_open_ms} expected={assessment['expected_open_time']} "
+                        f"lag_bars={assessment['lag_bars']} reason={assessment['reason']}"
+                    )
+                    return JSONResponse(
+                        status_code=503,
+                        content={
+                            "code": 503,
+                            "message": (
+                                f"K线行情已过期：{symbol} {interval} "
+                                f"（{assessment['reason']}，落后 {assessment['lag_bars']} 根）"
+                            ),
+                            "freshness": assessment,
+                            "data": [],
+                        },
+                    )
 
             def millis(value):
                 if closed_before_ms is not None and value.tzinfo is None:
@@ -303,6 +468,9 @@ async def get_indicators(
     symbol: str = Query(..., description="交易对"),
     interval: str = Query(..., description="时间间隔"),
     period: int = Query(100, ge=10, le=500, description="计算周期"),
+    allow_stale: bool = Query(
+        False, description="是否允许返回已过期的行情指标（默认否；过期返回 503）"
+    ),
 ):
     """
     获取技术指标
@@ -339,6 +507,37 @@ async def get_indicators(
             if not rows:
                 return {"code": 0, "message": "无数据", "data": None}
 
+            latest_row = dict(rows[0])
+            latest_open_ms = freshness.utc_ms_from_db(latest_row.get("open_time"))
+            assessment = freshness.assess(
+                interval, latest_open_ms, int(time.time() * 1000), _max_lag_bars()
+            )
+            row_error = freshness.validate_row(latest_row, interval)
+            if row_error:
+                assessment["fresh"] = False
+                assessment["reason"] = f"invalid_row:{row_error}"
+            assessment["latest_close_time"] = freshness.utc_ms_from_db(
+                latest_row.get("close_time")
+            )
+            if not assessment["fresh"] and not allow_stale:
+                logger.warning(
+                    f"K 线指标行情过期拒绝返回：{symbol} {interval} "
+                    f"latest={latest_open_ms} lag_bars={assessment['lag_bars']} "
+                    f"reason={assessment['reason']}"
+                )
+                return JSONResponse(
+                    status_code=503,
+                    content={
+                        "code": 503,
+                        "message": (
+                            f"K线行情已过期：{symbol} {interval} "
+                            f"（{assessment['reason']}，落后 {assessment['lag_bars']} 根）"
+                        ),
+                        "freshness": assessment,
+                        "data": None,
+                    },
+                )
+
             # 转换为 KlineData 对象
             klines = []
             for row in reversed(rows):  # 按时间正序
@@ -371,7 +570,13 @@ async def get_indicators(
                     "data": None,
                 }
 
-            return {"code": 0, "message": "success", "data": indicators}
+            return {
+                "code": 0,
+                "message": "success",
+                "fresh": assessment["fresh"],
+                "freshness": assessment,
+                "data": indicators,
+            }
 
     except HTTPException:
         # 格式非法（注入风险）→ 400，原样上抛（不再按 detail 文案区分）

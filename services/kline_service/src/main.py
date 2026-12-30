@@ -140,10 +140,10 @@ async def _verify_database_identity():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
-    global binance_client, collector, scheduler
+    global binance_client, collector, scheduler, kline_stream
 
     startup_lock = None
-    binance_client = collector = scheduler = None
+    binance_client = collector = scheduler = kline_stream = None
     try:
         # 启动时
         logger.info("K 线数据服务启动中...")
@@ -220,48 +220,77 @@ async def lifespan(app: FastAPI):
         try:
             # 采集模式：websocket（默认，实时流 + 定期抽样校验）或 rest（定时轮询）
             collection_mode = normalize_collection_mode(settings.KLINE_COLLECTION_MODE)
-            scheduler = TaskScheduler(collector, collection_mode=collection_mode)
+            stream_symbols = list(fixed_symbols)
+            stream_intervals = set(collect_intervals)
+            reconcile_pair_set = {
+                (symbol, interval)
+                for symbol in fixed_symbols
+                for interval in collect_intervals
+            }
+            if collection_mode == "websocket":
+                for config in registry.get_active_symbols():
+                    if config.symbol not in stream_symbols:
+                        stream_symbols.append(config.symbol)
+                    stream_intervals.update(config.intervals)
+                    for interval in config.intervals:
+                        reconcile_pair_set.add((config.symbol, interval))
+            stream_intervals = sorted(stream_intervals)
+            reconcile_pairs = (
+                sorted(reconcile_pair_set) if collection_mode == "websocket" else None
+            )
+            scheduler = TaskScheduler(
+                collector,
+                collection_mode=collection_mode,
+                reconcile_pairs=reconcile_pairs,
+            )
 
             if collection_mode == "websocket":
-                # WebSocket 模式：定时任务只保留注册表刷新/校验与定期抽样校验，
+                # WebSocket 模式：定时任务只保留注册表刷新/校验、定期抽样校验与缺口对账，
                 # 不启动 REST 高频轮询；收盘 K 线由 KlineStream 实时入库。
                 logger.info("采集模式：websocket（实时流采集，REST 仅用于回填与抽样校验）")
                 # 启动调度器（内部会装载刷新/校验任务与注册表）；_trigger_initial_collection
                 # 在 WebSocket 模式下由 start() 内的首次采集承担启动回填。
                 scheduler.start()
 
-                # 启动 K 线实时流：订阅固定标的 + 已注册标的的全部周期
-                stream_symbols = list(fixed_symbols)
-                registered = registry.get_active_symbols()
-                stream_intervals = set(collect_intervals)
-                for config in registered:
-                    if config.symbol not in stream_symbols:
-                        stream_symbols.append(config.symbol)
-                    stream_intervals.update(config.intervals)
-
                 async def _on_kline(kline):
                     await collector.store_kline_stream(kline)
 
                 async def _gap_backfill(stream_names):
-                    # 重连后缺口回填：按订阅名反解 symbol/interval 走 REST 回填最近窗口
+                    # 断流/重连后缺口回填：按数据库最后一根可信 K 线自动计算缺口并分页补齐
                     for name in stream_names:
                         sym_part, _, rest = name.partition("@kline_")
                         try:
-                            await collector.collect_recent(
-                                sym_part.upper(), rest, minutes=settings.WS_GAP_BACKFILL_MINUTES
-                            )
+                            result = await collector.backfill_gap(sym_part.upper(), rest)
+                            if result.get("gap_bars", 0) > 0:
+                                logger.info(
+                                    f"WS 缺口回填完成：{name} 缺口 {result['gap_bars']} 根，"
+                                    f"新增 {result['inserted']} 根（仅写库，不触发交易信号）"
+                                )
                         except Exception as e:
-                            logger.warning(f"WS 缺口回填失败：{name} - {e}")
+                            logger.warning(f"WS 缺口回填失败：{name} - {type(e).__name__}: {e}")
 
                 kline_stream = KlineStream(
                     symbols=stream_symbols,
-                    intervals=sorted(stream_intervals),
+                    intervals=stream_intervals,
                     on_kline=_on_kline,
                     settings=settings,
                     gap_backfill=_gap_backfill,
                 )
                 asyncio.create_task(kline_stream.run())
-                logger.info(f"K 线 WebSocket 实时流已启动（{len(stream_symbols)} 个标的）")
+                logger.info(
+                    f"K 线 WebSocket 实时流已启动（{len(stream_symbols)} 个标的 × "
+                    f"{len(stream_intervals)} 个周期）"
+                )
+
+                # 启动全量缺口对账：按数据库最后一根可信 K 线补齐停机/断流期间缺失行情
+                # 仅写库，不触发历史交易信号重放。
+                async def _startup_reconcile():
+                    try:
+                        await collector.reconcile_all(reconcile_pairs)
+                    except Exception as e:  # noqa: BLE001 - 对账失败不阻断服务，定时任务与健康检查兜底
+                        logger.warning(f"启动 K 线缺口对账失败：{type(e).__name__}: {e}")
+
+                asyncio.create_task(_startup_reconcile())
             else:
                 # REST 模式（默认既有行为）：定时轮询采集
                 # 添加固定标的的定时任务

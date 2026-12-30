@@ -42,6 +42,7 @@ _MODULE_KEYS = (
     "shared.utils",
     "shared.utils.logger",
     "shared.core",
+    "shared.core.config",
     "shared.core.database",
     "shared.utils.table_exists",
     "models",
@@ -49,6 +50,8 @@ _MODULE_KEYS = (
     "core",
     "core.ws_stream",
     "core.collector",
+    "core.freshness",
+    "core.hourly_gap",
     "core.scheduler",
     "core.table_name_guard",
     "core.registry",
@@ -100,10 +103,21 @@ def _install_stubs():
     if "models.kline" not in sys.modules:
         _load_module("models.kline", _SERVICE_ROOT / "models" / "kline.py")
 
-    # 3) 注册 core 包（相对导入需要）
+    # 3) 注册 core 包（相对导入需要，指向真实 core 目录以支持 collector/freshness/hourly_gap）
     core_pkg = types.ModuleType("core")
-    core_pkg.__path__ = []
-    sys.modules.setdefault("core", core_pkg)
+    core_pkg.__path__ = [str(_SERVICE_ROOT / "core")]
+    sys.modules["core"] = core_pkg
+
+    # 3.1) collector/scheduler 顶层依赖的最小 shared 桩（避免依赖用例执行顺序）
+    shared_core = sys.modules.get("shared.core")
+    if shared_core is None:
+        shared_core = types.ModuleType("shared.core")
+        sys.modules["shared.core"] = shared_core
+    if "shared.core.database" not in sys.modules:
+        db_mod = types.ModuleType("shared.core.database")
+        db_mod.DatabaseManager = type("DatabaseManager", (), {})
+        db_mod.Database = object
+        sys.modules["shared.core.database"] = db_mod
 
 
 # ===== 模块导入期：注入替身并加载被测模块 =====
@@ -123,10 +137,19 @@ _restore_modules()
 
 @pytest.fixture(autouse=True, scope="module")
 def _isolate_sys_modules():
-    """模块级 autouse fixture：测试执行期间重新注入替身，结束后还原。"""
+    """模块级 autouse fixture：测试执行期间重新注入替身，结束后还原。
+
+    在 fixture 执行时重新快照（此时全部测试模块已收集完成），避免导入期快照
+    误删其他测试模块在收集阶段已导入的真实模块（如 core.collector）。
+    """
+    snapshot = {k: sys.modules.get(k, _SENTINEL) for k in _MODULE_KEYS}
     _install_stubs()
     yield
-    _restore_modules()
+    for k, original in snapshot.items():
+        if original is _SENTINEL:
+            sys.modules.pop(k, None)
+        else:
+            sys.modules[k] = original
 
 
 # ---------- 测试设置：构造一个轻量 settings 桩 ----------
@@ -134,12 +157,15 @@ def _isolate_sys_modules():
 def _make_settings(**overrides):
     defaults = dict(
         WS_BASE_URL="wss://fstream.binance.com",
+        WS_STREAM_PATH="/market/stream",
         WS_HEARTBEAT_SECONDS=30,
+        WS_MESSAGE_TIMEOUT_SECONDS=60.0,
         WS_RECONNECT_INITIAL_SECONDS=1.0,
         WS_RECONNECT_MAX_SECONDS=60.0,
         WS_MAX_STREAMS_PER_CONN=50,
         WS_GAP_BACKFILL_MINUTES=60,
         WS_SAMPLE_VALIDATE_MINUTES=5,
+        WS_RECONCILE_MINUTES=5,
     )
     defaults.update(overrides)
     return types.SimpleNamespace(**defaults)
@@ -207,7 +233,12 @@ def test_parse_kline_stream_returns_none_for_invalid_or_malformed():
 
 def test_build_stream_url_uses_lowercase_symbols():
     url = _build_stream_url("wss://fstream.binance.com", ["btcusdt@kline_1m", "ethusdt@kline_1h"])
-    assert url == "wss://fstream.binance.com/stream?streams=btcusdt@kline_1m/ethusdt@kline_1h"
+    assert url == "wss://fstream.binance.com/market/stream?streams=btcusdt@kline_1m/ethusdt@kline_1h"
+
+
+def test_build_stream_url_honors_custom_path():
+    url = _build_stream_url("wss://fstream.binance.com", ["btcusdt@kline_1m"], "/market/stream")
+    assert url == "wss://fstream.binance.com/market/stream?streams=btcusdt@kline_1m"
 
 
 def test_chunk_streams_respects_max_per_conn():
@@ -417,6 +448,7 @@ async def test_store_kline_stream_delegates_to_store_klines():
     sys.modules.setdefault("shared.utils.table_exists", types.SimpleNamespace(table_exists=AsyncMock()))
     guard_mod = types.ModuleType("core.table_name_guard")
     guard_mod.build_kline_table_name = lambda *a, **k: "kline_btcusdt_1m"
+    guard_mod.read_non_negative_int = lambda v, d: int(v if v is not None else d)
     guard_mod.TableNameValidationError = type("TableNameValidationError", (Exception,), {})
     sys.modules["core.table_name_guard"] = guard_mod
     reg_mod = types.ModuleType("core.registry")
@@ -425,16 +457,137 @@ async def test_store_kline_stream_delegates_to_store_klines():
     bc_mod = types.ModuleType("core.binance_client")
     bc_mod.BinanceClient = MagicMock()
     sys.modules["core.binance_client"] = bc_mod
+    # 加载真实 freshness 模块供 collector 相对导入（from . import freshness）
+    _load_module("core.freshness", _SERVICE_ROOT / "core" / "freshness.py")
 
     collector_mod = _load_module("core.collector", _SERVICE_ROOT / "core" / "collector.py")
     KlineCollector = collector_mod.KlineCollector
 
     collector = KlineCollector(binance_client=MagicMock(), db=MagicMock())
-    kline = MagicMock()
+    KlineData = sys.modules["models.kline"].KlineData
+    kline = KlineData(
+        symbol="BTCUSDT",
+        interval="1m",
+        open_time=1700000040000,
+        open_price=30000.5,
+        high_price=30020.0,
+        low_price=29990.0,
+        close_price=30010.0,
+        volume=12.5,
+        close_time=1700000099999,
+        quote_volume=375000.5,
+        trade_count=123,
+        taker_buy_volume=6.25,
+        taker_buy_quote_volume=187500.25,
+    )
     collector.store_klines = AsyncMock(return_value=1)
     result = await collector.store_kline_stream(kline)
     assert result == 1
     collector.store_klines.assert_awaited_once_with([kline])
+
+
+@pytest.mark.asyncio
+async def test_store_kline_stream_drops_invalid_kline():
+    """时间边界/OHLC 非法的 K 线必须被丢弃，不写入数据库。"""
+    sys.modules.setdefault("shared.utils.table_exists", types.SimpleNamespace(table_exists=AsyncMock()))
+    guard_mod = types.ModuleType("core.table_name_guard")
+    guard_mod.build_kline_table_name = lambda *a, **k: "kline_btcusdt_1m"
+    guard_mod.read_non_negative_int = lambda v, d: int(v if v is not None else d)
+    guard_mod.TableNameValidationError = type("TableNameValidationError", (Exception,), {})
+    sys.modules["core.table_name_guard"] = guard_mod
+    reg_mod = types.ModuleType("core.registry")
+    reg_mod.registry = MagicMock()
+    sys.modules["core.registry"] = reg_mod
+    bc_mod = types.ModuleType("core.binance_client")
+    bc_mod.BinanceClient = MagicMock()
+    sys.modules["core.binance_client"] = bc_mod
+    _load_module("core.freshness", _SERVICE_ROOT / "core" / "freshness.py")
+    collector_mod = _load_module("core.collector", _SERVICE_ROOT / "core" / "collector.py")
+    collector = collector_mod.KlineCollector(binance_client=MagicMock(), db=MagicMock())
+    collector.store_klines = AsyncMock(return_value=1)
+    KlineData = sys.modules["models.kline"].KlineData
+    bad = KlineData(
+        symbol="BTCUSDT",
+        interval="1m",
+        open_time=1700000040001,  # 未对齐 1m 边界
+        open_price=30000.5,
+        high_price=30020.0,
+        low_price=29990.0,
+        close_price=30010.0,
+        volume=12.5,
+        close_time=1700000100000,
+        quote_volume=375000.5,
+        trade_count=123,
+        taker_buy_volume=6.25,
+        taker_buy_quote_volume=187500.25,
+    )
+    result = await collector.store_kline_stream(bad)
+    assert result == 0
+    collector.store_klines.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_silent_stream_watchdog_forces_reconnect_and_backfill():
+    """握手成功但持续无有效消息 → 看门狗超时强制重连并触发缺口回填。"""
+    settings = _make_settings(
+        WS_RECONNECT_INITIAL_SECONDS=0.01,
+        WS_RECONNECT_MAX_SECONDS=0.05,
+        WS_MESSAGE_TIMEOUT_SECONDS=0.05,
+    )
+    states = []
+
+    async def on_state(connected):
+        states.append(connected)
+
+    gap_done = asyncio.Event()
+
+    async def gap_backfill(names):
+        gap_done.set()
+
+    factory_calls = {"n": 0}
+
+    class SilentWs:
+        def __init__(self):
+            self.n = 0
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            self.n += 1
+            if self.n == 1:
+                # 首个 kline 事件证明连接已真正收到行情（未收盘也计入活性）
+                msg = types.SimpleNamespace(type=aiohttp.WSMsgType.TEXT)
+                msg.data = json.dumps(_kline_payload(closed=False))
+                return msg
+            await asyncio.sleep(10)  # 之后静默不再推送
+
+        async def close(self):
+            self.closed = True
+
+    async def factory(url, heartbeat):
+        factory_calls["n"] += 1
+        session = MagicMock()
+        session.close = AsyncMock()
+        return session, SilentWs()
+
+    conn = _Connection(
+        ["btcusdt@kline_1m"], AsyncMock(), settings, gap_backfill, factory, on_state
+    )
+    task = asyncio.create_task(conn.run())
+    try:
+        await asyncio.wait_for(gap_done.wait(), timeout=2)
+        assert factory_calls["n"] >= 2
+        # 只有收到首条有效 K 线后才上报已连接；断流后上报断开
+        assert states and states[0] is True and False in states
+    finally:
+        await conn.close()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 # ---------- stats 只读字段 ----------
@@ -474,6 +627,9 @@ def test_scheduler_collection_mode_decides_initial_collection(monkeypatch, mode,
     reg_mod.registry.get_active_symbols.return_value = []
     sys.modules["core.registry"] = reg_mod
 
+    # 移除可能被其他测试（如 main.py 导入）缓存的旧模块，确保按当前桩重新加载
+    for _name in ("core.scheduler", "core.collector", "core.freshness"):
+        sys.modules.pop(_name, None)
     scheduler_mod = _load_module("core.scheduler", _SERVICE_ROOT / "core" / "scheduler.py")
     TaskScheduler = scheduler_mod.TaskScheduler
 

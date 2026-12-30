@@ -112,6 +112,12 @@ def _install_stub_modules():
     _core_config = _module("shared.core.config")
     _core_config.settings = _real_settings
     _core_config.Settings = type(_real_settings)
+    # 与真实 config.normalize_collection_mode 语义一致（空值/非法值兜底 websocket）
+    _core_config.normalize_collection_mode = (
+        lambda value: (value or "websocket").strip().lower()
+        if (value or "websocket").strip().lower() in ("websocket", "rest")
+        else "websocket"
+    )
     _core.config = _core_config
     _core_db = _module("shared.core.database")
     _core_db.Database = object
@@ -168,6 +174,11 @@ def _activate():
         return
     _saved_modules = _snapshot_managed_modules()
     _saved_path = list(sys.path)
+    # 清除此前其他测试目录遗留的受管模块缓存（如 test_kline_service 以顶层包名
+    # 导入的 core.collector 绑定了旧桩 table_exists），避免本目录模块导入时命中
+    # 旧缓存导致 collector.table_exists 与共享助手身份不一致。
+    for _name in [k for k in sys.modules if _is_managed(k)]:
+        del sys.modules[_name]
     for p in (str(PROJECT_ROOT), str(KLINE_SERVICE_PATH)):
         if p in sys.path:
             sys.path.remove(p)

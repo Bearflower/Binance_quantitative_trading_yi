@@ -180,7 +180,9 @@ async def test_p0_2_ac1_existing_table_non_whitelist_returns_data():
     """表已存在且非白名单 → 200 且带数据（部署后 ATR 可恢复）。"""
     conn = _FakeConn(table_exists=True, rows=[_kline_row(0), _kline_row(3600)])
     routes.db = _FakeDB(conn)
-    result = await routes.get_latest_klines(symbol=_EXISTING_TABLE_SYMBOL, interval="1h", limit=10)
+    result = await routes.get_latest_klines(
+        symbol=_EXISTING_TABLE_SYMBOL, interval="1h", limit=10, allow_stale=True
+    )
     assert result["code"] == 0
     assert result["message"] == "success"
     assert len(result["data"]) == 2
@@ -219,7 +221,7 @@ async def test_p0_2_ac4_whitelist_behavior_unchanged():
     """白名单命中行为与修复前一致（原逻辑不变）。"""
     conn = _FakeConn(table_exists=True, rows=[_kline_row(0)])
     routes.db = _FakeDB(conn)
-    result = await routes.get_latest_klines(symbol="BTCUSDT", interval="1h", limit=10)
+    result = await routes.get_latest_klines(symbol="BTCUSDT", interval="1h", limit=10, allow_stale=True)
     assert result["code"] == 0
     assert result["data"][0]["symbol"] == "BTCUSDT"
     assert conn.fetch_all_calls[0][0].startswith("\n                SELECT * FROM kline_btcusdt_1h")
@@ -243,7 +245,9 @@ async def test_p0_2_ac7_indicators_allows_existing_table_symbol():
     """/indicators 对「表已存在」的非白名单标的同样放行并触达 SELECT。"""
     conn = _FakeConn(table_exists=True, rows=[_kline_row(0), _kline_row(3600)])
     routes.db = _FakeDB(conn)
-    result = await routes.get_indicators(symbol=_EXISTING_TABLE_SYMBOL, interval="1h", period=20)
+    result = await routes.get_indicators(
+        symbol=_EXISTING_TABLE_SYMBOL, interval="1h", period=20, allow_stale=True
+    )
     assert result["code"] == 0
     assert conn.fetch_all_calls  # 已通过 guard 并执行 SELECT（与 /klines/latest 一致）
 

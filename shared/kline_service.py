@@ -156,10 +156,22 @@ class KLineService:
                 data = await response.json()
                 
                 if response.status != 200:
-                    raise KLineServiceError(
-                        f"K线服务请求失败: {response.status}",
-                        status_code=response.status,
-                    )
+                    detail = ""
+                    try:
+                        error_body = await response.json()
+                        if isinstance(error_body, dict):
+                            detail = str(error_body.get("message") or error_body.get("detail") or "")
+                    except Exception:  # noqa: BLE001 - 非 JSON 错误体不阻断状态码判定
+                        detail = ""
+                    message = f"K线服务请求失败: {response.status}"
+                    if detail:
+                        message = f"{message} - {detail}"
+                    error = KLineServiceError(message, status_code=response.status)
+                    # 行情过期属于确定性拒绝，重试不改变语义：标记不可重试，
+                    # 让策略快速跳过新开仓（保护单与持仓退出路径不受影响）。
+                    if response.status == 503 and ("过期" in detail or "stale" in detail.lower()):
+                        error.retryable = False
+                    raise error
                 
                 if not isinstance(data, dict):
                     raise KLineServiceError(f"响应数据格式错误: 期望字典，实际为 {type(data).__name__}")

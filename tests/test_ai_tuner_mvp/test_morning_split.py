@@ -18,7 +18,7 @@ def test_daily_ownership(monkeypatch):
               grid_custody=('网格留守正常：两容器运行，单锁持有。',False))
     body=digest.render(rows,now,evidence=data)
     core,appendix=body.split('研究附录')
-    assert core.count('/8 ')==8 and 'server-only' not in body
+    assert core.count('/9 ')==9 and 'server-only' not in body
     assert '影子缺口' in appendix and '影子缺口' not in core
     assert '旧网格报告不应被采纳' not in body
     assert 'MCTPS' not in core.splitlines()[1]
@@ -171,3 +171,30 @@ def test_shadow_only_routes_known_history():
     assert m.routed(line,'trading_system-mtpcs-direction-shadow')
     assert not m.routed(line,'ai-tuner')
     assert not m.routed('{"error":"unhandled"}','trading_system-mtpcs-direction-shadow')
+
+def test_kline_freshness_assessment(monkeypatch):
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    now_ms=1798622400000  # 2026-12-30 17:20:00 UTC，15m/1h/4h 均落在边界后
+    rows=[]
+    for symbol in m.KLINE_SYMBOLS:
+        for interval,step in m.KLINE_INTERVAL_MS.items():
+            expected=now_ms//step*step-step
+            rows.append(dict(symbol=symbol,interval=interval,last_open_ms=expected))
+    ok,text=m.assess_kline_freshness(now_ms,rows)
+    assert ok and '新鲜' in text
+    stale=[dict(r) for r in rows]
+    stale[0]['last_open_ms']-=m.KLINE_INTERVAL_MS[stale[0]['interval']]*100
+    ok,text=m.assess_kline_freshness(now_ms,stale)
+    assert not ok and '落后 100 根' in text
+    missing=[r for r in rows if r['symbol']!='XRPUSDT']
+    ok,text=m.assess_kline_freshness(now_ms,missing)
+    assert not ok and '缺失或时间边界异常' in text
+    assert m.kline_freshness_sql().count('btc_eth.kline_')==15
+    # 日报固定展示「K 线行情完整性」章节且过期时为告警
+    rows_report={k:dict(text=k,status='ok',summary='') for k in ['logs','mtpcs','btc_xau','xau','profit','grid']}
+    rows_report['logs']['text']='server-only'
+    data=dict(db=({}, {}, {}, {k:dict(signals=0,fills=0,positions=0,orders=0,unprotected=0) for k in m.NAMES}),
+              grid_custody=('网格留守正常：两容器运行，单锁持有。',False),
+              kline_freshness=('K 线行情过期或缺失：BTCUSDT 15m 落后 100 根',True))
+    body=digest.render(rows_report,now,evidence=data)
+    assert 'K 线行情完整性' in body and '落后 100 根' in body

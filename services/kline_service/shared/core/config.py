@@ -93,7 +93,16 @@ class Settings(BaseSettings):
     )
     # WebSocket 流配置（env 驱动，均带默认值）
     WS_BASE_URL: str = Field(default="wss://fstream.binance.com", description="合约 WebSocket 基础端点")
+    # 币安已迁移至 /market/stream；旧 /stream 仍可握手但静默不推送行情（2026-12-30 生产故障根因）
+    WS_STREAM_PATH: str = Field(
+        default="/market/stream",
+        description="合约合并流路径（默认 /market/stream）",
+    )
     WS_HEARTBEAT_SECONDS: int = Field(default=30, ge=5, le=300, description="WebSocket 心跳间隔（秒）")
+    WS_MESSAGE_TIMEOUT_SECONDS: float = Field(
+        default=60.0, ge=5, le=600,
+        description="单条 WebSocket 连接有效 K 线消息看门狗超时（秒）；超时强制重连并回填",
+    )
     WS_RECONNECT_INITIAL_SECONDS: float = Field(
         default=1.0, gt=0, le=60, description="WebSocket 重连指数退避起点（秒）"
     )
@@ -104,10 +113,30 @@ class Settings(BaseSettings):
         default=50, ge=1, le=1024, description="单条 WebSocket 连接最大订阅流数（按此分批）"
     )
     WS_GAP_BACKFILL_MINUTES: int = Field(
-        default=60, ge=1, le=1440, description="重连后缺口回填窗口（分钟）"
+        default=60, ge=1, le=1440, description="空表首次回填窗口（分钟）；有历史数据时按最后一根可信 K 线自动计算缺口"
     )
     WS_SAMPLE_VALIDATE_MINUTES: int = Field(
         default=5, ge=1, le=1440, description="WebSocket 模式下定期抽样校验周期（分钟）"
+    )
+    WS_RECONCILE_MINUTES: int = Field(
+        default=5, ge=0, le=60,
+        description="WebSocket 模式下按数据库最后可信 K 线对账补齐缺口的周期（分钟）；0=禁用",
+    )
+    KLINE_BACKFILL_MAX_PAGES: int = Field(
+        default=2000, ge=1, le=100000, description="单次历史缺口分页回补的最大页数护栏",
+    )
+    # 行情新鲜度：允许落后的最新已收盘 K 线根数（0 = 必须包含最新一根）
+    KLINE_FRESHNESS_MAX_LAG_BARS: int = Field(
+        default=0, ge=0, le=10, description="允许缺失的最新已收盘 K 线根数；0 表示必须包含最新一根",
+    )
+    # 健康检查覆盖的核心标的与周期（逗号分隔）
+    HEALTH_FRESHNESS_SYMBOLS: str = Field(
+        default="BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT",
+        description="健康检查行情新鲜度覆盖的交易对（逗号分隔）",
+    )
+    HEALTH_FRESHNESS_INTERVALS: str = Field(
+        default="15m,1h,4h",
+        description="健康检查行情新鲜度覆盖的周期（逗号分隔）",
     )
 
     # 通知服务配置

@@ -981,7 +981,7 @@ services:
         max-size: "10m"
         max-file: "3"
     healthcheck:
-      test: ["CMD", "python", "-c", "import requests; requests.get('http://localhost:8000/api/v1/health', timeout=5)"]
+      test: ["CMD", "python", "-c", "import requests, sys; r = requests.get('http://localhost:8000/api/v1/health', timeout=5); sys.exit(0 if r.status_code == 200 and r.json().get('status') == 'healthy' else 1)"]
       interval: 30s
       timeout: 10s
       retries: 3
