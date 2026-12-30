@@ -482,3 +482,42 @@ async def test_verified_uid_reused_without_second_signed_identity_read(monkeypat
         await risk.collect_classic_risk(db, client, "default",
                                         verified_uid_sha256="b" * 64)
 
+
+@pytest.mark.asyncio
+async def test_attribution_budget_yield_retries_within_deadline(tmp_path, monkeypatch):
+    """本地预算短暂让路后在 36 秒读期限内退避重试，不立即 BLOCKED。"""
+    from shared import egress_budget as quota
+    from shared.accounting import classic_attribution
+    from ai_tuner.monitor import evidence_jobs as jobs
+    from ai_tuner.engine.request_budget import BudgetYieldError
+
+    monkeypatch.setattr(quota, "_clock_id", lambda: "linux")
+    path = tmp_path / "budget.db"
+    quota.initialize_four(path)
+    (tmp_path / "attribution.slot").touch()
+    monkeypatch.setenv(quota.ENV, str(path))
+    monkeypatch.setenv("TRADING_PORTFOLIO", "four-v1")
+    monkeypatch.setattr(jobs, "_ATTRIBUTION_BUDGET_RETRY_BASE_SECONDS", 0.001)
+    policy = NS(receipt_sha256="proof", exchange_uid_sha256="b" * 64,
+                classic_flat_at=datetime(2026, 1, 1, tzinfo=timezone.utc))
+    monkeypatch.setattr(jobs, "read_history_acceptance", AsyncMock(return_value=policy))
+    calls = []
+
+    async def reconcile(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise BudgetYieldError(-1003, "共享出口额度不足或仍在冷却")
+        return {"status": "VERIFIED", "ready": True, "uid_sha256": "b" * 64}
+
+    async def native(*args, **kwargs):
+        assert kwargs["attribution"]["status"] == "VERIFIED"
+        return {"native": True}
+
+    monkeypatch.setattr(classic_attribution, "reconcile_classic_attribution", reconcile)
+    monkeypatch.setattr(jobs, "collect_classic_risk", native)
+    result = await jobs.EvidenceJobs._capture_classic_risk(
+        NS(db=None, pm=None, _native_priority=None, _classic_policy=None),
+        {"account_id": "default"})
+    assert result["native"] is True
+    assert len(calls) == 2
+

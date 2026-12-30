@@ -67,6 +67,10 @@ CLASSIC_SAMPLE_TIMEOUT_SECONDS = 45.0
 # Keep the original outer 45 s guard and never overlap a cancelled writer.
 CLASSIC_ATTRIBUTION_READ_SECONDS = 36.0
 CLASSIC_ANCHOR_READ_SECONDS = 50.0
+# 本地预算让路时在 remaining read_deadline 内退避重试（不延长 36s 期限）。
+_ATTRIBUTION_BUDGET_RETRY_BASE_SECONDS = 1.0
+_ATTRIBUTION_BUDGET_RETRY_MAX_SECONDS = 4.0
+_ATTRIBUTION_BUDGET_RETRY_MIN_REMAINING_SECONDS = 2.0
 
 
 def _budget_notice(context):
@@ -280,35 +284,54 @@ class EvidenceJobs:
                         # 轻量阶段诊断容器：随本轮 reconcile 调用创建，超时或异常时
                         # 保留最近正在进行的阶段（不进 financial payload）。
                         phases = {}
-                        # 临时身份探针使用共享出口时钟。后台归因不占用正式预留。
-                        remaining = global_cooldown_remaining()
-                        if remaining > 0 and time.monotonic() + remaining + 1 >= read_deadline:
-                            raise BudgetYieldError(-1003, 'process cooldown exceeds attribution deadline')
-                        left = read_deadline - time.monotonic()
-                        if left <= 0:
-                            raise AttributionReadTimeout('whole_attribution')
-                        scope = queue_timeout(left)
-                        try:
-                            async with scope:
-                                with attribution_priority(budget['account_id'], deadline=read_deadline):
-                                    await egress_budget.check_attribution_start(read_deadline)
-                                    attribution = await reconcile_classic_attribution(
-                                        self.db, self.pm, acceptance=self._classic_policy,
-                                        read_deadline=read_deadline, phases=phases)
-                        except AttributionReadTimeout:
-                            # AttributionReadTimeout 是 TimeoutError 子类，必须先于外层
-                            # 超时捕获；否则真实 stage（uid/window_budget/positions/
-                            # links/before_replay）会被误判为 scope 整体超时并覆盖成
-                            # whole_attribution。直接 re-raise 保留真实阶段。
-                            raise
-                        except (asyncio.TimeoutError, TimeoutError) as exc:
-                            expired = scope.expired
-                            if not (expired() if callable(expired) else expired):
+                        budget_retry = 0
+                        while True:
+                            # 临时身份探针使用共享出口时钟。后台归因不占用正式预留。
+                            remaining = global_cooldown_remaining()
+                            if remaining > 0 and time.monotonic() + remaining + 1 >= read_deadline:
+                                raise BudgetYieldError(-1003, 'process cooldown exceeds attribution deadline')
+                            left = read_deadline - time.monotonic()
+                            if left <= 0:
+                                raise AttributionReadTimeout('whole_attribution')
+                            scope = queue_timeout(left)
+                            try:
+                                async with scope:
+                                    with attribution_priority(budget['account_id'], deadline=read_deadline):
+                                        await egress_budget.check_attribution_start(read_deadline)
+                                        attribution = await reconcile_classic_attribution(
+                                            self.db, self.pm, acceptance=self._classic_policy,
+                                            read_deadline=read_deadline, phases=phases)
+                            except AttributionReadTimeout:
+                                # AttributionReadTimeout 是 TimeoutError 子类，必须先于外层
+                                # 超时捕获；否则真实 stage（uid/window_budget/positions/
+                                # links/before_replay）会被误判为 scope 整体超时并覆盖成
+                                # whole_attribution。直接 re-raise 保留真实阶段。
                                 raise
-                            raise AttributionReadTimeout('whole_attribution') from exc
-                        expired = scope.expired
-                        if (expired() if callable(expired) else expired) or time.monotonic() >= read_deadline:
-                            raise AttributionReadTimeout('whole_attribution')
+                            except (BudgetYieldError, egress_budget.Deferred) as exc:
+                                # 本地预算短暂让路（02:06 类 134ms 早退）在剩余期限内容忍
+                                # 等待预算窗口滑动后重试；真实交易所冷却不重试。
+                                budget_retry += 1
+                                left = read_deadline - time.monotonic()
+                                if (left <= _ATTRIBUTION_BUDGET_RETRY_MIN_REMAINING_SECONDS
+                                        or global_cooldown_remaining() > 0):
+                                    raise
+                                delay = min(_ATTRIBUTION_BUDGET_RETRY_MAX_SECONDS,
+                                            _ATTRIBUTION_BUDGET_RETRY_BASE_SECONDS
+                                            * (2 ** (budget_retry - 1)), left / 2)
+                                logging.getLogger(__name__).warning(
+                                    'classic attribution budget retry: attempt=%d delay=%.2f stage=%s phases=%s error=%s',
+                                    budget_retry, delay, phases.get('phase'), phases, exc)
+                                await asyncio.sleep(delay)
+                                continue
+                            except (asyncio.TimeoutError, TimeoutError) as exc:
+                                expired = scope.expired
+                                if not (expired() if callable(expired) else expired):
+                                    raise
+                                raise AttributionReadTimeout('whole_attribution') from exc
+                            expired = scope.expired
+                            if (expired() if callable(expired) else expired) or time.monotonic() >= read_deadline:
+                                raise AttributionReadTimeout('whole_attribution')
+                            break
                     except ReplayPressure:
                         reason='classic_attribution_memory_pressure'
                         attribution=dict(ready=False,status='BLOCKED_DATA',reason=reason,
