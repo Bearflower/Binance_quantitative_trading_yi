@@ -21,7 +21,7 @@ def test_activation_installs_rendered_inspection_and_env_dropins(tmp_path):
     ops = root / 'ai_tuner/ops'
     src.mkdir(parents=True)
     ops.mkdir(parents=True)
-    for name in ('server_check.sh', 'four-labs.json'):
+    for name in ('server_check.sh', 'send_feishu_report.py', 'four-labs.json'):
         shutil.copy2(ROOT / 'deployment/host-inspection' / name, src / name)
     for name in ('container_inventory.py', 'morning_split.py'):
         shutil.copy2(ROOT / 'ai_tuner/ops' / name, ops / name)
@@ -55,7 +55,7 @@ def test_activation_keeps_existing_lab_manifest_and_backs_up_change(tmp_path):
     ops = root / 'ai_tuner/ops'
     src.mkdir(parents=True)
     ops.mkdir(parents=True)
-    for name in ('server_check.sh', 'four-labs.json'):
+    for name in ('server_check.sh', 'send_feishu_report.py', 'four-labs.json'):
         shutil.copy2(ROOT / 'deployment/host-inspection' / name, src / name)
     for name in ('container_inventory.py', 'morning_split.py'):
         shutil.copy2(ROOT / 'ai_tuner/ops' / name, ops / name)

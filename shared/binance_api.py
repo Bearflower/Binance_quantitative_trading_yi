@@ -569,11 +569,12 @@ class BinanceClient:
         if self._trade_lookup_exempt and name == 'userTrades' and params.get('orderId') is not None:
             return
         if lane != 'protection':
-            # USD-M Query All Algo Orders has IP weight 5. PM remaps this
-            # path before transport, so it keeps the conservative fallback.
+            # 完整路径优先；PM 会在传输前重映射路径，保留保守兜底。
             scoped = bool(params.get('symbol'))
-            cost = (5 if endpoint == '/fapi/v1/allAlgoOrders' and scoped
-                    and self.use_unified_account is False else egress_budget.weight(name, scoped=scoped))
+            cost = egress_budget.weight(
+                name, scoped=scoped,
+                endpoint=None if self.use_unified_account else endpoint,
+                params=params)
             await egress_budget.admit(cost, priority=lane == 'sampling')
 
     async def _request_once(

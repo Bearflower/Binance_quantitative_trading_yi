@@ -65,10 +65,11 @@ def _validate_sources(root: Path) -> tuple[dict[str, bytes], dict[str, bytes]]:
     subprocess.run(['bash', '-n'], input=server, check=True)
     result = {
         'server_check.sh': server,
+        'send_feishu_report.py': _read(inspection / 'send_feishu_report.py'),
         'inspection_container_inventory.py': _read(ops / 'container_inventory.py'),
         'morning_split.py': _read(ops / 'morning_split.py'),
     }
-    for name in ('inspection_container_inventory.py', 'morning_split.py'):
+    for name in ('send_feishu_report.py', 'inspection_container_inventory.py', 'morning_split.py'):
         compile(result[name], name, 'exec')
     labs = json.loads(_read(inspection / 'four-labs.json'))
     if not isinstance(labs, dict):

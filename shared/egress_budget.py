@@ -362,15 +362,78 @@ def _update(path, cost, priority, report=0, until=0, *, check_only=False):
             db.execute('UPDATE policy SET blocked=?', (until,))
 
 
-def weight(name, *, scoped=False):
-    """本地成本口径沿用网格估计，未知路径使用保守成本。"""
-    if name in ('openOrders','openAlgoOrders'):
+_ENDPOINT_WEIGHTS = {
+    # 现货与 SAPI 必须按完整路径区分，不能与合约 account 共用末段名称：
+    '/api/v3/time': 1,
+    '/api/v3/account': 20,
+    '/sapi/v1/account/info': 1,
+    '/sapi/v1/account/apiRestrictions': 1,
+    '/fapi/v1/time': 1,
+    '/fapi/v1/exchangeInfo': 1,
+    '/fapi/v1/price': 1,
+    '/fapi/v1/premiumIndex': 1,
+    '/fapi/v1/accountConfig': 5,
+    '/fapi/v1/symbolConfig': 5,
+    '/fapi/v1/positionRisk': 5,
+    '/fapi/v2/positionRisk': 5,
+    '/fapi/v3/positionRisk': 5,
+    '/fapi/v1/account': 5,
+    '/fapi/v2/account': 5,
+    '/fapi/v3/account': 5,
+    '/fapi/v1/balance': 5,
+    '/fapi/v2/balance': 5,
+    '/fapi/v3/balance': 5,
+    '/fapi/v1/allOrders': 5,
+    '/fapi/v1/userTrades': 5,
+    '/fapi/v1/order': 1,
+    '/fapi/v1/algoOrder': 1,
+    '/fapi/v1/income': 30,
+    '/fapi/v1/positionSide/dual': 30,
+    '/fapi/v1/aggTrades': 20,
+    '/fapi/v1/fundingRate': 1,
+    '/fapi/v1/fundingInfo': 1,
+    '/fapi/v1/openInterest': 1,
+    '/fapi/v1/leverage': 1,
+}
+
+
+def weight(name, *, scoped=False, endpoint=None, params=None):
+    """按完整接口路径分类估算权重；未知端点保留保守兜底 40。"""
+    path = endpoint or (name if name.startswith('/') else None)
+    if path:
+        base = path.rstrip('/')
+        leaf = base.rsplit('/', 1)[-1]
+        if base in ('/fapi/v1/openOrders', '/fapi/v1/openAlgoOrders'):
+            return 1 if scoped else 40
+        if base == '/fapi/v1/allAlgoOrders':
+            return 5 if scoped else 40
+        if base == '/fapi/v1/klines':
+            try:
+                limit = int((params or {}).get('limit', 500) or 500)
+            except (TypeError, ValueError):
+                limit = 500
+            if limit <= 100:
+                return 1
+            if limit <= 500:
+                return 2
+            if limit <= 1000:
+                return 5
+            return 10
+        if base in _ENDPOINT_WEIGHTS:
+            return _ENDPOINT_WEIGHTS[base]
+        name = leaf
+    if name in ('openOrders', 'openAlgoOrders'):
         return 1 if scoped else 40
-    if name in ('income','dual'):
+    if name in ('income', 'dual'):
         return 30
-    if name in ('allOrders','userTrades','account','balance','positionRisk','accountConfig','symbolConfig'):
+    if name in ('allOrders', 'userTrades', 'account', 'balance',
+                'positionRisk', 'accountConfig', 'symbolConfig'):
         return 5
-    if name in ('time','price','exchangeInfo','premiumIndex'):
+    if name in ('time', 'price', 'exchangeInfo', 'premiumIndex'):
+        return 1
+    if name == 'aggTrades':
+        return 20
+    if name in ('info', 'apiRestrictions'):
         return 1
     return 40
 
@@ -528,6 +591,11 @@ def _serialized_admit(path, cost, priority, check_only, cancelled, deadline):
         with _GUARD:
             if _LOCAL_UNTIL.get(path, 0) > _now() or path in _PENDING:
                 raise Deferred('共享回报未落库')
+        # 等待落库期间调用方可能已取消或排队预算已过期，必须在扣费前复核。
+        if cancelled.is_set():
+            raise Deferred('本地配额准入已取消')
+        if time.monotonic() >= deadline:
+            raise _AdmissionQueueTimeout('本地配额准入已失效')
         if check_only:
             _update(path, cost, False, check_only=True)
         else:

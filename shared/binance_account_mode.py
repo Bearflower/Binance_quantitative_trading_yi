@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import random
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -10,12 +11,46 @@ logger = logging.getLogger(__name__)
 # 容器退出会触发 Docker 重启，多个策略同时重启会制造新一轮请求风暴。
 _EGRESS_RETRY_INITIAL_SECONDS = 1.0
 _EGRESS_RETRY_MAX_SECONDS = 15.0
+_EGRESS_RETRY_MAX_TOTAL_SECONDS = float(
+    os.getenv("STARTUP_EGRESS_MAX_WAIT_SECONDS", "180"))
+# 这些错误属于容量/排队/回报落库竞态，窗口滑动后可恢复；
+# 配置错误、数据库不可写等永久性错误必须立刻失败，不能无限等待。
+_RETRYABLE_DEFERRED_HINTS = ("额度不足", "回报未落库", "边界等待", "排队", "仍在冷却")
 
 
-async def retry_on_egress_deferred(operation, *args, **kwargs):
-    """执行启动/保护读取；仅在本地共享出口预算让路时退避重试。"""
+def _is_retryable_budget_error(exc):
+    from shared import egress_budget
+
+    if isinstance(exc, (egress_budget._Capacity, egress_budget._AdmissionQueueTimeout)):
+        return True
+    message = str(exc)
+    return any(hint in message for hint in _RETRYABLE_DEFERRED_HINTS)
+
+
+async def _alert_startup_budget_timeout(label, error, elapsed, max_wait):
+    message = (
+        f"启动核验 {label} 等待共享出口预算超过 {max_wait:.0f}s"
+        f"（已等待 {elapsed:.0f}s）：{error}")
+    logger.error(message)
+    try:
+        from shared.notification import NotificationClient
+
+        client = NotificationClient(
+            service_url=os.getenv("NOTIFICATION_SERVICE_URL"),
+            timeout=int(os.getenv("NOTIFICATION_SERVICE_TIMEOUT", "10")))
+        await client.send_alert("策略启动未就绪", message, level="error")
+    except Exception as alert_error:
+        logger.error("启动预算超时告警发送失败 error=%s", alert_error)
+
+
+async def retry_on_egress_deferred(operation, *args, max_wait_seconds=None, **kwargs):
+    """执行启动/保护读取；仅对可恢复的本地共享出口预算让路退避重试。"""
     from shared.egress_budget import Deferred
 
+    max_wait = (_EGRESS_RETRY_MAX_TOTAL_SECONDS
+                if max_wait_seconds is None else float(max_wait_seconds))
+    label = getattr(operation, "__name__", str(operation))
+    started = time.monotonic()
     delay = random.uniform(_EGRESS_RETRY_INITIAL_SECONDS,
                            _EGRESS_RETRY_INITIAL_SECONDS * 2)
     attempt = 0
@@ -23,11 +58,21 @@ async def retry_on_egress_deferred(operation, *args, **kwargs):
         try:
             return await operation(*args, **kwargs)
         except Deferred as exc:
+            if not _is_retryable_budget_error(exc):
+                logger.error("启动核验遇到不可重试的共享预算错误 label=%s error=%s",
+                             label, exc)
+                raise
             attempt += 1
+            elapsed = time.monotonic() - started
+            if elapsed + delay > max_wait:
+                await _alert_startup_budget_timeout(label, exc, elapsed, max_wait)
+                raise TimeoutError(
+                    f"启动核验等待共享出口预算超时 label={label} elapsed={elapsed:.1f}s"
+                ) from exc
             if attempt == 1 or attempt % 5 == 0:
                 logger.warning(
-                    "启动核验等待共享出口预算恢复 attempt=%d delay_seconds=%.2f error=%s",
-                    attempt, delay, exc)
+                    "启动核验等待共享出口预算恢复 label=%s attempt=%d "
+                    "delay_seconds=%.2f error=%s", label, attempt, delay, exc)
             await asyncio.sleep(delay)
             delay = min(delay * 2 * random.uniform(0.8, 1.2),
                         _EGRESS_RETRY_MAX_SECONDS)

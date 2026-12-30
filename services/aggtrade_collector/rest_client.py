@@ -110,7 +110,8 @@ class AggTradesRESTClient:
 
     async def _get_once(self, url: str, params: Dict) -> List[Dict]:
         assert self._session is not None, "客户端未进入 async with 上下文"
-        await egress_budget.admit(egress_budget.weight('aggTrades'))
+        await egress_budget.admit(
+            egress_budget.weight('aggTrades', endpoint='/fapi/v1/aggTrades', params=params))
         async with self._session.get(url, params=params) as resp:
             headers = getattr(resp, 'headers', {})
             egress_budget.observe(resp.status, headers)

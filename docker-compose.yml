@@ -723,7 +723,12 @@ services:
       - DIGEST_OUTBOX_DIR=/app/logs/digest/outbox
     volumes:
       - ./data/egress123:/app/data/egress
-      - ./strategies:/app/strategies:rw
+      # 仅挂载调优覆盖层；镜像已烘焙当前策略配置与回放核心，避免宿主旧源码覆盖容器代码。
+      - ./strategies/btc_eth/tuning_overrides:/app/strategies/btc_eth/tuning_overrides:rw
+      - ./strategies/btc_eth_aggressive/tuning_overrides:/app/strategies/btc_eth_aggressive/tuning_overrides:rw
+      - ./strategies/grid/tuning_overrides:/app/strategies/grid/tuning_overrides:rw
+      - ./strategies/hrs/tuning_overrides:/app/strategies/hrs/tuning_overrides:rw
+      - ./strategies/new_coin/tuning_overrides:/app/strategies/new_coin/tuning_overrides:rw
       - ./logs/ai_tuner:/app/logs
       - ./logs/hrs:/app/consumer_receipts/hrs:ro
       - ./logs/grid:/app/consumer_receipts/grid:ro
@@ -793,7 +798,6 @@ services:
       - /etc/main-observer111:/run/sampler-observer:ro
       - ./data/egress123:/app/data/egress
       - ./logs/ai_tuner:/app/logs
-      - ./strategies:/app/strategies:ro
     networks:
       - trading-network
     depends_on:

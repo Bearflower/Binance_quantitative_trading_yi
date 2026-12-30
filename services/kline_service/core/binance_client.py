@@ -66,7 +66,9 @@ class BinanceClient:
                     await asyncio.sleep(0.2)
 
                 try:
-                    await egress_budget.admit(egress_budget.weight(endpoint.rsplit('/', 1)[-1]))
+                    await egress_budget.admit(
+                        egress_budget.weight(endpoint.rsplit('/', 1)[-1],
+                                             endpoint=endpoint, params=params))
                 except egress_budget.Deferred:
                     logger.warning("出口配额不足，本轮行情保持缺失")
                     return None

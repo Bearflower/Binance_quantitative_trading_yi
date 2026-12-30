@@ -550,7 +550,7 @@ jobs:
           retry_connect scp deployment/grid-custody/issue_gate.py deployment/grid-custody/restore-custody.sh "43.156.242.184:$DEST/deployment/grid-custody/"
           retry_connect scp deployment/systemd/grid-custody-restore.service deployment/systemd/grid-custody-restore.env deployment/systemd/trading-funding-schedule-restore.service "43.156.242.184:$DEST/deployment/systemd/"
           retry_connect scp deployment/sampler-id17/idlaunch.py "43.156.242.184:$DEST/deployment/sampler-id17/"
-          retry_connect scp deployment/host-inspection/server_check.sh deployment/host-inspection/four-labs.json deployment/host-inspection/activate.py "43.156.242.184:$DEST/deployment/host-inspection/"
+          retry_connect scp deployment/host-inspection/server_check.sh deployment/host-inspection/send_feishu_report.py deployment/host-inspection/four-labs.json deployment/host-inspection/activate.py "43.156.242.184:$DEST/deployment/host-inspection/"
           retry_connect scp deployment/funding-restore/funding-schedule-restore.sh "43.156.242.184:$DEST/deployment/funding-restore/"
 
       - name: 同步账户切换迁移及权限契约

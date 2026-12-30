@@ -131,3 +131,31 @@
   3. 为 `order`/`aggTrades`/`apiRestrictions`/`info` 等补充官方权重映射；
   4. 减少身份核验与账户快照重复（缓存/证据复用）；
   5. 继续观察 10:06/10:16 内存峰值与主采样 24 小时窗口，处理巡检剩余真实业务告警。
+
+## 9. 独立复审后的整改（2026-12-30 09:40）
+
+独立审查（针对 `6c0802dd`）指出以下问题，本轮已修复：
+
+1. **等待落库期间取消仍扣费（P1-1）**：`shared/egress_budget.py::_serialized_admit` 在等待 `_PENDING` 回报落库完成后、扣费前，再次检查 `cancelled` 与 `deadline`；已新增并发反例测试。
+2. **启动预算重试无总时限（P1-2）**：`shared/binance_account_mode.py::retry_on_egress_deferred`
+   - 区分可恢复容量/排队错误与永久存储/配置错误，永久错误立即失败；
+   - 增加总等待上限（默认 180s，可用 `STARTUP_EGRESS_MAX_WAIT_SECONDS` 配置）；
+   - 超时发送独立飞书告警“策略启动未就绪”并抛出 `TimeoutError`，不再无限等待；
+   - `_ensure_position_protection` 每次执行前重新加载交易所/数据库已有 OPEN 条件单，重试不会跳过已存在保护单；`_load_existing_open_orders` 在补单前执行，部分补单后再次进入会识别已有记录。
+3. **权重按完整端点分类（P1）**：`shared/egress_budget.py::weight` 改为优先按完整路径查表：
+   - `/fapi/v1/aggTrades` = 20（官方权重，替代原先兜底 40，aggtrade 本地估算约 120/分钟）；
+   - `/api/v3/account` = 20，`/fapi/v3/account` = 5；
+   - `/sapi/v1/account/info` = 1，`/sapi/v1/account/apiRestrictions` = 1；
+   - `/fapi/v1/klines` 按 limit 分档；`openOrders/openAlgoOrders/allAlgoOrders` 按是否带 symbol 区分；
+   - 未知端点仍保留 40 保守兜底。已更新 `binance_api`、kline 客户端、aggtrade 客户端调用点并补充测试。
+   - 同时修正审计口径：`1180`（本地滚动窗口）与 `797`（交易所分钟回报）不能直接相减认定为重复扣费；需对齐同一时间范围和权重类别。
+4. **飞书回执解析与固定临时文件（P1-3/P1-4）**：
+   - 新增 `deployment/host-inspection/send_feishu_report.py`：stdin 读取报告，Webhook 从受保护 `server_check.conf` 读取，不写固定 `/tmp` 文件；
+   - 回执使用严格 JSON 解析：`code`/`StatusCode` 任一非 0、类型异常或相互冲突均判失败，兼容带空格 JSON；已补参数化测试；
+   - 部署脚本通过 scp 与 `activate.py` 安装该辅助文件。
+5. **生产旧策略源码挂载（P1）**：
+   - `ai-tuner` 不再挂载整棵 `./strategies:/app/strategies:rw`，改为仅挂载 5 个策略的 `tuning_overrides` 目录；
+   - `main-risk-sampler` 移除 `./strategies:/app/strategies:ro`（采样器运行期不读取该目录）；
+   - 策略配置与回放核心使用镜像内烘焙版本，避免宿主 9 月旧 `main.py` 覆盖新容器代码。
+
+仍保留的后续项：aggtrade 改 WebSocket 增量、UID/账户查询跨服务复用、重复测试文件路径清理、磁盘 80% 增长排查、10:06/10:16 AI Tuner 内存峰值与主采样 24 小时观察。

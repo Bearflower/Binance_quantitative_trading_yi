@@ -951,44 +951,10 @@ send_feishu_message() {
 检查详情：
 ${CHECK_RESULT}"
     
-    # 写入临时文件，避免 Python 字符串引用问题
-    echo "$REPORT" > /tmp/feishu_report.txt
-    echo "$FEISHU_WEBHOOK" > /tmp/feishu_webhook.txt
-    
-    # Python 读取临时文件发送
-    python3 << 'PYEOF'
-import json
-import urllib.request
-
-with open('/tmp/feishu_report.txt', 'r', encoding='utf-8') as f:
-    report = f.read()
-
-with open('/tmp/feishu_webhook.txt', 'r', encoding='utf-8') as f:
-    webhook_url = f.read().strip()
-
-payload = {"msg_type": "text", "content": {"text": report}}
-data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-req = urllib.request.Request(webhook_url, data=data, headers={"Content-Type": "application/json"})
-
-try:
-    resp = urllib.request.urlopen(req, timeout=10)
-    result = resp.read().decode()
-    print(f"飞书消息响应：{result}")
-    if '"code":0' in result or '"StatusCode":0' in result:
-        print("✅ 飞书消息发送成功")
-    else:
-        print("❌ 飞书消息发送失败")
-        raise SystemExit(1)
-except SystemExit:
-    raise
-except Exception as e:
-    print(f"❌ 飞书消息发送失败：{e}")
-    raise SystemExit(1)
-PYEOF
-    local send_status=$?
-
-    # 清理临时文件
-    rm -f /tmp/feishu_report.txt /tmp/feishu_webhook.txt
+    # 正文通过 stdin 传入，Webhook 从受保护配置文件读取；不落任何固定临时文件。
+    local send_status
+    printf '%s' "$REPORT" | python3 "$SCRIPT_DIR/send_feishu_report.py" "$CONFIG_FILE"
+    send_status=$?
     return "$send_status"
 }
 
