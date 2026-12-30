@@ -190,6 +190,9 @@ def test_kline_freshness_assessment(monkeypatch):
     ok,text=m.assess_kline_freshness(now_ms,missing)
     assert not ok and '缺失或时间边界异常' in text
     assert m.kline_freshness_sql().count('btc_eth.kline_')==15
+    multiline = 'BEGIN\n{\n "now_ms": 1,\n "tables": [\n  {"symbol":"BTCUSDT","interval":"15m","last_open_ms":1}\n ]\n}\nROLLBACK\n'
+    parsed = m.parse_kline_freshness_output(multiline)
+    assert parsed['now_ms'] == 1 and parsed['tables'][0]['symbol'] == 'BTCUSDT'
     # 日报固定展示「K 线行情完整性」章节且过期时为告警
     rows_report={k:dict(text=k,status='ok',summary='') for k in ['logs','mtpcs','btc_xau','xau','profit','grid']}
     rows_report['logs']['text']='server-only'

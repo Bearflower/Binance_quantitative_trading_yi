@@ -345,6 +345,16 @@ def assess_kline_freshness(now_ms, rows):
     return False, f'K 线行情过期或缺失：{examples}{more}（>0 表示实时行情已停止更新）。'
 
 
+def parse_kline_freshness_output(stdout):
+    """解析 psql 输出（JSON 可能跨多行，且可能带有事务控制行）为 payload 字典。"""
+    text = stdout or ''
+    start = text.find('{')
+    end = text.rfind('}')
+    if start < 0 or end < start:
+        raise ValueError('missing kline freshness json')
+    return json.loads(text[start:end + 1])
+
+
 def kline_freshness():
     """通过只读查询核验核心 K 线新鲜度；查询失败返回明确异常文本。"""
     try:
@@ -353,7 +363,7 @@ def kline_freshness():
         result = subprocess.run(cmd, input=kline_freshness_sql(), text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=20, check=True)
-        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        payload = parse_kline_freshness_output(result.stdout)
         return assess_kline_freshness(payload['now_ms'], payload['tables'])
     except Exception as err:  # noqa: BLE001 - 巡检需要转为可读失败项而非中断
         return False, f'K 线行情新鲜度查询失败：{type(err).__name__}'
