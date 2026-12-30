@@ -271,16 +271,16 @@ async def _close_ws_transport(ws, session) -> None:
 
 async def _consume_ws_connection(cfg: CollectorConfig, conn: sqlite3.Connection, *,
                                  ws_factory=None,
-                                 should_stop: Optional[Callable[[], bool]] = None) -> str:
+                                 should_stop: Optional[Callable[[], bool]] = None,
+                                 on_connected=None) -> str:
     """消费一条 aggTrade WS 连接直到断开/缺口/停止；返回原因字符串。
 
+    on_connected 在 WS 已连接后、开始读取首帧前执行（用于 REST 缺口补齐）；
+    aiohttp 会在接到帧时立即后台缓存，因此先连 WS 再补缺口可闭合
+    「REST 快照 → WS 建连」之间的丢单窗口，避免首帧必然缺口的重连死循环。
     逐笔以 INSERT OR IGNORE 幂等落库；收到不连续 agg_trade_id 时提交已收批次并
     返回 "gap"，由外层执行 REST 补齐后重连，避免缺口被静默跳过。
     """
-    max_id = repo.get_latest_agg_trade_id(conn, cfg.symbol)
-    if max_id is None:
-        raise RuntimeError("库内无成交记录，请先 backfill 或 import-sample")
-    last_id = max_id
     batch: List[Dict] = []
     factory = ws_factory or default_ws_factory
     url = build_agg_trade_stream_url(cfg)
@@ -291,6 +291,12 @@ async def _consume_ws_connection(cfg: CollectorConfig, conn: sqlite3.Connection,
     last_data = last_maint
     try:
         session, ws = await factory(url, cfg.ws_heartbeat_seconds)
+        if on_connected is not None:
+            await on_connected()
+        max_id = repo.get_latest_agg_trade_id(conn, cfg.symbol)
+        if max_id is None:
+            raise RuntimeError("库内无成交记录，请先 backfill 或 import-sample")
+        last_id = max_id
         logger.info("aggTrade WS 已连接（游标 agg_trade_id=%s）", last_id)
         while should_stop is None or not should_stop():
             now_mono = time.monotonic()
@@ -385,7 +391,8 @@ async def _run_stream_daemon(cfg: CollectorConfig, *, ws_factory=None,
         last_cleanup = time.monotonic()
         while should_stop is None or not should_stop():
             connected = False
-            try:
+
+            async def _after_connect() -> None:
                 if cfg.ws_gap_fill_enabled:
                     total = await _fill_incremental_from_cursor(
                         cfg, conn, int(time.time() * 1000))
@@ -393,13 +400,16 @@ async def _run_stream_daemon(cfg: CollectorConfig, *, ws_factory=None,
                         logger.info("REST 缺口补齐完成: 新增 %s 笔", total)
                 with conn:
                     repo.materialize_closed_seconds(conn, cfg.symbol, manifest_mod.now_ms())
+
+            try:
                 reason = await _consume_ws_connection(
-                    cfg, conn, ws_factory=ws_factory, should_stop=should_stop)
+                    cfg, conn, ws_factory=ws_factory, should_stop=should_stop,
+                    on_connected=_after_connect)
                 connected = True
                 if reason == "stopped":
                     break
                 delay = cfg.ws_reconnect_initial_seconds
-            except Exception as exc:  # 单轮故障不终止常驻；下轮先补齐再重连
+            except Exception as exc:  # 单轮故障不终止常驻；下轮先连 WS 再补齐
                 logger.warning("轨道B WS 本轮失败，%.1fs 后重试：%s", delay, exc)
             if time.monotonic() - last_cleanup >= cfg.daemon_cleanup_interval_seconds:
                 try:

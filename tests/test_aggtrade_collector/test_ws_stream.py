@@ -163,6 +163,35 @@ async def test_consume_ws_detects_silent_stall(tmp_path):
         conn.close()
 
 
+async def test_on_connected_gap_fill_closes_race_window(tmp_path):
+    """先连 WS 再补缺口：已缓存的重复帧被跳过，后续新帧连续不触发 gap。"""
+    cfg = _cfg(tmp_path)
+    conn = repo.open_db(cfg.db_path, cfg.busy_timeout_ms)
+    _seed(conn, [1])
+    messages = [_text(_ws_event(2, 1_002_000)), _text(_ws_event(3, 1_003_000))]
+    calls = {"gap": 0, "checks": 0}
+
+    async def on_connected():
+        calls["gap"] += 1
+        _seed(conn, [2])  # 模拟 REST 补齐到 2，WS 缓存里还有重复的 2
+
+    def should_stop():
+        calls["checks"] += 1
+        return calls["checks"] > 2
+
+    try:
+        reason = await cli._consume_ws_connection(
+            cfg, conn, ws_factory=_factory(messages),
+            should_stop=should_stop, on_connected=on_connected)
+        assert reason == "stopped"
+        assert calls["gap"] == 1
+        ids = [r[0] for r in conn.execute(
+            "SELECT agg_trade_id FROM agg_trades ORDER BY agg_trade_id")]
+        assert ids == [1, 2, 3]
+    finally:
+        conn.close()
+
+
 def test_parse_live_market_message_with_extra_fields():
     """/market/ws 实测消息带 nq/st 额外字段，仍须正常归一化。"""
     live = {
@@ -263,12 +292,15 @@ async def test_stream_daemon_gap_fill_runs_before_ws_and_retries_on_error(tmp_pa
         events["fill"] += 1
         return 0
 
-    async def fake_consume(cfg_, conn_, *, ws_factory=None, should_stop=None):
+    async def fake_consume(cfg_, conn_, *, ws_factory=None, should_stop=None,
+                           on_connected=None):
         events["consume"] += 1
         state["rounds"] += 1
         if state["fail_first"]:
             state["fail_first"] = False
             raise aiohttp.ClientError("ws connect failed")
+        if on_connected is not None:
+            await on_connected()
         return "disconnected"
 
     async def fake_sleep(_):
@@ -281,7 +313,8 @@ async def test_stream_daemon_gap_fill_runs_before_ws_and_retries_on_error(tmp_pa
 
     await cli._run_stream_daemon(
         cfg, sleep=fake_sleep, should_stop=lambda: state["rounds"] >= 3)
-    assert events == {"fill": 3, "consume": 3}
+    # 首轮建连失败不触发缺口补齐；后两轮建连后才执行 REST 补齐
+    assert events == {"fill": 2, "consume": 3}
 
 
 async def test_stream_daemon_seeds_and_stops_after_stop(tmp_path, monkeypatch):
@@ -294,7 +327,8 @@ async def test_stream_daemon_seeds_and_stops_after_stop(tmp_path, monkeypatch):
     async def fake_fill(cfg_, conn_, until_ms_):
         return 0
 
-    async def fake_consume(cfg_, conn_, *, ws_factory=None, should_stop=None):
+    async def fake_consume(cfg_, conn_, *, ws_factory=None, should_stop=None,
+                           on_connected=None):
         return "stopped"
 
     monkeypatch.setattr(cli, "_ensure_seeded", fake_seed)
