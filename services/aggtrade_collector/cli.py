@@ -288,11 +288,19 @@ async def _consume_ws_connection(cfg: CollectorConfig, conn: sqlite3.Connection,
     ws = None
     last_maint = time.monotonic()
     last_cleanup = last_maint
+    last_data = last_maint
     try:
         session, ws = await factory(url, cfg.ws_heartbeat_seconds)
         logger.info("aggTrade WS 已连接（游标 agg_trade_id=%s）", last_id)
         while should_stop is None or not should_stop():
             now_mono = time.monotonic()
+            if now_mono - last_data >= cfg.ws_stall_timeout_seconds:
+                if batch:
+                    _commit_trades(conn, batch)
+                    batch.clear()
+                logger.warning("aggTrade WS 连接 %.1fs 无数据，判定停滞并重连",
+                               now_mono - last_data)
+                return "stalled"
             if now_mono - last_maint >= cfg.daemon_incremental_interval_seconds:
                 if batch:
                     _commit_trades(conn, batch)
@@ -313,6 +321,8 @@ async def _consume_ws_connection(cfg: CollectorConfig, conn: sqlite3.Connection,
             except asyncio.TimeoutError:
                 continue
             mtype = getattr(message, "type", None)
+            if mtype in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
+                last_data = time.monotonic()
             if mtype == aiohttp.WSMsgType.TEXT:
                 trade = _decode_ws_trade(cfg, message.data)
                 if trade is None:

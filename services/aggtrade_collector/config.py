@@ -44,11 +44,12 @@ class CollectorConfig:
     base_dir: Path
     ws_enabled: bool = True
     ws_base_url: str = "wss://fstream.binance.com"
-    ws_stream_path: str = "/ws"
+    ws_stream_path: str = "/market/ws"
     ws_heartbeat_seconds: float = 20.0
     ws_reconnect_initial_seconds: float = 1.0
     ws_reconnect_max_seconds: float = 30.0
     ws_receive_timeout_seconds: float = 1.0
+    ws_stall_timeout_seconds: float = 10.0
     ws_gap_fill_enabled: bool = True
 
 
@@ -131,6 +132,8 @@ def _validate(raw: Dict[str, Any]) -> None:
             "stream.reconnect_initial_seconds 不得大于 reconnect_max_seconds")
     _require_positive("stream.receive_timeout_seconds",
                       stream["receive_timeout_seconds"])
+    _require_positive("stream.stall_timeout_seconds",
+                      stream["stall_timeout_seconds"])
     if not isinstance(stream.get("gap_fill_enabled"), bool):
         raise ValueError("stream.gap_fill_enabled 必须为布尔值")
 
@@ -183,5 +186,6 @@ def load_config(config_path: Optional[str] = None,
         ws_reconnect_initial_seconds=float(stream["reconnect_initial_seconds"]),
         ws_reconnect_max_seconds=float(stream["reconnect_max_seconds"]),
         ws_receive_timeout_seconds=float(stream["receive_timeout_seconds"]),
+        ws_stall_timeout_seconds=float(stream["stall_timeout_seconds"]),
         ws_gap_fill_enabled=bool(stream["gap_fill_enabled"]),
     )

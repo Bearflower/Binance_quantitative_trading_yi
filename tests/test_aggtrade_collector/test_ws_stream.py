@@ -95,7 +95,7 @@ def test_parse_raw_and_combined_messages_and_reject_invalid():
 def test_build_stream_url(tmp_path):
     cfg = _cfg(tmp_path)
     assert build_agg_trade_stream_url(cfg) == \
-        "wss://fstream.binance.com/ws/ethusdt@aggTrade"
+        "wss://fstream.binance.com/market/ws/ethusdt@aggTrade"
 
 
 async def test_consume_ws_commits_trades_dedupes_and_materializes(tmp_path):
@@ -140,6 +140,40 @@ async def test_consume_ws_stops_on_error_frame_and_keeps_buffered(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM agg_trades").fetchone()[0] == 2
     finally:
         conn.close()
+
+
+async def test_consume_ws_detects_silent_stall(tmp_path):
+    """连接存活但长时间无任何数据帧 → 返回 stalled 触发 REST 补齐与重连。"""
+    cfg = _cfg(tmp_path, ws_receive_timeout_seconds=0.005,
+               ws_stall_timeout_seconds=0.02)
+    conn = repo.open_db(cfg.db_path, cfg.busy_timeout_ms)
+    _seed(conn, [1])
+
+    class _IdleWs(_FakeWs):
+        async def receive(self):
+            await asyncio.sleep(5)
+
+    async def factory(url, heartbeat):
+        return _FakeSession(), _IdleWs([])
+
+    try:
+        reason = await cli._consume_ws_connection(cfg, conn, ws_factory=factory)
+        assert reason == "stalled"
+    finally:
+        conn.close()
+
+
+def test_parse_live_market_message_with_extra_fields():
+    """/market/ws 实测消息带 nq/st 额外字段，仍须正常归一化。"""
+    live = {
+        "e": "aggTrade", "E": 1798598821616, "a": 3236067869, "s": "ETHUSDT",
+        "p": "1539.29", "q": "0.690", "nq": "0.690", "f": 9330730785,
+        "l": 9330730785, "T": 1798598821465, "m": False, "st": 1,
+    }
+    trade = parse_agg_trade_message(live, "ETHUSDT", 999)
+    assert trade["agg_trade_id"] == 3236067869
+    assert trade["price"] == "1539.29"
+    assert trade["trade_time_ms"] == 1798598821465
 
 
 async def test_consume_ws_stops_when_should_stop(tmp_path):
