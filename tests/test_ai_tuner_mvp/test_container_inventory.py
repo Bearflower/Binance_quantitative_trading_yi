@@ -173,6 +173,24 @@ def test_completed_lab_requires_activity_and_strict_deadline():
     assert not lab_round_ok(json.dumps(row), 0, True)
 
 
+def test_four_retired_grid_and_research_successors_are_registered_not_hidden():
+    from ai_tuner.ops.container_inventory import four_retirement_notices, FOUR_RETIRED_SUCCESSORS
+    record = registry()
+    record['entries'][0]['successor'] = 'trading_system-grid'
+    assert partition([], record)[2]
+    assert partition([], record, four=True) == ([], [], [])
+    assert partition([], registry(), four=True)[2]
+    old = container('app-before-release', 'a'*64, 'exited', 'no')
+    assert partition([old], record, four=True) == ([], [old], [])
+    # 未登记的停用组件逐项出通知，且通知不能声称通知/投影/看板已被替代
+    notices = four_retirement_notices([])
+    assert len(notices) == len(FOUR_RETIRED_SUCCESSORS)
+    joined = '\n'.join(notices)
+    assert '无同功能接替' in joined and '网格通知' in joined and '投影' in joined and '看板' in joined
+    present = four_retirement_notices([container('trading_system-grid', 'c'*64)])
+    assert len(present) == len(FOUR_RETIRED_SUCCESSORS) - 1
+
+
 def test_lab_preflight_trace_is_not_a_completed_round(tmp_path, monkeypatch):
     import json
     import time

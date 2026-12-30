@@ -99,6 +99,21 @@ async def test_new_entry_gate_blocks_unresolved_and_uses_verified_stop_time():
 
 
 @pytest.mark.asyncio
+async def test_restart_gate_missing_position_key_stays_rejected_without_crash():
+    strategy = object.__new__(BTCEthStrategy)
+    strategy.db_manager = AsyncMock()
+    strategy.db_manager.fetch_one.return_value = {
+        "state_data": {"positions": {"BTCUSDT": {"episode_entry_order_id": 100}}}
+    }
+    strategy.instance_id = "btc_eth_aggressive"
+    strategy.strategy_name = "btc_eth_aggressive"
+    with patch.dict("os.environ", {"TRADE_ACCOUNT_ID": "default"}):
+        assert await strategy._stop_entry_gate("XRPUSDT") == (
+            False, "STOP position state mismatch",
+        )
+
+
+@pytest.mark.asyncio
 async def test_restart_gate_reads_persisted_unbound_stop_flag():
     strategy = object.__new__(BTCEthStrategy)
     strategy.db_manager = AsyncMock()

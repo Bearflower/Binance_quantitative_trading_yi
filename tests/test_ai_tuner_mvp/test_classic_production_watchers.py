@@ -70,3 +70,40 @@ def test_classic_digest_keeps_pm_entry_and_archive_files_separate(tmp_path, monk
     assert 'pm-only' not in text
     assert json.loads(old.read_text())['covered_until_ms'] == 100
     assert json.loads((tmp_path/'classic/order_archive_checkpoint.json').read_text())['covered_until_ms'] == 200
+
+
+def test_probe_failure_keeps_safe_stage_summary_and_incremental_coverage(tmp_path, monkeypatch):
+    import subprocess
+    timeout = subprocess.TimeoutExpired(['probe'], 100)
+    assert mtpcs_observation.probe_failure_summary(timeout) == '成交与归因：首笔取证超时'
+    failed = subprocess.CalledProcessError(
+        1, ['probe'], stderr=b'Traceback\nRuntimeError: temporary quota exhausted\n')
+    summary = mtpcs_observation.probe_failure_summary(failed)
+    assert summary == '成交与归因：首笔取证失败（RuntimeError）'
+    assert 'temporary quota' not in summary
+    classic = tmp_path / 'classic'
+    classic.mkdir()
+    (classic / 'probe_coverage.json').write_text(json.dumps({
+        k: '2026-12-20T00:00:00+00:00' for k in mtpcs_observation.STRATEGIES}))
+    seen = []
+
+    def read(command, **unused):
+        seen.append(command)
+        if command[0] != 'docker':
+            raise OSError('shadow unavailable')
+        if command[2] == 'ai-tuner':
+            return 'classic'
+        if command[3] == 'trading_system-btc_eth_aggressive':
+            assert command[-1] == '2026-12-20T00:00:00+00:00'
+            return {'strategies': {k: None for k in mtpcs_observation.STRATEGIES},
+                    'covered_until_utc': '2026-12-30T00:00:00+00:00'}
+        if command[3] == 'ai-tuner':
+            return {'matched': {k: 0 for k in mtpcs_observation.STRATEGIES}, 'written': 0,
+                    'persisted': 0, 'covered_until_ms': 300, 'up_to_date': True}
+        return {'strategies': {}}
+
+    monkeypatch.setattr(mtpcs_observation, 'read_json', read)
+    _, errors = mtpcs_observation.prepare(tmp_path, tmp_path / 'shadow', persist=True)
+    assert not any('成交与归因' in item for item in errors)
+    assert json.loads((classic / 'probe_coverage.json').read_text()) == {
+        k: '2026-12-30T00:00:00+00:00' for k in mtpcs_observation.STRATEGIES}

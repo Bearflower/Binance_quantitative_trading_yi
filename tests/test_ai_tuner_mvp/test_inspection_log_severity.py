@@ -55,6 +55,15 @@ def test_execution_facts_complete_cycle_is_info_only_when_healthy(line, expected
     assert severity(line) == expected
 
 
+@pytest.mark.parametrize('line,expected', [
+    ('2026-12-30 03:36:36,184 WARNING services.aggtrade_collector.rest_client: aggTrades 请求失败: ClientOSError', 'warning'),
+    ('2026-12-30 03:36:36,184 WARNING aggtrade_collector: aggTrades 请求失败: ClientOSError', 'warning'),
+    ('2026-12-30 03:36:36,184 ERROR services.aggtrade_collector.rest_client: 请求失败', 'error'),
+])
+def test_logging_warning_with_logger_colon_is_not_error(line, expected):
+    assert severity(line) == expected
+
+
 @pytest.mark.parametrize("attempts", [
     [{"error_count":1}], [{"error_type":"TimeoutError"}], [{"complete":False}],
     [{"error_count":False}], None, [None],

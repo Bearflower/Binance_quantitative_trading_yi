@@ -18,18 +18,18 @@ HOST = Path("/root/trading_system")
 # 12 月 13 日复核宿主前任。下方只读依赖单独核对，不用仓库旧版覆盖。
 AI_SOURCES = {
     "btc_xau_inspection": "4f7626047ba067e05ca3c2d5893123a88de456bda30594fc0c35beaa3a4b11cd",
-    "container_inventory": "2f7474aa435514a477ec8294b7a12bf23368f0aa43ec24f0011c875be9652d5a",
-    "daily_digest": "704294a93814cecc2daac0903f771c45f686477ae44faf33da31651ae1e5c6e4",
-    "digest_outbox": "372e0d90a76a66f96649b8c900b4edfa6b615f62e636385be37b4cfe26392cd9",
+    "container_inventory": "ea9f78ef3af2b11390b68b3bc827003e900d694f0954942b494f3060da02c0ff",
+    "daily_digest": "4ed21ef71f987effa3c91e9dea4af92ef23a108c2350cbecf76877d40290253c",
+    "digest_outbox": "68732e3637a7d420f17b14df1f41f05d067133c8108ec3e1562b49615167aecf",
     "hrs_acceptance": "24e96d7bef760fd778b8a033ba022e484101852c64b42d45f31789cfe7facd4c",
     "hrs_observation": "e7a61417c19f1a8c4e9ff4730b1557ba4553af3a8be3edf11661f3d413966a40",
     "log_retention_check": "fee07a7a12482ce3333674b5ab06f11f867a30d1fd4eccc99508e4b00ed0c186",
-    "morning_split": None,
+    "morning_split": "60b89026adc2480c04669d6fe67c8e25a54f245a3633dda9631480e6c1ea3f2f",
     "mtpcs_entry_probe": "535a0f79afa33fcb848cec5efabe4dde84a581bb82ef90c73e202d6ad3db0baf",
-    "mtpcs_observation": "b5b8a86730188d1e6440b988a38f4c754199497e81e7068d1fc46cf46264dd77",
+    "mtpcs_observation": "adc25ac3db3d3686d0657cf78e9e558d87423ee11eb5cbb97e479209b2abca60",
     "mtpcs_order_archive": "718a33c4cf727508b36fb380d14ce08b8e4deb547efc107157116f951e58511d",
     "mtpcs_shadow_summary": "bbd45ab9babf48b23fa7d96df732ae5d76afbdba0dfc904cbeb4ac0c343e1574",
-    "inspection_log_severity": "d1ed60cd3fd85d0edf98f588caaec581542c76f856eb0dfd2a59a69400dca7b6",
+    "inspection_log_severity": "7701c6f26edc6bd1935b1d38a68135741ebf4d5d9ccb32c5789021ec9ada7fe5",
 }
 AI_DEPENDENCIES = {
     "hrs_report_source_check": "1a52cce687e19fa585de1a12c7464eb3fff5ecc8274a1a586d8670f5b5a1201f",

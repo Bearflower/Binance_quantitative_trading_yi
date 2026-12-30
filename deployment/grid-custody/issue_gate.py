@@ -23,6 +23,7 @@ import traceback
 import urllib.parse
 import urllib.request
 import uuid
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 # ---- 环境变量读取（全部参数来自环境，GRID_CUSTODY_DB_PATH 无默认值）----
@@ -185,13 +186,41 @@ def _signed_get(base_url, api_key, api_secret, endpoint, params):
     return json.loads(body), headers
 
 
+def _require_sequence(payload, label):
+    """空仓核验响应必须是数组；对象、空响应或标量一律视为格式异常。"""
+    need(isinstance(payload, list), f"{label} 响应格式错误：期望数组")
+    return payload
+
+
+def _position_amount(row):
+    """严格解析持仓数量；缺字段、None、bool、非数字、NaN/Inf 都拒绝，不得按 0 处理。"""
+    need(isinstance(row, dict), "positions 行格式错误：期望对象")
+    need("positionAmt" in row, "positions 行缺少 positionAmt")
+    raw = row["positionAmt"]
+    need(not isinstance(raw, bool) and raw is not None, "positionAmt 类型错误")
+    try:
+        amount = Decimal(str(raw).strip())
+    except (InvalidOperation, ValueError, TypeError):
+        raise ValueError("positionAmt 无法解析") from None
+    need(amount.is_finite(), "positionAmt 非有限值")
+    return amount
+
+
 def verify_flat_once(base_url, api_key, api_secret):
-    """单次空仓核验：持仓=0、普通挂单=0、条件单=0；返回 (flat, detail)。"""
+    """单次空仓核验：持仓=0、普通挂单=0、条件单=0；响应畸形时 fail-closed 抛错。"""
     positions, pos_headers = _signed_get(base_url, api_key, api_secret, _POSITION_ENDPOINT, {})
     open_orders, _ = _signed_get(base_url, api_key, api_secret, _OPEN_ORDERS_ENDPOINT, {})
     algo_orders, _ = _signed_get(base_url, api_key, api_secret, _OPEN_ALGO_ORDERS_ENDPOINT,
                                  _CONDITIONAL_PARAMS)
-    pos_count = sum(1 for row in positions if float(row.get("positionAmt", 0)) != 0)
+    positions = _require_sequence(positions, "positions")
+    open_orders = _require_sequence(open_orders, "openOrders")
+    algo_orders = _require_sequence(algo_orders, "openAlgoOrders")
+    pos_count = 0
+    for row in positions:
+        if _position_amount(row) != 0:
+            pos_count += 1
+    for label, rows in (("openOrders", open_orders), ("openAlgoOrders", algo_orders)):
+        need(all(isinstance(row, dict) for row in rows), f"{label} 行格式错误：期望对象")
     flat = pos_count == 0 and len(open_orders) == 0 and len(algo_orders) == 0
     detail = dict(positions=pos_count, open_orders=len(open_orders),
                   algo_orders=len(algo_orders), weight=pos_headers.get("X-MBX-USED-WEIGHT", ""))

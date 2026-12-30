@@ -26,12 +26,18 @@ SYMBOLS = ("BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT")
 STRATEGIES = ("btc_eth", "btc_eth_aggressive")
 
 
-async def inspect_first(db, api):
+async def inspect_first(db, api, resume_after=None):
     now = datetime.now(UTC)
     first, last = collection_window(int(START.timestamp() * 1000), int(now.timestamp() * 1000),
                                     api.use_unified_account, account_cutover_ms(ACCOUNT))
     start = datetime.fromtimestamp(first / 1000, UTC)
     until = datetime.fromtimestamp(last / 1000, UTC)
+    scan_start = start
+    if resume_after is not None:
+        candidate = resume_after if resume_after.tzinfo else resume_after.replace(tzinfo=UTC)
+        candidate = candidate.astimezone(UTC)
+        if start < candidate <= until:
+            scan_start = candidate
     reservations = {}
     recorded_owners = {}
     async with db.transaction(readonly=True):
@@ -56,7 +62,7 @@ async def inspect_first(db, api):
             recorded_owners.setdefault((row["symbol"], row["order_id"]), set()).add(row["strategy"])
 
     result = {strategy: None for strategy in STRATEGIES}
-    oldest = start
+    oldest = scan_start
     found = []
     while oldest <= until and {p[0] for p in found} != set(STRATEGIES):
         newest = min(until, oldest + timedelta(days=1))
@@ -139,21 +145,26 @@ async def inspect_first(db, api):
             "order_status": order["status"], "signals": [dict(row) for row in signals],
             "owners": [dict(row) for row in owners], "checks": checks,
         }
-    return {"checked_at_utc": now, "start": start, "strategies": result}
+    return {"checked_at_utc": now, "start": start, "scan_start": scan_start,
+            "covered_until_utc": until, "strategies": result}
 
 
 async def main():
     structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
     pm = configured_pm()
-    if os.getenv("TRADE_ACCOUNT_ID", ACCOUNT) != ACCOUNT or sys.argv[1] != ('pm' if pm else 'classic'):
+    if (os.getenv("TRADE_ACCOUNT_ID", ACCOUNT) != ACCOUNT or len(sys.argv) not in (2, 3)
+            or sys.argv[1] != ('pm' if pm else 'classic')):
         raise RuntimeError("account mismatch")
+    resume_after = None
+    if len(sys.argv) == 3:
+        resume_after = datetime.fromisoformat(sys.argv[2])
     db = await asyncpg.connect(host=os.environ["DB_HOST"], port=int(os.environ["DB_PORT"]),
                                database=os.environ["DB_NAME"], user=os.environ["DB_USER"],
                                password=os.environ["DB_PASSWORD"])
     api = ReadOnlyBinanceClient(os.environ["BINANCE_API_KEY"], os.environ["BINANCE_API_SECRET"],
                                 use_unified_account=pm, instance_id="mtpcs-entry-probe")
     try:
-        print(json.dumps(await inspect_first(db, api), default=str, ensure_ascii=False))
+        print(json.dumps(await inspect_first(db, api, resume_after), default=str, ensure_ascii=False))
     finally:
         await api.close()
         await db.close()

@@ -1,9 +1,12 @@
 """Four-strategy morning reports. Read-only collectors, no webhook or order client."""
 import datetime as dt
+from decimal import Decimal, InvalidOperation
+import fcntl
 import json
 import os
 import re
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 
@@ -29,6 +32,11 @@ SELECT json_build_object(
           WHERE strategy_id IN ('btc_eth','btc_eth_aggressive','new_coin') AND abs(quantity)>0 ORDER BY 1)
     ELSE NULL END FROM last_point),
  'n',count(*),'last',max(t),'gap',max(t-prev),'gaps',count(*) FILTER(WHERE t-prev>300000),
+ 'gap_intervals',(SELECT coalesce(json_agg(json_build_object('start_ms',prev,'end_ms',t)),'[]'::json)
+                  FROM day WHERE t-prev>300000),
+ 'accepted_gaps',coalesce((SELECT payload->'classic_sampling_gap_exceptions'
+     FROM trading.historical_risk_acceptance WHERE account_id='default'
+     ORDER BY revision DESC LIMIT 1),'[]'::jsonb),
  'blocked',count(*) FILTER(WHERE p->'income_attribution'->>'ready' IS DISTINCT FROM 'true'),
  'timeouts',count(*) FILTER(WHERE p->'income_attribution'->>'reason'='classic_attribution_read_timeout'),
  'budget',count(*) FILTER(WHERE p->'income_attribution'->>'stage'='request_budget'),
@@ -187,6 +195,218 @@ def jobs_report(now):
         return result
 
 
+JOB_JOURNAL = Path('/root/trading_system/logs/ai_tuner/ai-tuner-jobs.jsonl')
+JOURNAL_JOBS = {'allocation_shadow': '10:05 影子分配', 'reduced_trial_daily': '10:15 日评估'}
+JOB_FAILURE_STATUSES = {'error', 'missed', 'max_instances', 'queue_timeout', 'already_waiting'}
+
+
+def journal_job_status(rows, now):
+    """按持久任务回执判定昨日两项定时任务；缺记录时明确待核查而非推断未执行。"""
+    target = (now - dt.timedelta(days=1)).date()
+    seen = {job: set() for job in JOURNAL_JOBS}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        job = row.get('job_id')
+        if job not in seen:
+            continue
+        slot = row.get('scheduled_utc')
+        try:
+            stamp = dt.datetime.fromisoformat(str(slot).replace('Z', '+00:00')).astimezone(TZ)
+        except (TypeError, ValueError):
+            continue
+        if stamp.date() != target or stamp.hour != 10:
+            continue
+        status = row.get('status')
+        if isinstance(status, str):
+            seen[job].add(status)
+    labels = []
+    for job, label in JOURNAL_JOBS.items():
+        statuses = seen[job]
+        if statuses & JOB_FAILURE_STATUSES:
+            state = '调度异常'
+        elif 'completed' in statuses:
+            state = '调度完成'
+        elif 'submitted' in statuses:
+            state = '缺结束记录'
+        else:
+            state = '回执缺失，待核查'
+        labels.append(f'{label} {state}')
+    return ('昨日' + '，'.join(labels), any(not item.endswith('调度完成') for item in labels))
+
+
+def jobs_report(now, journal=JOB_JOURNAL):
+    paths = [Path(journal)] + [Path(str(journal) + f'.{i}') for i in range(1, 4)]
+    rows = []
+    found = False
+    for path in paths:
+        try:
+            with path.open(encoding='utf-8', errors='ignore') as stream:
+                found = True
+                for line in stream:
+                    try:
+                        item = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(item, dict):
+                        rows.append(item)
+        except OSError:
+            continue
+    if not found:
+        return ('昨日' + '，'.join(f'{label} 回执缺失，待核查'
+                                 for label in JOURNAL_JOBS.values()), True)
+    return journal_job_status(rows, now)
+
+
+def risk_gaps(risk):
+    """将超 5 分钟缺口拆分为已批准历史与新增/未恢复，避免混合计数。"""
+    intervals = risk.get('gap_intervals')
+    if not isinstance(intervals, list):
+        total = int(risk.get('gaps') or 0)
+        return total, 0, total
+    accepted = set()
+    raw_accepted = risk.get('accepted_gaps')
+    if isinstance(raw_accepted, list):
+        for item in raw_accepted:
+            if isinstance(item, dict):
+                try:
+                    accepted.add((int(item['start_ms']), int(item['end_ms'])))
+                except (KeyError, TypeError, ValueError):
+                    continue
+    total = approved = 0
+    for item in intervals:
+        if not isinstance(item, dict):
+            continue
+        total += 1
+        try:
+            pair = (int(item['start_ms']), int(item['end_ms']))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if pair in accepted:
+            approved += 1
+    return total, approved, total - approved
+
+
+GRID_CUSTODY_STATE_DIR = Path('/root/trading_system/data/grid/.field122')
+GRID_CUSTODY_LOCK_PATH = Path('/root/trading_system/data/grid/grid_execution.lock')
+GRID_CUSTODY_RUN_DIR = Path('/run/grid-custody122')
+GRID_CUSTODY_CONTAINERS = ('grid-custody-122', 'grid-watch-122')
+GRID_CUSTODY_STALE_MS = 120000
+
+
+def _lock_holder_count(lock_stat, proc_locks):
+    """统计 /proc/locks 中与锁文件同设备同 inode 的 FLOCK 条目数。"""
+    major, minor, inode = os.major(lock_stat.st_dev), os.minor(lock_stat.st_dev), lock_stat.st_ino
+    count = 0
+    try:
+        lines = Path(proc_locks).read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 7 or parts[1] != 'FLOCK':
+            continue
+        fields = parts[5].split(':')
+        if len(fields) != 3:
+            continue
+        try:
+            device_major, device_minor, lock_inode = int(fields[0], 16), int(fields[1], 16), int(fields[2])
+        except ValueError:
+            continue
+        if (device_major, device_minor, lock_inode) == (major, minor, inode):
+            count += 1
+    return count
+
+
+def grid_custody(now=None, *, state_dir=GRID_CUSTODY_STATE_DIR,
+                 lock_path=GRID_CUSTODY_LOCK_PATH, run_dir=GRID_CUSTODY_RUN_DIR,
+                 proc_locks='/proc/locks'):
+    """只读核验网格留守：锁仍被单一持有、容器存活、心跳/告警新鲜、库锁定且无新决策。"""
+    now = now or dt.datetime.now(TZ)
+    now_ms = int(now.timestamp() * 1000)
+    issues = []
+    try:
+        pre = json.loads((Path(state_dir) / 'pre.json').read_text())
+        if not isinstance(pre, dict):
+            raise ValueError('invalid pre')
+    except (OSError, ValueError, TypeError):
+        return False, '网格留守证据缺失：pre.json 不可读'
+    for name in GRID_CUSTODY_CONTAINERS:
+        try:
+            result = subprocess.run(
+                ['docker', 'inspect', '--format', '{{.State.Status}}', name],
+                capture_output=True, text=True, timeout=10)
+            status = result.stdout.strip() if result.returncode == 0 else 'missing'
+        except (OSError, subprocess.SubprocessError):
+            status = 'unavailable'
+        if status != 'running':
+            issues.append(f'{name} 未运行（{status}）')
+    lock_path = Path(lock_path)
+    try:
+        lock_stat = lock_path.stat()
+        if [lock_stat.st_dev, lock_stat.st_ino] != pre.get('lock'):
+            issues.append('锁文件身份与冻结基线不一致')
+        holder = _lock_holder_count(lock_stat, proc_locks)
+        if holder != 1:
+            issues.append(f'锁持有者数量异常（{holder if holder is not None else "未知"}）')
+        with lock_path.open('rb') as stream:
+            try:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+                issues.append('执行锁未被持有')
+            except BlockingIOError:
+                pass
+    except OSError:
+        issues.append('执行锁不可读')
+    db_file = Path(pre.get('db') or '/root/trading_system/data/grid/grid_execution_classic_89160896.sqlite3')
+    try:
+        conn = sqlite3.connect(f'file:{db_file}?mode=ro', uri=True, timeout=10)
+        try:
+            if conn.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
+                issues.append('网格库完整性检查失败')
+            row = conn.execute('SELECT state, lock_reason FROM engine_state WHERE id=1').fetchone()
+            if not row or row[0] != 'LOCKED' or not row[1]:
+                issues.append('网格引擎非 LOCKED')
+            active_epochs = conn.execute(
+                "SELECT COUNT(*) FROM grid_epoch WHERE status <> 'CLOSED'").fetchone()[0]
+            if active_epochs:
+                issues.append(f'存在活动网格轮次 {active_epochs}')
+            stop_ms = pre.get('stopped_at_ms') or pre.get('at_ms')
+            if type(stop_ms) is not int:
+                issues.append('冻结基线缺少停止时间')
+            else:
+                new_decisions = conn.execute(
+                    'SELECT COUNT(*) FROM decisions WHERE created_at_ms > ?', (stop_ms,)).fetchone()[0]
+                if new_decisions:
+                    issues.append(f'冻结后新增决策 {new_decisions}')
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError, TypeError, ValueError):
+        issues.append('网格库不可读或核验失败')
+    try:
+        gate = json.loads((Path(run_dir) / 'input/gate.json').read_text())
+        beat = json.loads((Path(run_dir) / 'beat/beat.json').read_text())
+        alarm = json.loads((Path(run_dir) / 'alarm/state.json').read_text())
+        if not isinstance(gate, dict) or not isinstance(beat, dict) or not isinstance(alarm, dict):
+            raise ValueError('invalid runtime state')
+        if gate.get('session') and beat.get('session') != gate.get('session'):
+            issues.append('心跳会话与 gate 不一致')
+        beat_ms = beat.get('updated_at_ms')
+        if (type(beat_ms) is not int or beat.get('status') != 'LOCKED_ONLY'
+                or not -5000 <= now_ms - beat_ms <= GRID_CUSTODY_STALE_MS):
+            issues.append('锁心跳过期或状态异常')
+        alarm_ms = alarm.get('updated_at_ms')
+        if (type(alarm_ms) is not int or alarm.get('status') != 'CUSTODY_OBSERVED'
+                or not -5000 <= now_ms - alarm_ms <= GRID_CUSTODY_STALE_MS):
+            issues.append('留守告警状态过期或非 CUSTODY_OBSERVED')
+    except (OSError, ValueError, TypeError):
+        issues.append('心跳/告警/gate 证据不可读')
+    if issues:
+        return False, '网格留守证据异常：' + '；'.join(issues)
+    return True, ('网格留守正常：两容器运行，单锁持有，数据库 LOCKED 且无新增活动轮次/决策，'
+                  '心跳与告警新鲜（CUSTODY_OBSERVED）。')
+
+
 def collect():
     data={}
     for key,fn in [('db',database),('jobs',lambda:jobs_report(dt.datetime.now(TZ))),('facts',lambda:fact_report(int(dt.datetime.now(TZ).timestamp()*1000)))]:
@@ -194,12 +414,27 @@ def collect():
             data[key]=fn()
         except Exception as err:
             print('read failure',key,type(err).__name__,file=sys.stderr)
+    try:
+        ok, text = grid_custody()
+        data['grid_custody'] = (text, not ok)
+    except Exception as err:
+        print('read failure', 'grid_custody', type(err).__name__, file=sys.stderr)
     return data
 
 def policy(plan,policies,now):
     entries=plan.get('entries') or {}
     warnings=[]
-    if str(plan.get('month'))!=now.strftime('%Y-%m') or set(entries)!=set(NAMES):
+    extra=set(entries)-set(NAMES)
+    legacy_hrs=None
+    if (str(plan.get('month'))==now.strftime('%Y-%m') and set(NAMES)<=set(entries)
+            and extra=={'hrs'}):
+        try:
+            if Decimal(str(entries['hrs']))==Decimal('52.36'):
+                legacy_hrs=entries['hrs']
+        except (InvalidOperation,ValueError):
+            pass
+    if (str(plan.get('month'))!=now.strftime('%Y-%m') or not set(NAMES)<=set(entries)
+            or (extra and legacy_hrs is None)):
         warnings.append('待复核计划月份或策略范围')
     rows=[f"主账户计划 {plan.get('month','缺失')}，网格独立。额度与开仓许可分开核对。"]
     for key,label in NAMES.items():
@@ -214,7 +449,9 @@ def policy(plan,policies,now):
         elif end-now<=dt.timedelta(days=7):
             warnings.append(label+' 授权七日内到期')
         rows.append(f"{label} {entries.get(key,'缺失')} USDT，{item['mode']}，开仓上限 {item['cap']}，到期 {end:%m-%d %H:%M}，加仓{'允许' if item['add'] else '禁止'}，分配{'冻结' if item['frozen'] else '未冻结'}。")
-    if 'hrs' in entries:
+    if legacy_hrs is not None:
+        rows.append('当前账本含已批准 HRS 过渡旧账 52.36 USDT，禁止按旧规则回写。')
+    elif 'hrs' in entries:
         rows.append('当前账本仍含 HRS，禁止按旧规则回写。')
     return '\n'.join(rows+warnings),bool(warnings)
 
@@ -236,9 +473,10 @@ def trading(entries,now,data):
         if risk.get('mismatch') is not False:
             reasons+='，交易所快照与策略持仓币对不一致或无法核对'
         limit='未知' if risk.get('limit') is None else f"{float(risk['limit']):.2%}"
-        add('主账户风险',f"{risk['status']}，采样回撤 {dd}，预算 {limit}。原因 {reasons}。\n24 小时 {risk['n']} 点，最长间隔 {(risk['gap'] or 0)/1000:.1f} 秒，超 5 分钟 {risk['gaps']} 段，最新点距今 {age//1000} 秒。",
-            risk.get("mismatch") is not False or not 0<=age<=300000 or risk['gaps'] or not str(risk['status']).startswith('VERIFIED') or risk.get('dd') is None or risk['n']<2)
-        add('AI Tuner 任务',f"{jobs}。\n风险轮次归因未就绪 {risk['blocked']}，读取超时 {risk['timeouts']}，请求预算阶段异常 {risk['budget']}。进程资源见 07:30。",
+        gap_total,gap_approved,gap_new=risk_gaps(risk)
+        add('主账户风险',f"{risk['status']}，采样回撤 {dd}，预算 {limit}。原因 {reasons}。\n24 小时 {risk['n']} 点，最长间隔 {(risk['gap'] or 0)/1000:.1f} 秒，超 5 分钟 {gap_total} 段（已批准历史 {gap_approved} 段，新增/未恢复 {gap_new} 段），最新点距今 {age//1000} 秒。",
+            risk.get("mismatch") is not False or not 0<=age<=300000 or gap_new > 0 or not str(risk['status']).startswith('VERIFIED') or risk.get('dd') is None or risk['n']<2)
+        add('AI Tuner 任务',f"{jobs}。\n风险轮次归因未就绪 {risk['blocked']}，读取超时 {risk['timeouts']}，请求预算阶段异常 {risk['budget']}（类别可能重叠）。进程资源见 07:30。",
             job_warn or risk['blocked'] or risk['timeouts'] or risk['budget'] or not 0<=age<=300000)
     else:
         add('主账户风险',*unknown)
@@ -266,11 +504,8 @@ def trading(entries,now,data):
             warn=warn or mt_warn
             if mt_warn:lines.append(summary or '实盘归因待核实')
         add(label,'\n'.join(lines),warn)
-    grid,gw=existing('grid')
-    eligible='72小时队列资格：通过' in grid
-    if not eligible:
-        grid=grid.replace('异常：无','实时服务异常：无（72 小时连续性未验收）')
-    add('网格实盘与检查点',grid,gw or not eligible)
+    grid_text,grid_warn=data.get('grid_custody',('网格留守证据缺失，待核查',True))
+    add('网格实盘与检查点','网格交易已停用，当前仅留守监控。\n'+grid_text,grid_warn)
     add('成交与收入采集',*data.get('facts',unknown))
     try:
         capital=policy(plan,policies,now)
@@ -366,6 +601,10 @@ if __name__=='__main__':
         for line in sys.stdin:
             if not routed(line,sys.argv[2]):
                 print(line,end='')
+        raise SystemExit(0)
+    if sys.argv[1:]==['grid-custody'] and os.environ.get('TRADING_PORTFOLIO')=='four-v1':
+        ok,text=grid_custody()
+        print('OK' if ok else 'ERROR',text.replace('\t',' ').replace('\n',' '),sep='\t')
         raise SystemExit(0)
     if sys.argv[1:]!=['host'] or os.environ.get('TRADING_PORTFOLIO')!='four-v1':
         raise SystemExit(2)

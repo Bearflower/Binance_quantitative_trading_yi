@@ -156,7 +156,9 @@ def wait_for_sections(dirs, day: dt.date, deadline_seconds: int, poll_seconds: i
     deadline = time.monotonic() + max(0, deadline_seconds)
     while True:
         entries, warnings = collect(dirs, day)
-        required = (('grid','mtpcs','profit') if digest_outbox.four_profile()
+        # 四策略模式下网格实盘报告已停用，改由 morning_split 的留守联检证据覆盖，
+        # 等待段只保留仍由 AI Tuner 产出的 mtpcs / profit。
+        required = (('mtpcs','profit') if digest_outbox.four_profile()
                     else tuple(row[0] for row in digest_outbox.active_sections()))
         if all(key in entries for key in required) or time.monotonic() >= deadline:
             return entries, warnings

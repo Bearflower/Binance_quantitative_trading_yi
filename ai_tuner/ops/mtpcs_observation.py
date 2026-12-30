@@ -240,6 +240,19 @@ def render(entries, shadow, errors, archive=None):
     return "\n".join(lines)
 
 
+def probe_failure_summary(exc):
+    """只保留可安全上报告的失败阶段与异常类名，不暴露完整子进程输出。"""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return "成交与归因：首笔取证超时"
+    stderr = getattr(exc, "stderr", b"") or b""
+    text = stderr.decode(errors="ignore") if isinstance(stderr, bytes) else str(stderr)
+    import re
+    names = re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception))\b", text)
+    detail = names[-1] if names else (
+        f"exit={exc.returncode}" if isinstance(exc, subprocess.CalledProcessError) else type(exc).__name__)
+    return f"成交与归因：首笔取证失败（{detail}）"
+
+
 def prepare(state_dir, ledger, *, persist):
     try:
         mode = read_json(["docker", "exec", "ai-tuner", "python", "-c",
@@ -250,7 +263,9 @@ def prepare(state_dir, ledger, *, persist):
     if mode == "classic":
         state_dir = state_dir / "classic"
     state_file = state_dir / "first_entries.json"
+    coverage_file = state_dir / "probe_coverage.json"
     cached = {}
+    coverage = {}
     entries, shadow, archive, errors = {}, None, None, []
     try:
         if mode not in ('pm', 'classic'):
@@ -260,15 +275,35 @@ def prepare(state_dir, ledger, *, persist):
         verified = {key: row for key, row in cached.items() if row and row["state"] == "verified"}
         entries = verified
         if set(verified) != set(STRATEGIES):
-            result = read_json(
-                ["docker", "exec", "-i", "trading_system-btc_eth_aggressive", "python", "-", mode],
-                source=(OPS / "mtpcs_entry_probe.py").read_bytes(), timeout=100,
-            )
+            if coverage_file.exists():
+                loaded = json.loads(coverage_file.read_text())
+                if isinstance(loaded, dict):
+                    coverage = loaded
+            missing = [key for key in STRATEGIES if key not in verified]
+            resume = None
+            if missing and all(isinstance(coverage.get(key), str) and coverage.get(key)
+                               for key in missing):
+                try:
+                    resume = min(datetime.fromisoformat(coverage[key]) for key in missing).isoformat()
+                except (TypeError, ValueError):
+                    resume = None
+            command = ["docker", "exec", "-i", "trading_system-btc_eth_aggressive",
+                       "python", "-", mode]
+            if resume:
+                command.append(resume)
+            result = read_json(command, source=(OPS / "mtpcs_entry_probe.py").read_bytes(), timeout=100)
             entries = merge_entries(verified, result["strategies"])
             if persist:
                 write_evidence(state_file, entries)
+                covered = result.get("covered_until_utc")
+                if isinstance(covered, str) and covered:
+                    updated = {}
+                    for key in STRATEGIES:
+                        if entries.get(key) is None:
+                            updated[key] = covered
+                    write_evidence(coverage_file, updated)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-        errors.append(f"成交与归因（{type(exc).__name__}）")
+        errors.append(probe_failure_summary(exc))
     try:
         if mode not in ('pm', 'classic'):
             raise ValueError("调优器账户模式未知")

@@ -2526,7 +2526,14 @@ class BTCEthStrategy:
                 state = row.get("state_data")
                 if isinstance(state, str):
                     state = json.loads(state)
-                saved = state["positions"][symbol]
+                if not isinstance(state, dict):
+                    return False, "STOP state invalid"
+                positions = state.get("positions")
+                if not isinstance(positions, dict):
+                    return False, "STOP position state mismatch"
+                saved = positions.get(symbol)
+                if not isinstance(saved, dict):
+                    return False, "STOP position state mismatch"
                 if (saved.get("episode_entry_order_id") is None
                         and saved.get("stop_loss_order_id") is not None):
                     if not await self._cancelled_legacy_stop_is_flat(symbol, saved):

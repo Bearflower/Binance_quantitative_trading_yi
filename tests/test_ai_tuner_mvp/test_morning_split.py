@@ -12,16 +12,21 @@ def test_daily_ownership(monkeypatch):
     rows={k:dict(text=k,status='ok',summary='') for k in ['logs','mtpcs','btc_xau','xau','profit','grid']}
     rows['logs']['text']='server-only'
     rows['mtpcs'].update(text='实盘\n\n影子缺口',status='warn',summary='方向影子研究数据有缺口')
-    rows['grid']['text']='异常：无\n72小时队列资格：未通过'
+    rows['grid']['text']='旧网格报告不应被采纳'
     rows['profit'].update(status='skip',summary='未触发')
-    data=dict(db=({}, {}, {}, {k:dict(signals=0,fills=0,positions=0,orders=0,unprotected=0) for k in m.NAMES}))
+    data=dict(db=({}, {}, {}, {k:dict(signals=0,fills=0,positions=0,orders=0,unprotected=0) for k in m.NAMES}),
+              grid_custody=('网格留守正常：两容器运行，单锁持有。',False))
     body=digest.render(rows,now,evidence=data)
     core,appendix=body.split('研究附录')
     assert core.count('/8 ')==8 and 'server-only' not in body
     assert '影子缺口' in appendix and '影子缺口' not in core
+    assert '旧网格报告不应被采纳' not in body
     assert 'MCTPS' not in core.splitlines()[1]
-    assert '网格' in core.splitlines()[1] and '利润提取' not in core.splitlines()[1]
+    assert '网格' not in core.splitlines()[1] and '利润提取' not in core.splitlines()[1]
+    assert '网格留守正常' in core and '网格交易已停用' in core
     assert '证据缺失' in core and '未发现异常' not in core
+    data['grid_custody']=('网格留守证据异常：执行锁未被持有',True)
+    assert '网格实盘与检查点' in digest.render(rows,now,evidence=data).splitlines()[1]
     rows['xau']['text']='研究'*21000
     msgs=digest.build_messages(rows,now,evidence=data)
     assert len(msgs)>1 and all(digest.payload_bytes(x)<=digest.MAX_PAYLOAD_BYTES for x in msgs)
@@ -68,6 +73,9 @@ def test_policy_reminder():
     item['expires']=(now+dt.timedelta(days=8)).isoformat()
     assert not m.policy(plan,policies,now)[1]
     plan['entries']['hrs']='52.36'
+    body,warn=m.policy(plan,policies,now)
+    assert not warn and 'HRS 过渡旧账 52.36' in body
+    plan['entries']['hrs']='52.37'
     assert m.policy(plan,policies,now)[1]
 
 def test_scheduler_no_registration_as_success():
@@ -75,6 +83,75 @@ def test_scheduler_no_registration_as_success():
     assert w and '缺结束' in text and '缺执行' in text
     assert not m.job_status(['Job "缩量试跑日巡检 (trigger)" executed successfully',
                              'Job "EvidenceJobs.run_allocation_shadow (trigger)" executed successfully'])[1]
+
+def test_journal_receipts_survive_container_recreate(tmp_path):
+    target=now-dt.timedelta(days=1)
+    slots=[('allocation_shadow',target.replace(hour=10,minute=5).isoformat()),
+           ('reduced_trial_daily',target.replace(hour=10,minute=15).isoformat())]
+    lines=[]
+    for job,slot in slots:
+        lines.append(json.dumps(dict(job_id=job,scheduled_utc=slot,observed_utc=slot,
+                                     status='submitted',generation='g')))
+        lines.append(json.dumps(dict(job_id=job,scheduled_utc=slot,observed_utc=slot,
+                                     status='completed',generation='g')))
+    path=tmp_path/'ai-tuner-jobs.jsonl'
+    path.write_text('\n'.join(lines)+'\n')
+    text,warn=m.jobs_report(now,journal=path)
+    assert not warn and text.count('调度完成')==2
+    lines.append(json.dumps(dict(job_id='allocation_shadow',scheduled_utc=slots[0][1],
+                                 observed_utc=slots[0][1],status='error',generation='g')))
+    path.write_text('\n'.join(lines)+'\n')
+    text,warn=m.jobs_report(now,journal=path)
+    assert warn and '调度异常' in text
+    assert m.jobs_report(now,journal=tmp_path/'missing.jsonl')[1]
+
+def test_risk_gaps_split_accepted_and_new():
+    risk={'gaps':3,'gap_intervals':[
+        {'start_ms':1,'end_ms':2},{'start_ms':3,'end_ms':4},{'start_ms':5,'end_ms':6}],
+        'accepted_gaps':[{'start_ms':1,'end_ms':2},{'start_ms':3,'end_ms':4}]}
+    assert m.risk_gaps(risk)==(3,2,1)
+    assert m.risk_gaps({'gaps':2})==(2,0,2)
+
+def test_grid_custody_requires_single_held_lock_and_fresh_evidence(tmp_path,monkeypatch):
+    import os, sqlite3, fcntl, subprocess
+    state=tmp_path/'state'; state.mkdir()
+    run=tmp_path/'run'; (run/'input').mkdir(parents=True); (run/'beat').mkdir(); (run/'alarm').mkdir()
+    db=tmp_path/'grid.sqlite3'
+    conn=sqlite3.connect(db)
+    conn.executescript('CREATE TABLE engine_state(id INTEGER PRIMARY KEY,state TEXT,lock_reason TEXT);'
+                       'CREATE TABLE grid_epoch(status TEXT);'
+                       'CREATE TABLE decisions(decision_id INTEGER PRIMARY KEY,created_at_ms INTEGER);')
+    conn.execute("INSERT INTO engine_state VALUES(1,'LOCKED','field122')")
+    conn.execute("INSERT INTO grid_epoch VALUES('CLOSED')")
+    conn.execute("INSERT INTO decisions VALUES(1,10)")
+    conn.commit(); conn.close()
+    lock=tmp_path/'grid.lock'; lock.write_bytes(b'x')
+    stat=lock.stat()
+    stamp=int(now.timestamp()*1000)
+    (state/'pre.json').write_text(json.dumps({'db':str(db),'lock':[stat.st_dev,stat.st_ino],
+                                              'stopped_at_ms':100,'at_ms':90}))
+    (run/'input/gate.json').write_text(json.dumps({'session':'s1'}))
+    (run/'beat/beat.json').write_text(json.dumps({'session':'s1','status':'LOCKED_ONLY',
+                                                  'updated_at_ms':stamp-1000}))
+    (run/'alarm/state.json').write_text(json.dumps({'status':'CUSTODY_OBSERVED',
+                                                    'updated_at_ms':stamp-1000}))
+    proc=tmp_path/'locks'
+    proc.write_text(f"1: FLOCK  ADVISORY  WRITE 123 {os.major(stat.st_dev):02x}:"
+                    f"{os.minor(stat.st_dev):02x}:{stat.st_ino} 0 EOF\n")
+    class FakeSubprocess:
+        SubprocessError=subprocess.SubprocessError
+        @staticmethod
+        def run(*a,**k): return subprocess.CompletedProcess(a[0],0,'running\n','')
+    monkeypatch.setattr(m,'subprocess',FakeSubprocess)
+    held=lock.open('rb'); fcntl.flock(held.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+    try:
+        ok,text=m.grid_custody(now,state_dir=state,lock_path=lock,run_dir=run,proc_locks=proc)
+        assert ok and '网格留守正常' in text
+        (run/'alarm/state.json').write_text(json.dumps({'status':'ACTIVE','updated_at_ms':stamp}))
+        ok,text=m.grid_custody(now,state_dir=state,lock_path=lock,run_dir=run,proc_locks=proc)
+        assert not ok and 'CUSTODY_OBSERVED' in text
+    finally:
+        fcntl.flock(held.fileno(),fcntl.LOCK_UN); held.close()
 
 def test_only_verified_success_filtered():
     row=dict(account_id='default',account_mode='classic',attempts=[dict(complete=True,error_count=0)],

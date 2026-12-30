@@ -62,6 +62,7 @@ load_inspection_inventory() {
             lab) record_result "OK" "$detail" ;;
             lab_warn) record_result "WARN" "$detail" ;;
             active) CONTAINERS+="${detail}"$'\n' ;;
+            notice) record_result "OK" "$detail" ;;
             issue) record_result "ERROR" "$detail" ;;
             history) INVENTORY_HISTORY+=("$detail") ;;
         esac
@@ -93,7 +94,9 @@ check_project_status() {
                 CONTAINER_HEALTH=$(docker inspect --format '{{.State.Health.Status}}' "$CONTAINER_NAME" 2>/dev/null || echo "unknown")
                 
                 if [[ "$CONTAINER_STATUS" == "running" ]]; then
-                    if [[ "$CONTAINER_NAME" == "trading_system-hrs-research-observer" && "$CONTAINER_HEALTH" != "unhealthy" ]]; then
+                    if [[ "$CONTAINER_NAME" == "grid-custody-122" || "$CONTAINER_NAME" == "grid-watch-122" ]]; then
+                        record_result "OK" "网格留守容器运行中：$CONTAINER_NAME（锁/心跳/告警由联合核验确认）"
+                    elif [[ "$CONTAINER_NAME" == "trading_system-hrs-research-observer" && "$CONTAINER_HEALTH" != "unhealthy" ]]; then
                         if timeout 10s /usr/bin/python3 -c 'import sys; sys.path.insert(0, "/root/trading_system/ai_tuner/ops"); import hrs_observation as h; _, issues = h.quotes(h.dt.datetime.now(h.digest_outbox.TZ)); sys.exit(bool(issues))' >/dev/null 2>&1; then
                             record_result "OK" "HRS 盘口观察器读库心跳正常：$CONTAINER_NAME"
                         else
@@ -1006,6 +1009,16 @@ main() {
     check_additional_items
     if [[ "${TRADING_PORTFOLIO:-legacy}" == four-v1 ]]; then
         local details level message
+        if details=$(python3 "$SCRIPT_DIR/morning_split.py" grid-custody) && [[ -n "$details" ]]; then
+            while IFS=$'\t' read -r level message; do
+                case "$level" in
+                    OK|WARN|ERROR) record_result "$level" "$message" ;;
+                    *) record_result ERROR "无法识别的网格留守核验结果" ;;
+                esac
+            done <<< "$details"
+        else
+            record_result ERROR "网格留守联合核验执行失败"
+        fi
         if details=$(python3 "$SCRIPT_DIR/morning_split.py" host) && [[ -n "$details" ]]; then
             while IFS=$'\t' read -r level message; do
                 case "$level" in

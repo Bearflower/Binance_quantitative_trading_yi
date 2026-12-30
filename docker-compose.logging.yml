@@ -17,6 +17,12 @@ services:
   ai-tuner:
     logging: !override
       driver: journald
+  main-risk-sampler:
+    logging: !override
+      driver: journald
+  user-data-stream:
+    logging: !override
+      driver: journald
   ai-tuner-snapshot:
     logging: !override
       driver: journald

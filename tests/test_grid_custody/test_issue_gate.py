@@ -489,13 +489,23 @@ def test_verify_flat_once_not_flat_when_any_leg_nonzero():
         assert detail["positions"] + detail["open_orders"] + detail["algo_orders"] >= 1
 
 
-def test_verify_flat_once_missing_positionamt_counts_as_zero():
-    """positionAmt 字段缺失（get 默认 0）→ 视为空仓（边界）。"""
+@pytest.mark.parametrize("responses", [
+    ([{"symbol": "ETHUSDT"}], [], []),
+    ([{"positionAmt": None}], [], []),
+    ([{"positionAmt": "NaN"}], [], []),
+    ([{"positionAmt": True}], [], []),
+    ([1], [], []),
+    ({}, [], []),
+    ([], {}, []),
+    ([], [], [1]),
+])
+def test_verify_flat_once_rejects_malformed_response_instead_of_flat(responses):
+    """响应畸形/缺 positionAmt 必须 fail-closed 抛错，不能当作空仓。"""
+    positions, orders, algo = responses
     with patch.object(issue_gate, "_signed_get",
-                      side_effect=[([{"symbol": "ETHUSDT"}], {}), ([], {}), ([], {})]):
-        flat, detail = issue_gate.verify_flat_once("https://fapi.binance.com", "k", "s")
-    assert flat is True
-    assert detail["positions"] == 0
+                      side_effect=[(positions, {}), (orders, {}), (algo, {})]):
+        with pytest.raises(ValueError):
+            issue_gate.verify_flat_once("https://fapi.binance.com", "k", "s")
 
 
 # ---------- verify_flat_twice 两轮拒绝与间隔达标分支 ----------

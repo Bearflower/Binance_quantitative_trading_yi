@@ -37,7 +37,7 @@ def severity(line: str) -> str:
         if match is None:
             match = re.match(r"^(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL):", line)
         if match is None:
-            match = re.match(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} (WARNING|ERROR|CRITICAL|FATAL) [\w.]+\s", line)
+            match = re.match(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} (WARNING|ERROR|CRITICAL|FATAL) [\w.]+:?\s", line)
         level = match.group(1) if match else None
     if level:
         level = level.lower()

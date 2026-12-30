@@ -15,6 +15,18 @@ import sys
 
 RETIRED_SUCCESSORS = frozenset(('trading_system-hrs', 'trading_system-hrs-acceptance',
                                  'ai-tuner-snapshot'))
+# 四策略模式下已批准停用的网格/研究方向容器；缺接替实例不再报错，
+# 但必须在巡检报告中逐项显式登记，且不能声称通知/投影/看板功能已被替代。
+FOUR_RETIRED_NOTICES = {
+    'trading_system-grid': '网格交易已停用，由留守容器 grid-custody-122 / grid-watch-122 接管；交易未恢复',
+    'trading_system-grid-executor': '网格执行器已停用，改由留守锁保持；无新轮次执行器',
+    'trading_system-grid-realtime': '网格实时服务已停用，由 grid-watch-122 只读留守观察接管',
+    'trading_system-grid-notifier': '网格通知服务已随网格停用，无同功能接替，恢复前需重建告警链',
+    'trading_system-grid-pg-projector': '网格 PG 投影服务已随网格停用，无同功能接替，仅保留历史只读数据',
+    'trading_system-grid-dashboard-exporter': '网格看板导出已随网格停用，无同功能接替，网格看板不再更新',
+    'trading_system-mtpcs-direction-shadow': '方向影子研究任务已停用，仅单列研究缺口，不阻断交易入口',
+}
+FOUR_RETIRED_SUCCESSORS = frozenset(FOUR_RETIRED_NOTICES)
 DEFAULT_REGISTRY = Path("/root/trading_system/.ops/container_retirements.json")
 
 
@@ -128,9 +140,11 @@ def partition(containers: list[dict], registry: dict, *,
         if (four is True and item is None and entry["successor"] in RETIRED_SUCCESSORS
                 and entry["successor"] not in by_name):
             continue
-        if entry["successor"] not in by_name:
-            issues.append(f"退役登记的接替实例缺失: {entry['successor']}")
         successor = by_name.get(entry["successor"])
+        retired_without_successor = (
+            four is True and successor is None and entry["successor"] in FOUR_RETIRED_SUCCESSORS)
+        if entry["successor"] not in by_name and not retired_without_successor:
+            issues.append(f"退役登记的接替实例缺失: {entry['successor']}")
         if require_healthy_successor and explicit and successor is not None and (
                 successor["State"]["Status"] != "running"
                 or successor["State"].get("Health", {}).get("Status") != "healthy"):
@@ -141,7 +155,7 @@ def partition(containers: list[dict], registry: dict, *,
         if (item["Id"] != entry["id"] or item["Name"].lstrip("/") != entry["name"]
                 or (not _source_matches(item, entry) if explicit else item["State"]["Status"] != "exited")
                 or item["HostConfig"].get("RestartPolicy", {}).get("Name") != "no"
-                or entry["successor"] not in by_name):
+                or (entry["successor"] not in by_name and not retired_without_successor)):
             issues.append(f"退役登记状态漂移或接替实例缺失: {entry['name']}")
             continue
         retired_ids.add(item["Id"])
@@ -150,6 +164,12 @@ def partition(containers: list[dict], registry: dict, *,
         raise ValueError("退役接替实例不能同时登记为退役")
     return ([c for c in containers if c["Id"] not in retired_ids],
             [c for c in containers if c["Id"] in retired_ids], list(dict.fromkeys(issues)))
+
+
+def four_retirement_notices(containers: list[dict]) -> list[str]:
+    """四策略模式下逐项列出已批准停用且当前不存在的接替实例。"""
+    names = {item["Name"].lstrip("/") for item in containers}
+    return [message for name, message in FOUR_RETIRED_NOTICES.items() if name not in names]
 
 
 def split_inspection_labs(active, pins):
@@ -291,6 +311,9 @@ def main() -> int:
                     print("lab_warn", "历史实验非零退出 " + ", ".join(failed), sep="\t")
             except (OSError, TypeError, ValueError, KeyError):
                 issues.append('实验身份核验失败，保留所有在役检查')
+        if mode == 'four-v1':
+            for notice in four_retirement_notices(containers):
+                print("notice", " ".join(notice.split()), sep="\t")
         for container in active:
             print("active", container["Name"].lstrip("/"), sep="\t")
         for issue in issues:
