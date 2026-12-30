@@ -125,6 +125,10 @@ class Settings(BaseSettings):
     KLINE_BACKFILL_MAX_PAGES: int = Field(
         default=2000, ge=1, le=100000, description="单次历史缺口分页回补的最大页数护栏",
     )
+    KLINE_INTEGRITY_SCAN_HOURS: int = Field(
+        default=168, ge=1, le=720,
+        description="内部历史缺口连续性扫描窗口（小时，默认 7 天）",
+    )
     # 行情新鲜度：允许落后的最新已收盘 K 线根数（0 = 必须包含最新一根）
     KLINE_FRESHNESS_MAX_LAG_BARS: int = Field(
         default=0, ge=0, le=10, description="允许缺失的最新已收盘 K 线根数；0 表示必须包含最新一根",

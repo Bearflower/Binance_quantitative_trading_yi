@@ -123,6 +123,62 @@ async def test_indicators_stale_returns_503():
     assert body["freshness"]["lag_bars"] == 100
 
 
+class _GapConn(_FreshnessConn):
+    """返回最近若干根窗口中故意缺失一根的行情行。"""
+
+    def __init__(self, now_ms: int, interval: str = "15m", count: int = 10, missing_index: int = 5):
+        super().__init__(now_ms)
+        self.interval = interval
+        self.count = count
+        self.missing_index = missing_index
+
+    def _rows_for(self, query: str):
+        step = _STEP_MS[self.interval]
+        expected = int(self.now_ms) // step * step - step
+        return [
+            _row_for(self.interval, expected - i * step)
+            for i in range(self.count)
+            if i != self.missing_index
+        ]
+
+
+@pytest.mark.asyncio
+async def test_latest_window_gap_returns_503_and_is_not_fresh():
+    now_ms = int(time.time() * 1000)
+    routes.db = _FakeDB(_GapConn(now_ms))
+    response = await routes.get_latest_klines(
+        symbol="BTCUSDT", interval="15m", limit=10, allow_stale=False
+    )
+    assert response.status_code == 503
+    body = json.loads(response.body)
+    assert "不连续" in body["message"]
+    assert body["freshness"]["fresh"] is False
+    assert body["freshness"]["reason"] == "window_gap"
+    assert body["freshness"]["contiguous"] is False
+    assert body["freshness"]["missing_bars"] == 1
+
+    allowed = await routes.get_latest_klines(
+        symbol="BTCUSDT", interval="15m", limit=10, allow_stale=True
+    )
+    assert allowed["code"] == 0
+    assert allowed["fresh"] is False
+    assert allowed["contiguous"] is False
+    assert allowed["missing_bars"] == 1
+
+
+@pytest.mark.asyncio
+async def test_indicators_window_gap_returns_503():
+    now_ms = int(time.time() * 1000)
+    routes.db = _FakeDB(_GapConn(now_ms, interval="1h", count=25))
+    response = await routes.get_indicators(
+        symbol="BTCUSDT", interval="1h", period=20, allow_stale=False
+    )
+    assert response.status_code == 503
+    body = json.loads(response.body)
+    assert body["freshness"]["reason"] == "window_gap"
+    assert body["freshness"]["missing_bars"] == 1
+
+
 @pytest.mark.asyncio
 async def test_health_healthy_only_when_all_core_tables_fresh():
     now_ms = int(time.time() * 1000)

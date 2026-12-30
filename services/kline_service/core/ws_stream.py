@@ -79,12 +79,33 @@ def _build_stream_url(
     return f"{base_url.rstrip('/')}{path}?streams={'/'.join(stream_names)}"
 
 
-def _is_kline_event(payload) -> bool:
-    """判断合并流消息是否为 kline 事件（含未收盘推送，用于看门狗活性判定）。"""
+def _is_valid_kline_event(payload, allowed_streams: Set[str]) -> bool:
+    """判断消息是否为订阅集合内、正文完整且标的/周期一致的 kline 事件。
+
+    用于看门狗活性判定：无效 `{}`、仅事件名无正文、非订阅流一律不计入有效消息。
+    """
     if not isinstance(payload, dict):
         return False
+    name = payload.get("stream")
+    if not isinstance(name, str) or name not in allowed_streams:
+        return False
     data = payload.get("data")
-    return isinstance(data, dict) and data.get("e") == _KLINE_EVENT
+    if not isinstance(data, dict) or data.get("e") != _KLINE_EVENT:
+        return False
+    kline = data.get("k")
+    if not isinstance(kline, dict):
+        return False
+    symbol = kline.get("s")
+    interval = kline.get("i")
+    if not isinstance(symbol, str) or not isinstance(interval, str):
+        return False
+    if f"{symbol.lower()}@kline_{interval}" != name:
+        return False
+    if type(kline.get("t")) is not int or type(kline.get("T")) is not int:
+        return False
+    if not isinstance(kline.get("x"), bool):
+        return False
+    return True
 
 
 def _chunk_streams(symbols: List[str], intervals: List[str], max_per_conn: int) -> List[List[str]]:
@@ -153,18 +174,25 @@ class _Connection:
                 logger.warning(f"K 线 WS 重连后缺口回填失败：{type(exc).__name__}: {exc}")
 
     async def _consume(self):
-        """从 WebSocket 持续读取消息并解析入库；看门狗超时抛 ConnectionError。"""
+        """从 WebSocket 持续读取消息并解析入库；按最后有效行情消息计算看门狗超时。"""
         message_timeout = float(
             getattr(self.settings, "WS_MESSAGE_TIMEOUT_SECONDS", _DEFAULT_MESSAGE_TIMEOUT_SECONDS)
             or _DEFAULT_MESSAGE_TIMEOUT_SECONDS
         )
+        allowed_streams = set(self.stream_names)
+        last_valid_at = time.monotonic()
         iterator = self._ws.__aiter__()
         while True:
+            remaining = message_timeout - (time.monotonic() - last_valid_at)
+            if remaining <= 0:
+                raise ConnectionError(
+                    f"WebSocket {message_timeout:.0f}s 未收到有效 K 线行情消息（疑似静默断流）"
+                )
             try:
-                raw = await asyncio.wait_for(iterator.__anext__(), timeout=message_timeout)
+                raw = await asyncio.wait_for(iterator.__anext__(), timeout=remaining)
             except asyncio.TimeoutError as exc:
                 raise ConnectionError(
-                    f"WebSocket {message_timeout:.0f}s 未收到任何 K 线消息（疑似静默断流）"
+                    f"WebSocket {message_timeout:.0f}s 未收到有效 K 线行情消息（疑似静默断流）"
                 ) from exc
             except StopAsyncIteration:
                 return
@@ -178,10 +206,12 @@ class _Connection:
                 payload = json.loads(raw.data)
             except (TypeError, ValueError):
                 continue
-            if not _is_kline_event(payload):
+            if not _is_valid_kline_event(payload, allowed_streams):
+                # 无效/空消息不重置看门狗，持续收到垃圾消息仍会触发超时
                 continue
-            # 任何 kline 事件（含未收盘推送）都证明流仍在推送
-            self.last_message_at = time.monotonic()
+            # 有效 kline 事件（含未收盘推送）才证明流仍在正常推送
+            last_valid_at = time.monotonic()
+            self.last_message_at = last_valid_at
             await self._report_connected_once()
             kline = parse_kline_stream(payload)
             if kline is not None:

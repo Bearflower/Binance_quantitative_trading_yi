@@ -590,6 +590,71 @@ async def test_silent_stream_watchdog_forces_reconnect_and_backfill():
             pass
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_payload", [
+    {},
+    {"stream": "btcusdt@kline_1m", "data": {"e": "kline"}},
+    {"stream": "btcusdt@kline_1m", "data": {"e": "kline", "k": {}}},
+    {"stream": "ethusdt@kline_1m", "data": {"e": "kline", "k": {"s": "ETHUSDT", "i": "1m", "t": 1, "T": 2, "x": False}}},
+])
+async def test_watchdog_ignores_invalid_frames_and_still_times_out(bad_payload):
+    """持续收到无效/非订阅/缺正文消息不得重置看门狗，也不得标记已连接。"""
+    settings = _make_settings(
+        WS_RECONNECT_INITIAL_SECONDS=0.01,
+        WS_RECONNECT_MAX_SECONDS=0.05,
+        WS_MESSAGE_TIMEOUT_SECONDS=0.08,
+    )
+    states = []
+
+    async def on_state(connected):
+        states.append(connected)
+
+    gap_done = asyncio.Event()
+
+    async def gap_backfill(names):
+        gap_done.set()
+
+    class GarbageWs:
+        def __init__(self):
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            await asyncio.sleep(0.01)
+            msg = types.SimpleNamespace(type=aiohttp.WSMsgType.TEXT)
+            msg.data = json.dumps(bad_payload)
+            return msg
+
+        async def close(self):
+            self.closed = True
+
+    calls = {"n": 0}
+
+    async def factory(url, heartbeat):
+        calls["n"] += 1
+        session = MagicMock()
+        session.close = AsyncMock()
+        return session, GarbageWs()
+
+    conn = _Connection(
+        ["btcusdt@kline_1m"], AsyncMock(), settings, gap_backfill, factory, on_state
+    )
+    task = asyncio.create_task(conn.run())
+    try:
+        await asyncio.wait_for(gap_done.wait(), timeout=2)
+        assert calls["n"] >= 2
+        assert True not in states
+    finally:
+        await conn.close()
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
 # ---------- stats 只读字段 ----------
 
 def test_stream_stats_defaults():

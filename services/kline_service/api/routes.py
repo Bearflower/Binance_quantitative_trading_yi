@@ -76,6 +76,54 @@ def _max_lag_bars() -> int:
     )
 
 
+def _window_continuity(rows, interval: str) -> dict:
+    """校验本次返回的完整行情窗口是否连续（无缺柱/重复/未对齐）。"""
+    step = freshness.interval_ms(interval)
+    result = {"contiguous": True, "missing_bars": 0, "checked_bars": len(rows)}
+    if step is None or len(rows) <= 1:
+        return result
+    opens = []
+    for raw in rows:
+        row = dict(raw)
+        ms = freshness.utc_ms_from_db(row.get("open_time"))
+        if ms is None or ms % step != 0:
+            result.update(contiguous=False, reason="misaligned_open_time")
+            return result
+        opens.append(ms)
+    opens.sort()
+    missing = 0
+    for prev, nxt in zip(opens, opens[1:]):
+        diff = nxt - prev
+        if diff < step:
+            result.update(contiguous=False, reason="duplicate_or_overlap")
+            return result
+        if diff > step:
+            missing += diff // step - 1
+    if missing:
+        result.update(contiguous=False, missing_bars=missing, reason="window_gap")
+    return result
+
+
+def _apply_window_integrity(assessment: dict, continuity: dict) -> dict:
+    """把窗口连续性并入新鲜度结论：窗口内有缺柱不得报告 fresh。"""
+    assessment["contiguous"] = continuity["contiguous"]
+    assessment["missing_bars"] = continuity["missing_bars"]
+    if not continuity["contiguous"] and assessment.get("fresh"):
+        assessment["fresh"] = False
+        assessment["reason"] = continuity.get("reason") or "window_gap"
+    return assessment
+
+
+def _reconcile_health_snapshot():
+    """读取采集器最近一次缺口对账摘要（供 health/巡检展示）。"""
+    if collector is None:
+        return None
+    stats = getattr(collector, "stats", None)
+    if isinstance(stats, dict):
+        return stats.get("last_reconcile")
+    return None
+
+
 async def _table_freshness(
     conn, symbol: str, interval: str, now_ms: int, max_lag_bars: int
 ) -> dict:
@@ -170,6 +218,7 @@ async def health_check():
                 "reason": "kline_stale",
                 "checked": len(items),
                 "stale": stale[:20],
+                "reconcile": _reconcile_health_snapshot(),
                 "timestamp": datetime.now().isoformat(),
             },
         )
@@ -182,6 +231,7 @@ async def health_check():
             "symbols": list(symbols),
             "intervals": list(intervals),
         },
+        "reconcile": _reconcile_health_snapshot(),
     }
 
 
@@ -386,21 +436,27 @@ async def get_latest_klines(
                 assessment["latest_close_time"] = freshness.utc_ms_from_db(
                     latest_row.get("close_time")
                 )
+                continuity = _window_continuity(rows, interval)
+                assessment = _apply_window_integrity(assessment, continuity)
                 response["fresh"] = assessment["fresh"]
+                response["contiguous"] = continuity["contiguous"]
+                response["missing_bars"] = continuity["missing_bars"]
                 response["freshness"] = assessment
                 if not assessment["fresh"] and not allow_stale:
                     logger.warning(
-                        f"K 线行情过期拒绝返回：{symbol} {interval} "
+                        f"K 线行情过期或窗口不连续拒绝返回：{symbol} {interval} "
                         f"latest={latest_open_ms} expected={assessment['expected_open_time']} "
-                        f"lag_bars={assessment['lag_bars']} reason={assessment['reason']}"
+                        f"lag_bars={assessment['lag_bars']} reason={assessment['reason']} "
+                        f"missing_bars={continuity['missing_bars']}"
                     )
                     return JSONResponse(
                         status_code=503,
                         content={
                             "code": 503,
                             "message": (
-                                f"K线行情已过期：{symbol} {interval} "
-                                f"（{assessment['reason']}，落后 {assessment['lag_bars']} 根）"
+                                f"K线行情过期或不连续：{symbol} {interval} "
+                                f"（{assessment['reason']}，落后 {assessment['lag_bars']} 根，"
+                                f"窗口缺 {continuity['missing_bars']} 根）"
                             ),
                             "freshness": assessment,
                             "data": [],
@@ -519,19 +575,22 @@ async def get_indicators(
             assessment["latest_close_time"] = freshness.utc_ms_from_db(
                 latest_row.get("close_time")
             )
+            continuity = _window_continuity(rows, interval)
+            assessment = _apply_window_integrity(assessment, continuity)
             if not assessment["fresh"] and not allow_stale:
                 logger.warning(
-                    f"K 线指标行情过期拒绝返回：{symbol} {interval} "
+                    f"K 线指标行情过期或不连续拒绝返回：{symbol} {interval} "
                     f"latest={latest_open_ms} lag_bars={assessment['lag_bars']} "
-                    f"reason={assessment['reason']}"
+                    f"reason={assessment['reason']} missing_bars={continuity['missing_bars']}"
                 )
                 return JSONResponse(
                     status_code=503,
                     content={
                         "code": 503,
                         "message": (
-                            f"K线行情已过期：{symbol} {interval} "
-                            f"（{assessment['reason']}，落后 {assessment['lag_bars']} 根）"
+                            f"K线行情过期或不连续：{symbol} {interval} "
+                            f"（{assessment['reason']}，落后 {assessment['lag_bars']} 根，"
+                            f"窗口缺 {continuity['missing_bars']} 根）"
                         ),
                         "freshness": assessment,
                         "data": None,
@@ -574,6 +633,8 @@ async def get_indicators(
                 "code": 0,
                 "message": "success",
                 "fresh": assessment["fresh"],
+                "contiguous": continuity["contiguous"],
+                "missing_bars": continuity["missing_bars"],
                 "freshness": assessment,
                 "data": indicators,
             }

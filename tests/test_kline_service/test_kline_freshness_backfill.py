@@ -137,25 +137,37 @@ async def test_backfill_gap_fetches_all_missing_bars_from_last_trusted(collector
     now_ms = 1_700_000_100_000
     expected = freshness.expected_latest_open_ms("15m", now_ms)
     last_open = expected - 3 * step  # 缺 3 根
+    window_start = expected - (168 * 3600_000 // step) * step
+    expected_count = (expected - window_start) // step + 1
+    missing = [last_open + step, last_open + 2 * step, expected]
     collector.latest_kline_row = AsyncMock(return_value=_make_row(last_open))
-    page = [_make_kline(last_open + step), _make_kline(last_open + 2 * step), _make_kline(expected)]
+    collector._missing_open_ms = AsyncMock(side_effect=[missing, []])
+    page = [_make_kline(m) for m in missing]
     collector.collect_klines = AsyncMock(return_value=page)
     collector.store_klines = AsyncMock(return_value=3)
-    collector._verify_gap_rows = AsyncMock(return_value=3)
+    collector._window_row_count_and_invalid = AsyncMock(return_value=(expected_count, 0))
 
     result = await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
 
     assert result["gap_bars"] == 3
+    assert result["missing_runs"] == 1
     assert result["pages"] == 1
     assert result["inserted"] == 3
     assert result["verified"] is True
+    assert result["gap_start"] == window_start
+    assert collector._missing_open_ms.await_args_list[0].args == (
+        "BTCUSDT", "15m", window_start, expected, step
+    )
+    assert collector._missing_open_ms.await_args_list[1].args == (
+        "BTCUSDT", "15m", window_start, expected, step
+    )
     kwargs = collector.collect_klines.await_args.kwargs
     assert kwargs["start_time"] == last_open + step
     assert kwargs["end_time"] == expected + step - 1
     assert kwargs["strict_errors"] is True
     collector.store_klines.assert_awaited_once_with(page, fail_on_error=True)
-    collector._verify_gap_rows.assert_awaited_once_with(
-        "BTCUSDT", "15m", last_open + step, expected, step
+    collector._window_row_count_and_invalid.assert_awaited_once_with(
+        "BTCUSDT", "15m", window_start, expected
     )
 
 
@@ -166,6 +178,7 @@ async def test_backfill_gap_is_noop_when_already_fresh(collector):
     now_ms = 1_700_000_100_000
     expected = freshness.expected_latest_open_ms("15m", now_ms)
     collector.latest_kline_row = AsyncMock(return_value=_make_row(expected))
+    collector._missing_open_ms = AsyncMock(return_value=[])
     collector.collect_klines = AsyncMock()
     result = await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
     assert result["gap_bars"] == 0 and result["verified"] is True
@@ -180,6 +193,9 @@ async def test_backfill_gap_rejects_missing_bar_continuity(collector):
     expected = freshness.expected_latest_open_ms("15m", now_ms)
     last_open = expected - 3 * 900000  # 应补 3 根
     collector.latest_kline_row = AsyncMock(return_value=_make_row(last_open))
+    collector._missing_open_ms = AsyncMock(
+        side_effect=[[last_open + 900000, last_open + 1800000, expected]]
+    )
     # 返回首尾但有缺口：缺 last+2*step，连续性校验必须拒绝
     collector.collect_klines = AsyncMock(
         return_value=[_make_kline(last_open + 900000), _make_kline(expected)]
@@ -200,9 +216,13 @@ async def test_backfill_gap_paginates_across_multiple_pages(collector, monkeypat
     now_ms = 1_700_000_100_000
     expected = freshness.expected_latest_open_ms("15m", now_ms)
     last_open = expected - 5 * step  # 缺 5 根，每页 2 根 → 3 页
+    window_start = expected - (168 * 3600_000 // step) * step
+    expected_count = (expected - window_start) // step + 1
     collector.latest_kline_row = AsyncMock(return_value=_make_row(last_open))
+    missing = [last_open + (i + 1) * step for i in range(5)]
+    collector._missing_open_ms = AsyncMock(side_effect=[missing, []])
 
-    remaining = [_make_kline(last_open + (i + 1) * step) for i in range(5)]
+    remaining = [_make_kline(m) for m in missing]
 
     async def fake_collect(symbol, interval, start_time=None, end_time=None, limit=500, **kw):
         chunk = [k for k in remaining if k.open_time >= start_time][:limit]
@@ -210,11 +230,83 @@ async def test_backfill_gap_paginates_across_multiple_pages(collector, monkeypat
 
     collector.collect_klines = fake_collect
     collector.store_klines = AsyncMock(return_value=2)
-    collector._verify_gap_rows = AsyncMock(return_value=5)
+    collector._window_row_count_and_invalid = AsyncMock(return_value=(expected_count, 0))
 
     result = await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
     assert result["pages"] == 3
     assert result["gap_bars"] == 5
+    assert result["missing_runs"] == 1
+
+
+@pytest.mark.asyncio
+async def test_backfill_gap_scans_and_fills_multiple_internal_runs(collector):
+    """内部历史缺口（非末尾）必须按缺失区间分段补齐，而不是只看最新一根之后。"""
+    from services.kline_service.core import freshness
+
+    step = 900000
+    now_ms = 1_700_000_100_000
+    expected = freshness.expected_latest_open_ms("15m", now_ms)
+    window_start = expected - (168 * 3600_000 // step) * step
+    expected_count = (expected - window_start) // step + 1
+    collector.latest_kline_row = AsyncMock(return_value=_make_row(expected))
+    run1 = [expected - 100 * step]
+    run2 = [expected - 50 * step, expected - 49 * step]
+    collector._missing_open_ms = AsyncMock(side_effect=[run1 + run2, []])
+
+    seen_ranges = []
+
+    async def fake_collect(symbol, interval, start_time=None, end_time=None, limit=500, **kw):
+        seen_ranges.append((start_time, end_time))
+        candidates = [_make_kline(m) for m in run1 + run2]
+        return [k for k in candidates if k.open_time >= start_time and k.open_time <= end_time]
+
+    collector.collect_klines = fake_collect
+    collector.store_klines = AsyncMock(side_effect=[1, 2])
+    collector._window_row_count_and_invalid = AsyncMock(return_value=(expected_count, 0))
+
+    result = await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
+    assert result["gap_bars"] == 3
+    assert result["missing_runs"] == 2
+    assert result["pages"] == 2
+    assert result["inserted"] == 3
+    assert seen_ranges[0] == (run1[0], run1[0] + step - 1)
+    assert seen_ranges[1] == (run2[0], run2[-1] + step - 1)
+
+
+@pytest.mark.asyncio
+async def test_backfill_gap_fails_when_verification_still_finds_missing(collector):
+    from services.kline_service.core import freshness
+
+    step = 900000
+    now_ms = 1_700_000_100_000
+    expected = freshness.expected_latest_open_ms("15m", now_ms)
+    collector.latest_kline_row = AsyncMock(return_value=_make_row(expected))
+    missing = [expected - step]
+    collector._missing_open_ms = AsyncMock(side_effect=[missing, missing])
+    collector.collect_klines = AsyncMock(return_value=[_make_kline(expected - step)])
+    collector.store_klines = AsyncMock(return_value=1)
+    collector._window_row_count_and_invalid = AsyncMock(return_value=(0, 0))
+    with pytest.raises(RuntimeError, match="仍有缺失"):
+        await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
+
+
+@pytest.mark.asyncio
+async def test_backfill_gap_fails_when_window_has_invalid_rows(collector):
+    from services.kline_service.core import freshness
+
+    step = 900000
+    now_ms = 1_700_000_100_000
+    expected = freshness.expected_latest_open_ms("15m", now_ms)
+    window_start = expected - (168 * 3600_000 // step) * step
+    expected_count = (expected - window_start) // step + 1
+    collector.latest_kline_row = AsyncMock(return_value=_make_row(expected))
+    missing = [expected - step]
+    collector._missing_open_ms = AsyncMock(side_effect=[missing, []])
+    collector.collect_klines = AsyncMock(return_value=[_make_kline(expected - step)])
+    collector.store_klines = AsyncMock(return_value=1)
+    collector._window_row_count_and_invalid = AsyncMock(return_value=(expected_count, 1))
+    with pytest.raises(RuntimeError, match="无效 K 线"):
+        await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
 
 
 @pytest.mark.asyncio

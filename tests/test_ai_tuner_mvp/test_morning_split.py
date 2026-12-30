@@ -179,17 +179,25 @@ def test_kline_freshness_assessment(monkeypatch):
     for symbol in m.KLINE_SYMBOLS:
         for interval,step in m.KLINE_INTERVAL_MS.items():
             expected=now_ms//step*step-step
-            rows.append(dict(symbol=symbol,interval=interval,last_open_ms=expected))
+            rows.append(dict(symbol=symbol,interval=interval,last_open_ms=expected,
+                             missing_24h=0,missing_7d=0,longest_gap_bars=0))
     ok,text=m.assess_kline_freshness(now_ms,rows)
-    assert ok and '新鲜' in text
+    assert ok and '完整' in text and '最近7天缺失 0 根' in text
     stale=[dict(r) for r in rows]
     stale[0]['last_open_ms']-=m.KLINE_INTERVAL_MS[stale[0]['interval']]*100
     ok,text=m.assess_kline_freshness(now_ms,stale)
-    assert not ok and '落后 100 根' in text
+    assert not ok and '落后100根' in text
+    gap=[dict(r) for r in rows]
+    gap[0].update(missing_24h=109,missing_7d=110,longest_gap_bars=109)
+    ok,text=m.assess_kline_freshness(now_ms,gap)
+    assert not ok and '24h缺109根' in text and '7d缺110根' in text and '仍待回补 110 根' in text
     missing=[r for r in rows if r['symbol']!='XRPUSDT']
     ok,text=m.assess_kline_freshness(now_ms,missing)
     assert not ok and '缺失或时间边界异常' in text
-    assert m.kline_freshness_sql().count('btc_eth.kline_')==15
+    sql=m.kline_freshness_sql()
+    assert sql.count('AS symbol,')==15
+    assert 'btc_eth.kline_btcusdt_15m' in sql
+    assert 'missing_24h' in sql and 'missing_7d' in sql and 'longest_gap_bars' in sql
     multiline = 'BEGIN\n{\n "now_ms": 1,\n "tables": [\n  {"symbol":"BTCUSDT","interval":"15m","last_open_ms":1}\n ]\n}\nROLLBACK\n'
     parsed = m.parse_kline_freshness_output(multiline)
     assert parsed['now_ms'] == 1 and parsed['tables'][0]['symbol'] == 'BTCUSDT'

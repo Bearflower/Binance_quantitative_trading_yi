@@ -293,19 +293,39 @@ KLINE_INTERVAL_MS = {'15m': 900000, '1h': 3600000, '4h': 14400000}
 
 
 def kline_freshness_sql():
-    """构造只读 SQL：返回核心标的×周期最新已收盘 K 线开盘时间（UTC 毫秒）。"""
+    """构造只读 SQL：返回核心标的×周期最新时间、24h/7d 缺失根数与最长连续缺口。"""
     parts = []
     for symbol in KLINE_SYMBOLS:
         for interval in KLINE_INTERVALS:
             table = f'btc_eth.kline_{symbol.lower()}_{interval}'
+            secs = KLINE_INTERVAL_MS[interval] // 1000
+            expected_ts = (
+                f"to_timestamp(floor(extract(epoch from clock_timestamp())/{secs})::bigint"
+                f"*{secs}-{secs}) AT TIME ZONE 'UTC'"
+            )
+            start_7d = f"({expected_ts}) - interval '7 days' + interval '{secs} seconds'"
+            start_24h = f"({expected_ts}) - interval '24 hours' + interval '{secs} seconds'"
+            missing_cond = (
+                f"NOT EXISTS (SELECT 1 FROM {table} t WHERE t.open_time = g)"
+            )
             parts.append(
                 f"SELECT '{symbol}' AS symbol, '{interval}' AS interval, "
                 f"(SELECT floor(extract(epoch from (max(open_time) AT TIME ZONE 'UTC'))*1000)::bigint "
-                f"FROM {table}) AS last_open_ms"
+                f"FROM {table}) AS last_open_ms, "
+                f"(SELECT count(*) FROM generate_series({start_24h}, {expected_ts}, "
+                f"interval '{secs} seconds') g WHERE {missing_cond}) AS missing_24h, "
+                f"(SELECT count(*) FROM generate_series({start_7d}, {expected_ts}, "
+                f"interval '{secs} seconds') g WHERE {missing_cond}) AS missing_7d, "
+                f"(SELECT COALESCE(max(cnt), 0) FROM ("
+                f"SELECT count(*) AS cnt FROM ("
+                f"SELECT g - (row_number() OVER (ORDER BY g) * interval '{secs} seconds') AS grp "
+                f"FROM generate_series({start_7d}, {expected_ts}, interval '{secs} seconds') g "
+                f"WHERE {missing_cond}"
+                f") m GROUP BY grp) z) AS longest_gap_bars"
             )
     return (
         "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
-        "SET LOCAL statement_timeout='6s';\n"
+        "SET LOCAL statement_timeout='10s';\n"
         "SELECT json_build_object("
         "'now_ms', floor(extract(epoch from clock_timestamp())*1000)::bigint, "
         "'tables', (SELECT coalesce(json_agg(x), '[]'::json) FROM ("
@@ -315,34 +335,77 @@ def kline_freshness_sql():
 
 
 def assess_kline_freshness(now_ms, rows):
-    """按最新已收盘 K 线评估核心行情新鲜度，返回 (ok, 文本)。"""
+    """评估核心行情最新延迟与历史完整性，返回 (ok, 文本)。"""
     if not isinstance(rows, list):
         return False, 'K 线行情新鲜度证据格式无效'
     by_pair = {}
     for item in rows:
         if isinstance(item, dict) and item.get('symbol') and item.get('interval'):
             try:
-                value = item.get('last_open_ms')
-                by_pair[(item['symbol'], item['interval'])] = None if value is None else int(value)
+                latest = item.get('last_open_ms')
+                by_pair[(item['symbol'], item['interval'])] = {
+                    'latest': None if latest is None else int(latest),
+                    'missing_24h': int(item.get('missing_24h') or 0),
+                    'missing_7d': int(item.get('missing_7d') or 0),
+                    'longest_gap': int(item.get('longest_gap_bars') or 0),
+                }
             except (TypeError, ValueError):
                 continue
     issues = []
     total = 0
+    total_missing_7d = 0
+    max_gap = 0
     for symbol in KLINE_SYMBOLS:
         for interval in KLINE_INTERVALS:
             total += 1
             step = KLINE_INTERVAL_MS[interval]
             expected = int(now_ms) // step * step - step
-            latest = by_pair.get((symbol, interval))
-            if latest is None or latest % step != 0 or latest > expected:
+            info = by_pair.get((symbol, interval))
+            if info is None or info['latest'] is None or info['latest'] % step != 0 or info['latest'] > expected:
                 issues.append(f'{symbol} {interval} 缺失或时间边界异常')
-            elif latest != expected:
-                issues.append(f'{symbol} {interval} 落后 {(expected - latest) // step} 根')
+                continue
+            lag = (expected - info['latest']) // step
+            missing_24h = info['missing_24h']
+            missing_7d = info['missing_7d']
+            longest = max(info['longest_gap'], 0)
+            total_missing_7d += missing_7d
+            max_gap = max(max_gap, longest)
+            if lag > 0 or missing_24h > 0 or missing_7d > 0 or longest > 0:
+                issues.append(
+                    f'{symbol} {interval} 最新落后{lag}根/24h缺{missing_24h}根/'
+                    f'7d缺{missing_7d}根/最长连续{longest}根'
+                )
     if not issues:
-        return True, (f'K 线行情新鲜：{total} 个核心标的×周期（15m/1h/4h）均包含最新已收盘 K 线。')
+        return True, (
+            f'K 线行情完整：{total} 个核心标的×周期（15m/1h/4h）最新延迟 0 根，'
+            f'最近24小时缺失 0 根，最近7天缺失 0 根，最长连续缺口 0 根。'
+        )
     examples = '；'.join(issues[:5])
     more = f' 等共 {len(issues)} 项' if len(issues) > 5 else ''
-    return False, f'K 线行情过期或缺失：{examples}{more}（>0 表示实时行情已停止更新）。'
+    return False, (
+        f'K 线行情异常（影响 MCTPS 原版/激进版 BTC/ETH/BNB/SOL/XRP 的 15m/1h/4h 信号）：'
+        f'{examples}{more}；7天合计仍待回补 {total_missing_7d} 根，最长连续缺口 {max_gap} 根。'
+    )
+
+
+def kline_reconcile_summary():
+    """读取 K 线服务最近一次缺口对账摘要（失败时返回空串，不阻断巡检）。"""
+    try:
+        cmd = ['docker', 'exec', 'trading_system-kline', 'python', '-c',
+               "import json, requests; "
+               "print(json.dumps(requests.get('http://localhost:8000/api/v1/health', timeout=5).json().get('reconcile')))"]
+        result = subprocess.run(cmd, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=8, check=True)
+        data = json.loads(result.stdout.strip() or 'null')
+        if isinstance(data, dict):
+            return (
+                f"最近对账：检查 {int(data.get('checked') or 0)} 组，"
+                f"回补成功 {int(data.get('backfilled') or 0)} 组（{int(data.get('filled_bars') or 0)} 根），"
+                f"失败 {int(data.get('failed') or 0)} 组。"
+            )
+    except Exception:  # noqa: BLE001 - 摘要缺失不阻断主巡检查询
+        pass
+    return ''
 
 
 def parse_kline_freshness_output(stdout):
@@ -364,7 +427,11 @@ def kline_freshness():
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=20, check=True)
         payload = parse_kline_freshness_output(result.stdout)
-        return assess_kline_freshness(payload['now_ms'], payload['tables'])
+        ok, text = assess_kline_freshness(payload['now_ms'], payload['tables'])
+        reconcile_text = kline_reconcile_summary()
+        if reconcile_text:
+            text = f'{text}\n{reconcile_text}'
+        return ok, text
     except Exception as err:  # noqa: BLE001 - 巡检需要转为可读失败项而非中断
         return False, f'K 线行情新鲜度查询失败：{type(err).__name__}'
 
