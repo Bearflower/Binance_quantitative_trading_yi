@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 from strategies.grid.market_state import MarketState
-from strategies.grid.execution.policy import TRADABLE_STATES
+from strategies.grid.execution.policy import (
+    TRADABLE_STATES, grid_candles_current, grid_signal_usable)
 
 
 SCHEMA_VERSION = 6
@@ -859,12 +860,18 @@ class DecisionStore:
                           new_peak_equity, prev_peak_equity, prev_drawdown_usdt,
                           daily_loss_usdt, trigger_decision_id: str,
                           trigger_calculated_at_ms: int, audit_summary: str,
-                          recovered_at_ms: int, expected_journal_digest=None) -> int:
+                          recovered_at_ms: int, now_ms: int,
+                          expected_journal_digest=None) -> int:
         """原子解锁风险周期：归档旧周期证据 → 新建风险周期 → engine_state 置 FLAT → 写 cutoff 屏障 → 写审计。
 
         返回新 risk_cycle 的 id；任何校验失败 rollback + raise，不产生部分写入。
         注意：此原语内部用受控 UPDATE 绕过 set_engine_state 的"LOCKED 需显式解锁"保护；
         普通路径仍应通过 set_engine_state，不得滥用此原语。
+
+        now_ms：调用方在提交前用 fresh_now_ms 传入的当前墙钟毫秒；在 INSERT 之前用它
+        重新核验触发决策仍新鲜可用（grid_signal_usable）且周期 K 线仍有效
+        （grid_candles_current）。该复核是事务内的最后一道并发屏障，闭合"对账期间信号
+        变陈旧/被新退出信号覆盖"的窗口。
         """
         self.conn.execute("BEGIN IMMEDIATE")
         try:
@@ -934,6 +941,14 @@ class DecisionStore:
             feasibility = trig_payload.get("feasibility") or {}
             if feasibility.get("feasible") is not True:
                 raise RuntimeError("trigger decision is not feasible")
+            # 校验 9（P0-1 并发屏障）：在 INSERT 之前用调用方传入的 fresh now_ms
+            # 重新核验触发决策仍新鲜可用且周期 K 线仍有效。此复核闭合"步骤 3-8 校验后、
+            # 提交前"的窗口——期间可能有新退出信号落库、15m 行情过期。不满足即
+            # RuntimeError 触发 rollback，不产生部分写入。
+            if not grid_signal_usable(trig_payload, now_ms):
+                raise RuntimeError("trigger decision is no longer fresh or tradable")
+            if not grid_candles_current(trig_payload, now_ms):
+                raise RuntimeError("trigger decision klines are no longer current")
             # 写入 1：归档旧周期证据（只 INSERT，不 UPDATE/DELETE）。
             row = self.conn.execute("""INSERT INTO risk_cycle
                 (opened_at_ms,initial_peak_equity,prev_peak_equity,prev_drawdown_usdt,

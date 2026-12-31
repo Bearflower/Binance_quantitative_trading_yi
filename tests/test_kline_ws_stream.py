@@ -129,6 +129,7 @@ KlineStream = _ws_stream.KlineStream
 _build_stream_url = _ws_stream._build_stream_url
 _chunk_streams = _ws_stream._chunk_streams
 _Connection = _ws_stream._Connection
+_is_valid_kline_event = _ws_stream._is_valid_kline_event
 parse_kline_stream = _ws_stream.parse_kline_stream
 
 # ===== 导入结束：立即还原 sys.modules，避免同轮收集污染其他测试 =====
@@ -196,6 +197,35 @@ def _kline_payload(closed=True):
             },
         },
     }
+
+
+# ---------- _is_valid_kline_event（07：残缺消息不得续命） ----------
+
+_ALLOWED = {"btcusdt@kline_1m"}
+
+
+def test_is_valid_kline_event_accepts_well_formed():
+    assert _is_valid_kline_event(_kline_payload(closed=False), _ALLOWED) is True
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda k: k.pop("o"),                      # 缺 open
+    lambda k: k.pop("h"),                      # 缺 high
+    lambda k: k.pop("l"),                      # 缺 low
+    lambda k: k.pop("c"),                      # 缺 close
+    lambda k: k.pop("v"),                      # 缺 volume
+    lambda k: k.pop("q"),                      # 缺 quote_volume
+    lambda k: k.__setitem__("v", "-5.0"),       # 负成交量
+    lambda k: k.__setitem__("q", "-1.0"),      # 负成交额
+    lambda k: k.__setitem__("h", "0"),          # 非法非正价
+    lambda k: k.__setitem__("l", "40000.0"),   # 低高倒挂（low > high）
+    lambda k: k.__setitem__("o", "not-a-num"),  # 非法数值
+    lambda k: k.__setitem__("x", "yes"),        # x 非 bool
+])
+def test_is_valid_kline_event_rejects_malformed(mutate):
+    payload = _kline_payload(closed=False)
+    mutate(payload["data"]["k"])
+    assert _is_valid_kline_event(payload, _ALLOWED) is False
 
 
 # ---------- parse_kline_stream ----------

@@ -145,7 +145,7 @@ async def test_backfill_gap_fetches_all_missing_bars_from_last_trusted(collector
     page = [_make_kline(m) for m in missing]
     collector.collect_klines = AsyncMock(return_value=page)
     collector.store_klines = AsyncMock(return_value=3)
-    collector._window_row_count_and_invalid = AsyncMock(return_value=(expected_count, 0))
+    collector._verify_window_rows = AsyncMock(return_value=expected_count)
 
     result = await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
 
@@ -166,7 +166,7 @@ async def test_backfill_gap_fetches_all_missing_bars_from_last_trusted(collector
     assert kwargs["end_time"] == expected + step - 1
     assert kwargs["strict_errors"] is True
     collector.store_klines.assert_awaited_once_with(page, fail_on_error=True)
-    collector._window_row_count_and_invalid.assert_awaited_once_with(
+    collector._verify_window_rows.assert_awaited_once_with(
         "BTCUSDT", "15m", window_start, expected
     )
 
@@ -230,7 +230,7 @@ async def test_backfill_gap_paginates_across_multiple_pages(collector, monkeypat
 
     collector.collect_klines = fake_collect
     collector.store_klines = AsyncMock(return_value=2)
-    collector._window_row_count_and_invalid = AsyncMock(return_value=(expected_count, 0))
+    collector._verify_window_rows = AsyncMock(return_value=expected_count)
 
     result = await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
     assert result["pages"] == 3
@@ -262,7 +262,7 @@ async def test_backfill_gap_scans_and_fills_multiple_internal_runs(collector):
 
     collector.collect_klines = fake_collect
     collector.store_klines = AsyncMock(side_effect=[1, 2])
-    collector._window_row_count_and_invalid = AsyncMock(return_value=(expected_count, 0))
+    collector._verify_window_rows = AsyncMock(return_value=expected_count)
 
     result = await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
     assert result["gap_bars"] == 3
@@ -285,7 +285,6 @@ async def test_backfill_gap_fails_when_verification_still_finds_missing(collecto
     collector._missing_open_ms = AsyncMock(side_effect=[missing, missing])
     collector.collect_klines = AsyncMock(return_value=[_make_kline(expected - step)])
     collector.store_klines = AsyncMock(return_value=1)
-    collector._window_row_count_and_invalid = AsyncMock(return_value=(0, 0))
     with pytest.raises(RuntimeError, match="仍有缺失"):
         await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
 
@@ -304,8 +303,10 @@ async def test_backfill_gap_fails_when_window_has_invalid_rows(collector):
     collector._missing_open_ms = AsyncMock(side_effect=[missing, []])
     collector.collect_klines = AsyncMock(return_value=[_make_kline(expected - step)])
     collector.store_klines = AsyncMock(return_value=1)
-    collector._window_row_count_and_invalid = AsyncMock(return_value=(expected_count, 1))
-    with pytest.raises(RuntimeError, match="无效 K 线"):
+    collector._verify_window_rows = AsyncMock(
+        side_effect=RuntimeError("扫描窗口存在无效 K 线行（negative_volume）")
+    )
+    with pytest.raises(RuntimeError, match="无效 K 线行"):
         await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
 
 
@@ -377,3 +378,102 @@ async def test_reconcile_all_continues_after_single_failure(collector):
     assert summary["backfilled"] == 1
     assert summary["filled_bars"] == 2
     assert "ETHUSDT 15m" in summary["failures"][0]
+
+
+# ---------- 06 修复：无时间缺口但窗口内存在异常行必须显式失败 ----------
+
+@pytest.mark.asyncio
+async def test_backfill_gap_no_missing_but_invalid_row_fails(collector):
+    """无时间缺口时，窗口内存在内部异常行（负成交量）必须逐行核验并显式失败。"""
+    from services.kline_service.core import freshness
+
+    now_ms = 1_700_000_100_000
+    expected = freshness.expected_latest_open_ms("15m", now_ms)
+    window_start = expected - (168 * 3600_000 // 900000) * 900000
+    good = _make_row(expected)
+    bad = _make_row(expected - 900000)
+    bad["volume"] = -1.0  # 内部异常行：负成交量
+    collector.latest_kline_row = AsyncMock(return_value=_make_row(expected))
+    collector._missing_open_ms = AsyncMock(return_value=[])
+
+    class _Conn:
+        async def fetch_all(self, query, params=None):
+            return [good, bad]
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _Conn()
+
+        async def __aexit__(self, *args):
+            return False
+
+    collector.db = MagicMock()
+    collector.db.get_connection.return_value = _Ctx()
+    with pytest.raises(RuntimeError, match="无效 K 线行"):
+        await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
+
+
+@pytest.mark.asyncio
+async def test_backfill_gap_no_missing_all_valid_passes(collector):
+    """无时间缺口且全部行合法时，逐行核验通过、verified=True 正常返回。"""
+    from services.kline_service.core import freshness
+
+    now_ms = 1_700_000_100_000
+    expected = freshness.expected_latest_open_ms("15m", now_ms)
+    collector.latest_kline_row = AsyncMock(return_value=_make_row(expected))
+    collector._missing_open_ms = AsyncMock(return_value=[])
+
+    class _Conn:
+        async def fetch_all(self, query, params=None):
+            return [_make_row(expected), _make_row(expected - 900000)]
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _Conn()
+
+        async def __aexit__(self, *args):
+            return False
+
+    collector.db = MagicMock()
+    collector.db.get_connection.return_value = _Ctx()
+    result = await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
+    assert result["verified"] is True
+    assert result["gap_bars"] == 0
+
+
+# ---------- 09 修复：XAUUSDT 纳入固定白名单，registry 过期不影响 ----------
+
+def _load_real_config():
+    """按文件路径加载真实 config（conftest 已把 shared.core.config mock 化）。"""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "services" / "kline_service" / "shared" / "core" / "config.py"
+    spec = importlib.util.spec_from_file_location("real_kline_config", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Settings()
+
+
+def test_xauusdt_in_fixed_symbols():
+    """XAUUSDT 必须在静态白名单，避免 registry TTL 到期被清理后对账停更。"""
+    settings = _load_real_config()
+    assert "XAUUSDT" in [s.upper() for s in settings.fixed_symbols_list]
+
+
+def test_xauusdt_whitelist_passes_write_path():
+    """XAUUSDT 写路径 build_kline_table_name 白名单校验放行（不抛 TableNameValidationError）。"""
+    from core.table_name_guard import build_kline_table_name
+
+    settings = _load_real_config()
+    table = build_kline_table_name("XAUUSDT", "1h", registry=None, settings=settings)
+    assert table == "kline_xauusdt_1h"
+
+
+def test_xauusdt_table_name_format_valid():
+    """XAUUSDT 表名整体匹配 TABLE_NAME_PATTERN（格式合法，schema 走 search_path）。"""
+    from core.table_name_guard import is_valid_table_name
+
+    settings = _load_real_config()
+    for interval in ("15m", "1h", "4h", "1d"):
+        assert is_valid_table_name(f"kline_xauusdt_{interval}", settings=settings)

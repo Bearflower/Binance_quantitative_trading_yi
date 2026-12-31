@@ -82,7 +82,9 @@ def _build_stream_url(
 def _is_valid_kline_event(payload, allowed_streams: Set[str]) -> bool:
     """判断消息是否为订阅集合内、正文完整且标的/周期一致的 kline 事件。
 
-    用于看门狗活性判定：无效 `{}`、仅事件名无正文、非订阅流一律不计入有效消息。
+    用于看门狗活性判定：无效 `{}`、仅事件名无正文、非订阅流、缺 o/h/l/c/v/q
+    或数值非法（负量、非法价、低高倒挂等）一律不计入有效消息。
+    残缺消息不得重置看门狗/续命，否则持续残缺推送会冒充「流正常」而永不重连。
     """
     if not isinstance(payload, dict):
         return False
@@ -104,6 +106,26 @@ def _is_valid_kline_event(payload, allowed_streams: Set[str]) -> bool:
     if type(kline.get("t")) is not int or type(kline.get("T")) is not int:
         return False
     if not isinstance(kline.get("x"), bool):
+        return False
+    # 07 修复：正文数值字段 o/h/l/c/v/q 必须存在且合法（复用 freshness.validate_values，
+    # 不重复造轮子）。校验不通过视为残缺消息，不续命、不标记已连接。
+    # interval 传空串：看门狗只关心价格/成交量是否合法，不强制 t/T 周期对齐
+    # （那属于数据质量，由入库端 store_kline_stream 的 validate_kline 兜底）。
+    from core.freshness import validate_values
+
+    error = validate_values(
+        open_time_ms=kline.get("t"),
+        close_time_ms=kline.get("T"),
+        open_price=kline.get("o"),
+        high_price=kline.get("h"),
+        low_price=kline.get("l"),
+        close_price=kline.get("c"),
+        volume=kline.get("v"),
+        quote_volume=kline.get("q"),
+        trade_count=kline.get("n", 0),
+        interval="",
+    )
+    if error:
         return False
     return True
 

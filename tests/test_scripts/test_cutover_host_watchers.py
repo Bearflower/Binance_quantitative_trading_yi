@@ -81,7 +81,7 @@ def test_checked_dependencies_and_current_predecessors(tmp_path):
     assert not set(COMMON).intersection(installer.manifest('all'))
     assert 'trading-server-inspection' in installer.AI_TIMERS
     assert installer.AI_SOURCES['hrs_acceptance'].startswith('24e96d7b')
-    assert installer.AI_SOURCES['inspection_log_severity'].startswith('7701c6f2')
+    assert installer.AI_SOURCES['inspection_log_severity'].startswith('80d60f3e')
     ops=tmp_path/'ai_tuner/ops'
     ops.mkdir(parents=True)
     for name in installer.AI_DEPENDENCIES:

@@ -14,7 +14,7 @@ import time
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -200,6 +200,12 @@ def assert_still_locked(store, ctx):
 
 
 def _unlock_kwargs(ctx, **overrides):
+    # now_ms 必传：与触发信号 calculated_at_ms 对齐，保证 store 内新鲜度复核通过。
+    # 触发信号 calculated_at_ms=trigger_ts；grid_signal_usable 要求 0<=now-calc<=90min，
+    # grid_candles_current 要求 15m/1h/4h 未过期，故取 trigger_ts + 60s 窗口内。
+    now_ms = overrides.pop("now_ms", None)
+    if now_ms is None:
+        now_ms = (ctx["trigger_ts"] + 60_000) if ctx.get("trigger_ts") else int(time.time() * 1000)
     kwargs = dict(
         lock_at_ms=ctx["lock_at_ms"], lock_reason=DRAWDOWN_LOCK,
         new_peak_equity=Decimal("300"), prev_peak_equity=Decimal(V5_PEAK),
@@ -207,6 +213,7 @@ def _unlock_kwargs(ctx, **overrides):
         trigger_decision_id=ctx["trigger_id"],
         trigger_calculated_at_ms=ctx["trigger_ts"],
         audit_summary="audit-ok", recovered_at_ms=ctx["lock_at_ms"] + 120_000,
+        now_ms=now_ms,
         expected_journal_digest=None)
     kwargs.update(overrides)
     return kwargs
@@ -487,6 +494,50 @@ def test_unlock_rejects_bad_amounts_times_and_digest(tmp_path):
         store.close()
 
 
+def test_unlock_rejects_stale_signal_at_commit_now_ms(tmp_path):
+    """校验 9 负向直测：now_ms 超出信号 90min 新鲜度上限 → grid_signal_usable 失败。
+
+    触发信号 calculated_at_ms=trigger_ts；取 now_ms=trigger_ts+91min 使
+    now-calculated>90min。断言 raises RuntimeError（no longer fresh or tradable），
+    且 rollback 后无部分写入（仍 LOCKED、无周期/审计/cutoff、cursor 未动）。
+    """
+    store, ctx = build_locked_store(tmp_path / "stale-signal.sqlite3")
+    over_ms = ctx["trigger_ts"] + 91 * 60_000
+    with pytest.raises(RuntimeError, match="no longer fresh or tradable"):
+        store.unlock_risk_cycle(**_unlock_kwargs(ctx, now_ms=over_ms))
+    assert_still_locked(store, ctx)
+    store.close()
+
+
+def test_unlock_rejects_stale_candles_at_commit_now_ms(tmp_path):
+    """校验 9 负向直测：信号仍新鲜但 15m K 线超龄 → grid_candles_current 失败。
+
+    取 now_ms=trigger_ts+30min：now-last_closed_kline_ms["15m"]=31min>30min 上限，
+    而 now-calculated_at_ms=30min<=90min（信号仍新鲜）。断言 raises RuntimeError
+    （klines are no longer current）且无部分写入。
+    """
+    store, ctx = build_locked_store(tmp_path / "stale-candles.sqlite3")
+    over_ms = ctx["trigger_ts"] + 30 * 60_000
+    with pytest.raises(RuntimeError, match="klines are no longer current"):
+        store.unlock_risk_cycle(**_unlock_kwargs(ctx, now_ms=over_ms))
+    assert_still_locked(store, ctx)
+    store.close()
+
+
+def test_unlock_rejects_clock_rollback_now_ms(tmp_path):
+    """校验 9 负向直测：now_ms 早于 calculated_at_ms（时钟回退）→ usable 失败。
+
+    grid_signal_usable 要求 0<=now_ms-calculated_at_ms；now_ms=trigger_ts-1 时
+    差值为负。断言 raises RuntimeError 且无部分写入。
+    """
+    store, ctx = build_locked_store(tmp_path / "rollback.sqlite3")
+    early_ms = ctx["trigger_ts"] - 1
+    with pytest.raises(RuntimeError, match="no longer fresh or tradable"):
+        store.unlock_risk_cycle(**_unlock_kwargs(ctx, now_ms=early_ms))
+    assert_still_locked(store, ctx)
+    store.close()
+
+
 def test_set_engine_state_lock_protection_still_blocks_flat(tmp_path):
     store, ctx = build_locked_store(tmp_path / "guard.sqlite3")
     with pytest.raises(RuntimeError, match="operator unlock"):
@@ -608,8 +659,10 @@ async def test_auto_unlock_success_flow(tmp_path):
     store, ctx = build_locked_store(tmp_path / "success.sqlite3")
     service = build_auto_unlock_service(store)
     now_ms = ctx["trigger_ts"] + 60_000
-    await service._maybe_auto_unlock_risk_cycle(
-        store.engine_state(), _risk_assessment(), now_ms)
+    # 提交时刻与对账时刻一致：生产语义下 fresh_now_ms≈now_ms，保证最终复核通过。
+    with patch("time.time", lambda: now_ms / 1000):
+        await service._maybe_auto_unlock_risk_cycle(
+            store.engine_state(), _risk_assessment(), now_ms)
     assert store.engine_state()["state"] == "FLAT"
     assert store.current_risk_cycle()["id"] == 1
     assert service._risk_result is None
@@ -715,8 +768,10 @@ async def test_auto_unlock_drains_read_events_then_unlocks(tmp_path):
 
     service = build_auto_unlock_service(store, events=queue,
                                         replay=AsyncMock(side_effect=drain))
-    await service._maybe_auto_unlock_risk_cycle(
-        store.engine_state(), _risk_assessment(), ctx["trigger_ts"] + 60_000)
+    now_ms = ctx["trigger_ts"] + 60_000
+    with patch("time.time", lambda: now_ms / 1000):
+        await service._maybe_auto_unlock_risk_cycle(
+            store.engine_state(), _risk_assessment(), now_ms)
     service._replay_read_events.assert_awaited_once_with(None)
     assert store.engine_state()["state"] == "FLAT"
     store.close()
@@ -773,8 +828,10 @@ async def test_auto_unlock_notify_failure_does_not_rollback(tmp_path):
     store, ctx = build_locked_store(tmp_path / "notify-fail.sqlite3")
     service = build_auto_unlock_service(store)
     service.alert_sender = AsyncMock(side_effect=RuntimeError("webhook down"))
-    await service._maybe_auto_unlock_risk_cycle(
-        store.engine_state(), _risk_assessment(), ctx["trigger_ts"] + 60_000)
+    now_ms = ctx["trigger_ts"] + 60_000
+    with patch("time.time", lambda: now_ms / 1000):
+        await service._maybe_auto_unlock_risk_cycle(
+            store.engine_state(), _risk_assessment(), now_ms)
     # 通知失败只记 warning：解锁已提交（FLAT + 周期落库），缓存仍被清理。
     assert store.engine_state()["state"] == "FLAT"
     assert store.current_risk_cycle()["id"] == 1
@@ -786,8 +843,10 @@ async def test_auto_unlock_notify_failure_does_not_rollback(tmp_path):
 async def test_technical_lock_after_unlock_blocks_second_auto_unlock(tmp_path):
     store, ctx = build_locked_store(tmp_path / "tech-after.sqlite3")
     service = build_auto_unlock_service(store)
-    await service._maybe_auto_unlock_risk_cycle(
-        store.engine_state(), _risk_assessment(), ctx["trigger_ts"] + 60_000)
+    now_ms = ctx["trigger_ts"] + 60_000
+    with patch("time.time", lambda: now_ms / 1000):
+        await service._maybe_auto_unlock_risk_cycle(
+            store.engine_state(), _risk_assessment(), now_ms)
     assert store.engine_state()["state"] == "FLAT"
     # 解锁后 start_grid 失败等技术锁：lock_reason 非纯 drawdown，自动解锁不再介入。
     store.set_engine_state("LOCKED", "position changed during grid start")
@@ -838,3 +897,163 @@ async def test_restart_tracker_reaccumulates_drawdown_in_new_cycle(tmp_path):
     assert result.status == RiskStatus.EXIT_LOCKED
     assert result.reasons == ("drawdown_usdt",)
     store2.close()
+
+
+# ---------------------------------------------------------------------------
+# 5. P0-1 提交前并发复核（对照 race.py 三场景）
+# ---------------------------------------------------------------------------
+
+async def _run_race_scenario(tmp_path, mode):
+    """复刻 race.py 的三场景：对账期间状态被污染，最终复核必须 abort 保持 LOCKED。
+
+    mode: 'normal' 基线放行 / 'exit' 新退出信号落库 / 'stream' 用户流断开 /
+    'time' 15m 行情过期。
+    """
+    store, ctx = build_locked_store(tmp_path / f"race-{mode}.sqlite3")
+    trigger_ts = ctx["trigger_ts"]
+    # 与 race.py 一致：clock[0] 默认 = ts+60000，time 模式跳到 ts+1741000。
+    clock = [trigger_ts + (1_741_000 if mode == "time" else 60_000)]
+
+    async def during(*_a):
+        # 模拟 _verify_flat await 交易所 IO 期间的并发污染。
+        if mode == "exit":
+            clock[0] += 3_000
+            _publish(store, trigger_ts + 62_000, state="NORMAL_STRONG_TREND")
+        elif mode == "stream":
+            service.stream.ready = False
+        elif mode == "time":
+            clock[0] = trigger_ts + 1_741_000
+
+    service = build_auto_unlock_service(store, verify_flat=during)
+    with patch("time.time", lambda: clock[0] / 1000):
+        await service._maybe_auto_unlock_risk_cycle(
+            store.engine_state(), _risk_assessment(), clock[0])
+    return store, ctx
+
+
+async def test_race_normal_still_unlocks(tmp_path):
+    """基线：对账期间无污染 → 最终复核通过 → 解锁 FLAT。"""
+    store, ctx = await _run_race_scenario(tmp_path, "normal")
+    assert store.engine_state()["state"] == "FLAT"
+    assert store.current_risk_cycle() is not None
+    store.close()
+
+
+async def test_race_exit_signal_during_reconciliation_keeps_locked(tmp_path):
+    """对账期间新退出信号落库 → latest_decision 变化 → abort，仍 LOCKED。"""
+    store, ctx = await _run_race_scenario(tmp_path, "exit")
+    state = store.engine_state()
+    assert state["state"] == "LOCKED"
+    assert state["updated_at_ms"] == ctx["lock_at_ms"]
+    assert store.current_risk_cycle() is None
+    # 新退出信号已落库但不被 ack、cursor 未推进。
+    assert store.latest_decision()["state"] == "NORMAL_STRONG_TREND"
+    assert store.cursor() == ctx["old_id"]
+    store.close()
+
+
+async def test_race_stream_disconnect_during_reconciliation_keeps_locked(tmp_path):
+    """对账期间用户流断开 → stream_not_ready_at_commit → abort，仍 LOCKED。"""
+    store, ctx = await _run_race_scenario(tmp_path, "stream")
+    state = store.engine_state()
+    assert state["state"] == "LOCKED"
+    assert store.current_risk_cycle() is None
+    assert store.cursor() == ctx["old_id"]
+    store.close()
+
+
+async def test_race_stale_candles_during_reconciliation_keeps_locked(tmp_path):
+    """对账期间 15m 行情过期 → klines_not_current_at_commit → abort，仍 LOCKED。"""
+    store, ctx = await _run_race_scenario(tmp_path, "time")
+    state = store.engine_state()
+    assert state["state"] == "LOCKED"
+    assert store.current_risk_cycle() is None
+    assert store.cursor() == ctx["old_id"]
+    store.close()
+
+
+# ---------------------------------------------------------------------------
+# 6. P0-1 最终复核专项：各易变状态被篡改时均 abort
+# ---------------------------------------------------------------------------
+
+async def test_finalize_gate_aborts_on_decision_id_change(tmp_path):
+    """对账后触发决策被替换 → decision_id 不匹配 → abort，仍 LOCKED。"""
+    store, ctx = build_locked_store(tmp_path / "gate-id.sqlite3")
+    service = build_auto_unlock_service(store)
+    now_ms = ctx["trigger_ts"] + 60_000
+
+    async def during(*_a):
+        _publish(store, ctx["trigger_ts"] + 90_000)  # 新决策成为 latest。
+
+    service.position_recovery._verify_flat = AsyncMock(side_effect=during)
+    with patch("time.time", lambda: now_ms / 1000):
+        await service._maybe_auto_unlock_risk_cycle(
+            store.engine_state(), _risk_assessment(), now_ms)
+    assert store.engine_state()["state"] == "LOCKED"
+    assert store.current_risk_cycle() is None
+    assert service._unlock_throttle_until == 0.0  # 条件不满足不节流
+    store.close()
+
+
+async def test_finalize_gate_aborts_on_engine_updated_at_change(tmp_path):
+    """对账后 engine_state.updated_at_ms 被推进 → 不匹配 lock_at_ms → abort。"""
+    store, ctx = build_locked_store(tmp_path / "gate-updated.sqlite3")
+    service = build_auto_unlock_service(store)
+    now_ms = ctx["trigger_ts"] + 60_000
+
+    async def during(*_a):
+        # 模拟另一条路径把 engine_state 刷新（updated_at_ms 漂移）。
+        store.conn.execute(
+            "UPDATE engine_state SET updated_at_ms=? WHERE id=1",
+            (ctx["lock_at_ms"] + 5_000,))
+
+    service.position_recovery._verify_flat = AsyncMock(side_effect=during)
+    with patch("time.time", lambda: now_ms / 1000):
+        await service._maybe_auto_unlock_risk_cycle(
+            store.engine_state(), _risk_assessment(), now_ms)
+    assert store.engine_state()["state"] == "LOCKED"
+    assert store.current_risk_cycle() is None
+    store.close()
+
+
+async def test_finalize_gate_aborts_on_journal_digest_change(tmp_path):
+    """对账期间账本被写入 → digest 变化 → store 校验 4 失败 rollback → 仍 LOCKED。"""
+    store, ctx = build_locked_store(tmp_path / "gate-digest.sqlite3")
+    service = build_auto_unlock_service(store)
+    now_ms = ctx["trigger_ts"] + 60_000
+
+    async def during(*_a):
+        # 写入一条 protection（进入 digest 的 facts.protections）。
+        store.conn.execute(
+            "INSERT INTO protection(client_algo_id,epoch_id,side,trigger_price,status,"
+            "exchange_algo_id) VALUES('digest-drift',?,'SELL','2100','NEW',NULL)",
+            (ctx["epoch_id"],))
+
+    service.position_recovery._verify_flat = AsyncMock(side_effect=during)
+    with patch("time.time", lambda: now_ms / 1000):
+        await service._maybe_auto_unlock_risk_cycle(
+            store.engine_state(), _risk_assessment(), now_ms)
+    assert store.engine_state()["state"] == "LOCKED"
+    assert store.current_risk_cycle() is None
+    store.close()
+
+
+async def test_finalize_gate_aborts_on_risk_lock_origin_change(tmp_path):
+    """对账后 grid_lock_origin 被改为其他原因 → origin 复核失败 → abort。"""
+    store, ctx = build_locked_store(tmp_path / "gate-origin.sqlite3")
+    service = build_auto_unlock_service(store)
+    now_ms = ctx["trigger_ts"] + 60_000
+
+    async def during(*_a):
+        store.conn.execute(
+            "INSERT OR REPLACE INTO schema_meta(key,value) VALUES(?,?)",
+            ("grid_lock_origin", json.dumps(
+                dict(reason="risk: daily_usdt", at_ms=ctx["lock_at_ms"]))))
+
+    service.position_recovery._verify_flat = AsyncMock(side_effect=during)
+    with patch("time.time", lambda: now_ms / 1000):
+        await service._maybe_auto_unlock_risk_cycle(
+            store.engine_state(), _risk_assessment(), now_ms)
+    assert store.engine_state()["state"] == "LOCKED"
+    assert store.current_risk_cycle() is None
+    store.close()

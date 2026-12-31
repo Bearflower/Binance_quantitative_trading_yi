@@ -24,12 +24,12 @@ AI_SOURCES = {
     "hrs_acceptance": "24e96d7bef760fd778b8a033ba022e484101852c64b42d45f31789cfe7facd4c",
     "hrs_observation": "e7a61417c19f1a8c4e9ff4730b1557ba4553af3a8be3edf11661f3d413966a40",
     "log_retention_check": "fee07a7a12482ce3333674b5ab06f11f867a30d1fd4eccc99508e4b00ed0c186",
-    "morning_split": "4e9177b42f6dac68cae8f27dd290c35c152b74513b1a830ee8a649c66d2a0204",
+    "morning_split": "7cf79dcaff81a9938b473e346de1286a0ae690dbd66c87226e968d166323538d",
     "mtpcs_entry_probe": "535a0f79afa33fcb848cec5efabe4dde84a581bb82ef90c73e202d6ad3db0baf",
     "mtpcs_observation": "adc25ac3db3d3686d0657cf78e9e558d87423ee11eb5cbb97e479209b2abca60",
     "mtpcs_order_archive": "718a33c4cf727508b36fb380d14ce08b8e4deb547efc107157116f951e58511d",
     "mtpcs_shadow_summary": "bbd45ab9babf48b23fa7d96df732ae5d76afbdba0dfc904cbeb4ac0c343e1574",
-    "inspection_log_severity": "7701c6f26edc6bd1935b1d38a68135741ebf4d5d9ccb32c5789021ec9ada7fe5",
+    "inspection_log_severity": "80d60f3e1a3fd0219349de191c65fef8a5ac7c8ccdb164480225a61b406eb12f",
 }
 AI_DEPENDENCIES = {
     "hrs_report_source_check": "1a52cce687e19fa585de1a12c7464eb3fff5ecc8274a1a586d8670f5b5a1201f",

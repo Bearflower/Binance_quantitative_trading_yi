@@ -25,9 +25,10 @@ import issue_gate  # noqa: E402
 
 # ---------- 夹具构造 ----------
 
-def _make_frozen_db(db_path, schema_version=5, *, cursor=10, pending=None,
-                    engine_state="LOCKED", lock_reason="field122"):
-    """构造一个结构完整的 SQLite 网格库。"""
+def _make_frozen_db(db_path, schema_version=6, *, cursor=10, pending=None,
+                    engine_state="LOCKED", lock_reason="field122",
+                    with_risk_cycle=False):
+    """构造一个结构完整的 SQLite 网格库（默认 v6 结构：含 risk_cycle 表与 cycle_id 列）。"""
     pending = pending if pending is not None else []
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
@@ -42,6 +43,8 @@ def _make_frozen_db(db_path, schema_version=5, *, cursor=10, pending=None,
         CREATE TABLE pair (id INTEGER);
         CREATE TABLE protection (id INTEGER);
         CREATE TABLE grid_trailing (id INTEGER);
+        CREATE TABLE equity_checkpoint (id INTEGER PRIMARY KEY, cycle_id INTEGER);
+        CREATE TABLE risk_cycle (id INTEGER PRIMARY KEY);
     """)
     cur.execute("INSERT INTO schema_meta (key, value) VALUES ('version', ?)", (str(schema_version),))
     cur.execute("INSERT INTO schema_meta (key, value) VALUES ('account_identity', 'acct-886')")
@@ -58,13 +61,19 @@ def _make_frozen_db(db_path, schema_version=5, *, cursor=10, pending=None,
     for pid in pending:
         cur.execute("INSERT INTO decisions (decision_id, created_at_ms) VALUES (?, ?)",
                     (pid, 5000 + pid))
+    if with_risk_cycle:
+        cur.execute("INSERT INTO risk_cycle (id) VALUES (1)")
     conn.commit()
     conn.close()
 
 
 def _make_pre(state_dir, *, stopped_at_ms=5000, cursor=10, pending=None, counts=None,
               engine_state="LOCKED", lock_reason="field122", lock_dev_inode=(100, 200)):
-    """写 pre.json 冻结基线（counts 由调用方按库表计数传入，漂移场景覆盖）。"""
+    """写 pre.json 冻结基线（counts 由调用方按库表计数传入，漂移场景覆盖）。
+
+    默认 counts 刻意不含 risk_cycle 键——模拟生产 v5 时期冻结基线。main 的兼容口径
+    对冻结基线既有 key 逐键一致，并要求 live risk_cycle==0（LOCKED 未解锁状态）。
+    """
     pending = pending if pending is not None else []
     counts = counts if counts is not None else {
         "decisions": 5, "grid_epoch": 0, "order_intent": 0, "fill": 0, "pair": 0,
@@ -120,7 +129,7 @@ def _make_env(tmp_path, db_path):
         GRID_CUSTODY_RUN_DIR=str(tmp_path / "run"),
         GRID_CUSTODY_LOCK_PATH=str(lock_path),
         GRID_CUSTODY_HOLDER_UID="886",
-        GRID_CUSTODY_SCHEMA_VERSION="5",
+        GRID_CUSTODY_SCHEMA_VERSION="6",
         GRID_CUSTODY_MIN_SNAPSHOT_GAP_MS="20000",
         GRID_CUSTODY_FLAT_GAP_SECONDS="20",
         GRID_CUSTODY_HEARTBEAT_TIMEOUT_SECONDS="30",
@@ -213,7 +222,7 @@ def test_success_path_writes_gate_and_starts_holder(tmp_path):
                        "digest", "issued_at_ms", "holder_uid", "schema_version", "db", "engine_state"}
     assert set(gate.keys()) == expected_fields
     assert gate["holder_uid"] == 886
-    assert gate["schema_version"] == 5
+    assert gate["schema_version"] == 6
     assert gate["engine_state"] == "LOCKED"
     # digest 正确
     body = {k: v for k, v in gate.items() if k != "digest"}
@@ -672,3 +681,174 @@ def test_restore_custody_script_contract():
     assert '-ge 60' in text, "docker 就绪等待应有 60 次上限"
     assert 'exit 1' in text, "等待超时应以非零退出"
     assert 'exec "$PYTHON" "$SCRIPT_DIR/issue_gate.py"' in text, "退出码必须经 exec 透传"
+
+
+# ---------- v6 完整性核验与 v5 冻结基线兼容（P0-2） ----------
+
+def test_read_db_v6_structure_present(tmp_path):
+    """read_db 对 v6 库：risk_cycle 表存在、equity_checkpoint.cycle_id 列存在、
+    counts 含 risk_cycle 键。"""
+    db_path = tmp_path / "v6.sqlite3"
+    _make_frozen_db(db_path, schema_version=6)
+    db = issue_gate.read_db(str(db_path), 6)
+    assert "risk_cycle" in db["counts"]
+    assert db["counts"]["risk_cycle"] == 0
+
+
+def test_read_db_rejects_missing_risk_cycle_table(tmp_path):
+    """v6 库缺 risk_cycle 表 → read_db fail-closed。"""
+    db_path = tmp_path / "norc.sqlite3"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript("""
+        CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE engine_state (id INTEGER PRIMARY KEY, state TEXT, lock_reason TEXT,
+            updated_at_ms INTEGER);
+        CREATE TABLE execution_cursor (id INTEGER PRIMARY KEY, decision_id INTEGER);
+        CREATE TABLE grid_epoch (status TEXT);
+        CREATE TABLE decisions (decision_id TEXT PRIMARY KEY, created_at_ms INTEGER);
+        CREATE TABLE order_intent (id INTEGER);
+        CREATE TABLE fill (id INTEGER);
+        CREATE TABLE pair (id INTEGER);
+        CREATE TABLE protection (id INTEGER);
+        CREATE TABLE grid_trailing (id INTEGER);
+        CREATE TABLE equity_checkpoint (id INTEGER PRIMARY KEY);
+        INSERT INTO schema_meta VALUES('version','6');
+        INSERT INTO engine_state VALUES(1,'LOCKED','x',1);
+        INSERT INTO execution_cursor VALUES(1, NULL);
+    """)
+    conn.commit()
+    conn.close()
+    with pytest.raises(ValueError, match="缺少 risk_cycle"):
+        issue_gate.read_db(str(db_path), 6)
+
+
+def test_read_db_rejects_missing_cycle_id_column(tmp_path):
+    """v6 库 equity_checkpoint 缺 cycle_id 列 → read_db fail-closed。"""
+    db_path = tmp_path / "nocycid.sqlite3"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript("""
+        CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE engine_state (id INTEGER PRIMARY KEY, state TEXT, lock_reason TEXT,
+            updated_at_ms INTEGER);
+        CREATE TABLE execution_cursor (id INTEGER PRIMARY KEY, decision_id INTEGER);
+        CREATE TABLE grid_epoch (status TEXT);
+        CREATE TABLE decisions (decision_id TEXT PRIMARY KEY, created_at_ms INTEGER);
+        CREATE TABLE order_intent (id INTEGER);
+        CREATE TABLE fill (id INTEGER);
+        CREATE TABLE pair (id INTEGER);
+        CREATE TABLE protection (id INTEGER);
+        CREATE TABLE grid_trailing (id INTEGER);
+        CREATE TABLE equity_checkpoint (id INTEGER PRIMARY KEY);
+        CREATE TABLE risk_cycle (id INTEGER PRIMARY KEY);
+        INSERT INTO schema_meta VALUES('version','6');
+        INSERT INTO engine_state VALUES(1,'LOCKED','x',1);
+        INSERT INTO execution_cursor VALUES(1, NULL);
+    """)
+    conn.commit()
+    conn.close()
+    with pytest.raises(ValueError, match="cycle_id"):
+        issue_gate.read_db(str(db_path), 6)
+
+
+def test_v5_frozen_baseline_without_risk_cycle_key_still_passes(tmp_path):
+    """v5 冻结基线 stopped.counts 无 risk_cycle 键，live risk_cycle==0 → 通过。
+
+    用 _prepare_gate_env 构造环境（pre counts 刻意不含 risk_cycle 键）；预先写好
+    beat/alarm 文件，使心跳轮询首次循环即 break（避免固定时钟死循环）。
+    """
+    env = _prepare_gate_env(tmp_path)
+    run_p = Path(env["GRID_CUSTODY_RUN_DIR"])
+    (run_p / "beat").mkdir(parents=True, exist_ok=True)
+    (run_p / "alarm").mkdir(parents=True, exist_ok=True)
+    (run_p / "beat" / "beat.json").write_text(json.dumps({"status": "LOCKED_ONLY"}))
+    (run_p / "alarm" / "state.json").write_text(json.dumps({"state": "CUSTODY_OBSERVED"}))
+    seq = iter([1000.0, 1000.0, 1000.0])
+    with _patch_flat_and_root():
+        with patch.object(os, "geteuid", return_value=0):
+            with patch.object(os, "chown", lambda *a, **k: None):
+                code = issue_gate.main(env=env, docker=lambda *a: 0,
+                                       clock=lambda: next(seq, 1000.0), sleep=lambda s: None)
+    assert code == 0
+
+
+def test_frozen_baseline_with_risk_cycle_key_then_live_matches_passes(tmp_path):
+    """冻结基线 stopped.counts 已含 risk_cycle 键（解锁后重新冻结的漂移基线合法场景），
+    live risk_cycle 与冻结值一致 → 逐键一致即通过，不再强制 live==0 误报失败。"""
+    db_path = tmp_path / "rc-refrozen.sqlite3"
+    # 库内预置 1 条 risk_cycle，使 live_counts["risk_cycle"]==1
+    _make_frozen_db(db_path, schema_version=6, with_risk_cycle=True)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    env, _, lock_path, _ = _make_env(tmp_path, db_path)
+    lock_stat = lock_path.stat()
+    # pre frozen counts 含 risk_cycle=1，与 live 一致
+    base_counts = {
+        "decisions": 5, "grid_epoch": 0, "order_intent": 0, "fill": 0, "pair": 0,
+        "protection": 0, "engine_state": 1, "execution_cursor": 1, "grid_trailing": 0,
+        "risk_cycle": 1,
+    }
+    _make_pre(state_dir, counts=base_counts, lock_dev_inode=[lock_stat.st_dev, lock_stat.st_ino])
+    _make_snapshots(state_dir)
+    (Path(env["GRID_CUSTODY_RUN_DIR"]) / "beat").mkdir(parents=True, exist_ok=True)
+    (Path(env["GRID_CUSTODY_RUN_DIR"]) / "alarm").mkdir(parents=True, exist_ok=True)
+    (Path(env["GRID_CUSTODY_RUN_DIR"]) / "beat" / "beat.json").write_text(
+        json.dumps({"status": "LOCKED_ONLY"}))
+    (Path(env["GRID_CUSTODY_RUN_DIR"]) / "alarm" / "state.json").write_text(
+        json.dumps({"state": "CUSTODY_OBSERVED"}))
+    seq = iter([1000.0, 1000.0, 1000.0])
+    with patch.object(issue_gate, "verify_flat_twice",
+                      return_value=[dict(round=1, at_ms=6000, positions=0, open_orders=0,
+                                         algo_orders=0, weight="0", elapsed_ms=10),
+                                    dict(round=2, at_ms=60300, positions=0, open_orders=0,
+                                         algo_orders=0, weight="0", elapsed_ms=10)]):
+        with patch.object(os, "geteuid", return_value=0):
+            with patch.object(os, "chown", lambda *a, **k: None):
+                code = issue_gate.main(env=env, docker=lambda *a: 0,
+                                       clock=lambda: next(seq, 1000.0), sleep=lambda s: None)
+    assert code == 0
+
+
+def test_risk_cycle_written_after_baseline_rejected(tmp_path):
+    """基线后 risk_cycle 被写入（live risk_cycle>0）→ 拒绝。"""
+    db_path = tmp_path / "rc-write.sqlite3"
+    _make_frozen_db(db_path, schema_version=6, with_risk_cycle=True)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    env, _, lock_path, _ = _make_env(tmp_path, db_path)
+    lock_stat = lock_path.stat()
+    _make_pre(state_dir, lock_dev_inode=[lock_stat.st_dev, lock_stat.st_ino])
+    _make_snapshots(state_dir)
+    with patch.object(issue_gate, "verify_flat_twice",
+                      return_value=[dict(round=1, at_ms=6000, positions=0, open_orders=0,
+                                         algo_orders=0, weight="0", elapsed_ms=10),
+                                    dict(round=2, at_ms=60300, positions=0, open_orders=0,
+                                         algo_orders=0, weight="0", elapsed_ms=10)]):
+        with patch.object(os, "geteuid", return_value=0):
+            code = issue_gate.main(env=env, docker=lambda *a: 0,
+                                   clock=lambda: 1000.0, sleep=lambda s: None)
+    assert code != 0
+
+
+def test_live_counts_extra_non_risk_cycle_key_rejected(tmp_path):
+    """fail-closed：live_counts 出现基线外非 risk_cycle 新增键 → 报漂移拒绝。
+
+    基线 frozen["counts"] 无 ghost_table 键；read_db 被 patch 让 live_counts 多出
+    ghost_table=0。逐键比对通过后，extra 计算含 ghost_table（risk_cycle 已豁免），
+    need(not extra) 失败 → main 非零退出。
+    """
+    env = _prepare_gate_env(tmp_path)
+    good = issue_gate.read_db(env["GRID_CUSTODY_DB_PATH"], 6)
+
+    def fake_read_db(*_a, **_kw):
+        counts = dict(good["counts"])
+        counts["ghost_table"] = 0  # 基线外新增键（非 risk_cycle）
+        return {**good, "counts": counts}
+
+    with patch.object(issue_gate, "read_db", side_effect=fake_read_db):
+        with _patch_flat_and_root():
+            with patch.object(os, "geteuid", return_value=0):
+                with patch.object(os, "chown", lambda *a, **k: None):
+                    code = issue_gate.main(
+                        env=env, docker=lambda *a: 0,
+                        clock=lambda: 1000.0, sleep=lambda s: None)
+    assert code != 0

@@ -52,7 +52,10 @@ class Settings(BaseSettings):
     )
     FIXED_SYMBOLS: str = Field(
         # 覆盖 HRS 候选池高频标的 + 币安中文名合约
-        default="BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,TRXUSDT,"
+        # XAUUSDT：MTCPS 黄金影子策略依赖，registry 30 天 TTL 到期被 cleanup_expired
+        # 清理后对账报「symbol 不在白名单」并停更（2026-12-31 生产事故），
+        # 故纳入固定白名单使其长期不失效，覆盖 15m/1h/4h/1d（表在 btc_eth schema）。
+        default="BTCUSDT,ETHUSDT,BNBUSDT,SOLUSDT,XRPUSDT,TRXUSDT,XAUUSDT,"
                 "牛来USDT,龙虾USDT,"
                 "ADAUSDT,LINKUSDT,DOTUSDT,AVAXUSDT,DOGEUSDT,"
                 "UNIUSDT,ARBUSDT,OPUSDT,LTCUSDT,BCHUSDT,XLMUSDT,"

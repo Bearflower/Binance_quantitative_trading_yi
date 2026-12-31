@@ -38,6 +38,10 @@ def severity(line: str) -> str:
             match = re.match(r"^(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL):", line)
         if match is None:
             match = re.match(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} (WARNING|ERROR|CRITICAL|FATAL) [\w.]+:?\s", line)
+        if match is None:
+            # 管道分隔结构化级别：时间 | LEVEL | logger | 消息。
+            # 级别只看该位置；消息正文含「失败/异常」不提升事件级别，未知格式仍兜底 error。
+            match = re.match(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \|\s*(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)\s*\|", line)
         level = match.group(1) if match else None
     if level:
         level = level.lower()

@@ -127,6 +127,15 @@ def read_db(db_path, schema_version):
         need(conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "数据库完整性校验失败")
         meta = dict(conn.execute("SELECT key, value FROM schema_meta").fetchall())
         need(int(meta["version"]) == schema_version, "数据库 schema 版本不符")
+        # v6 完整性核验：risk_cycle 表必须存在、equity_checkpoint.cycle_id 列必须存在。
+        # 生产 pre.json 冻结基线是 v5 时期生成的 stopped.counts（可能没有 risk_cycle 键），
+        # 这里只核验结构存在性，不要求冻结基线含该键（兼容口径见 main 计数核验注释）。
+        has_risk_cycle = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='risk_cycle'").fetchone()
+        need(has_risk_cycle is not None, "缺少 risk_cycle 表（非 v6 结构）")
+        checkpoint_cols = {row[1] for row in conn.execute(
+            "PRAGMA table_info(equity_checkpoint)").fetchall()}
+        need("cycle_id" in checkpoint_cols, "equity_checkpoint 缺少 cycle_id 列")
         state = dict(conn.execute("SELECT * FROM engine_state WHERE id=1").fetchone())
         cursor = conn.execute("SELECT decision_id FROM execution_cursor WHERE id=1").fetchone()[0]
         epoch = conn.execute(
@@ -136,7 +145,8 @@ def read_db(db_path, schema_version):
             "(SELECT created_at_ms FROM decisions WHERE decision_id=?) ORDER BY decision_id",
             (cursor,)).fetchall()]
         tables = ("decisions", "grid_epoch", "order_intent", "fill", "pair",
-                  "protection", "engine_state", "execution_cursor", "grid_trailing")
+                  "protection", "engine_state", "execution_cursor", "grid_trailing",
+                  "risk_cycle")
         counts = {name: conn.execute("SELECT COUNT(*) FROM " + name).fetchone()[0]
                   for name in tables}
         return dict(meta=meta, state=state, cursor=cursor, epoch=epoch,
@@ -294,7 +304,7 @@ def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep):
         run_dir = get_env("GRID_CUSTODY_RUN_DIR", "/run/grid-custody122")
         lock_path = get_env("GRID_CUSTODY_LOCK_PATH", "/root/trading_system/data/grid/grid_execution.lock")
         holder_uid = int(get_env("GRID_CUSTODY_HOLDER_UID", "886"))
-        schema_version = int(get_env("GRID_CUSTODY_SCHEMA_VERSION", "5"))
+        schema_version = int(get_env("GRID_CUSTODY_SCHEMA_VERSION", "6"))
         min_snapshot_gap_ms = int(get_env("GRID_CUSTODY_MIN_SNAPSHOT_GAP_MS", "20000"))
         flat_gap_seconds = int(get_env("GRID_CUSTODY_FLAT_GAP_SECONDS", "20"))
         heartbeat_timeout = int(get_env("GRID_CUSTODY_HEARTBEAT_TIMEOUT_SECONDS", "30"))
@@ -315,7 +325,21 @@ def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep):
         need(db["epoch"] == 0, "存在未关闭 epoch")
         need(db["cursor"] == frozen["cursor"], "cursor 漂移")
         need(db["pending"] == frozen["pending"], "pending 队列漂移")
-        need(db["counts"] == frozen["counts"], "表计数漂移")
+        # 计数核验兼容口径（v5→v6，含漂移基线合法场景）：生产 pre.json 冻结基线
+        # stopped.counts 是 v5 时期生成的，可能没有 risk_cycle 键。对冻结基线既有 key
+        # 逐键一致；若冻结基线已含 risk_cycle（解锁后重新冻结的漂移基线），则一并走既有
+        # 逐键一致校验，不再额外强制 live==0。仅当冻结基线缺少该键、而 live 多出它时，
+        # 才要求 live==0（此时 risk_cycle 不应有任何已归档周期），避免误报漂移。
+        live_counts = db["counts"]
+        for key, frozen_value in frozen["counts"].items():
+            need(live_counts.get(key) == frozen_value, f"表计数漂移：{key}")
+        # fail-closed：live 出现基线外新增键（除 risk_cycle 兼容键外）即报漂移，
+        # 防止逐键比对放行"多出来的表计数"。risk_cycle 特例见下方兼容口径。
+        extra = set(live_counts) - set(frozen["counts"]) - {"risk_cycle"}
+        need(not extra, f"表计数漂移：基线外新增表 {sorted(extra)}")
+        if "risk_cycle" not in frozen["counts"] and live_counts.get("risk_cycle") is not None:
+            need(live_counts["risk_cycle"] == 0,
+                 "risk_cycle 在 LOCKED 基线后被写入")
         need(db["state"]["state"] == pre["engine_state"]
              and db["state"]["lock_reason"] == pre["lock_reason"], "引擎状态漂移")
         need(lock_identity(lock_path) == pre["lock"], "锁文件 dev/inode 不一致")

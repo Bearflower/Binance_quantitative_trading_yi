@@ -74,7 +74,11 @@ class _FakeDB:
 
 
 def _kline_row(second: int = 0) -> dict:
-    """构造一行 K 线（字段与真实表列一致）。"""
+    """构造一行 K 线（字段与真实表列一致）。
+
+    close_time 按币安约定 = open_time + interval(1h) - 1ms，
+    否则会被 freshness.validate_row 判为 close_time_not_matching_interval。
+    """
     base = datetime(2024, 1, 1, 0, 0, 0)
     return {
         "open_time": base + timedelta(seconds=second),
@@ -83,7 +87,7 @@ def _kline_row(second: int = 0) -> dict:
         "low_price": "90.0",
         "close_price": "105.0",
         "volume": "12.0",
-        "close_time": base + timedelta(seconds=second, hours=1),
+        "close_time": base + timedelta(seconds=second, hours=1, milliseconds=-1),
         "quote_volume": "1000.0",
         "trade_count": 5,
         "taker_buy_volume": "6.0",

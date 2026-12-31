@@ -195,8 +195,10 @@ def test_kline_freshness_assessment(monkeypatch):
     ok,text=m.assess_kline_freshness(now_ms,missing)
     assert not ok and '缺失或时间边界异常' in text
     sql=m.kline_freshness_sql()
-    assert sql.count('AS symbol,')==15
+    assert sql.count('AS symbol,')==18  # 6 标的（含 XAUUSDT）× 3 周期
     assert 'btc_eth.kline_btcusdt_15m' in sql
+    assert 'btc_eth.kline_xauusdt_15m' in sql
+    assert 'btc_eth.kline_xauusdt_1h' in sql and 'btc_eth.kline_xauusdt_4h' in sql
     assert 'missing_24h' in sql and 'missing_7d' in sql and 'longest_gap_bars' in sql
     multiline = 'BEGIN\n{\n "now_ms": 1,\n "tables": [\n  {"symbol":"BTCUSDT","interval":"15m","last_open_ms":1}\n ]\n}\nROLLBACK\n'
     parsed = m.parse_kline_freshness_output(multiline)
@@ -209,3 +211,106 @@ def test_kline_freshness_assessment(monkeypatch):
               kline_freshness=('K 线行情过期或缺失：BTCUSDT 15m 落后 100 根',True))
     body=digest.render(rows_report,now,evidence=data)
     assert 'K 线行情完整性' in body and '落后 100 根' in body
+
+
+def _full_rows(now_ms):
+    """生成全部固定期望（含 XAUUSDT）的健康行。"""
+    rows=[]
+    for symbol in m.KLINE_SYMBOLS:
+        for interval,step in m.KLINE_INTERVAL_MS.items():
+            expected=now_ms//step*step-step
+            rows.append(dict(symbol=symbol,interval=interval,last_open_ms=expected,
+                             missing_24h=0,missing_7d=0,longest_gap_bars=0))
+    return rows
+
+
+def test_kline_freshness_missing_evidence_is_not_zero(monkeypatch):
+    """08a：缺口计数字段缺字段/None/非法类型记为证据缺失并失败，不得当 0 通过。"""
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    now_ms=1798622400000
+    rows=_full_rows(now_ms)
+    ok,text=m.assess_kline_freshness(now_ms,rows)
+    assert ok and '完整' in text and '含 XAUUSDT' in text
+    # 缺字段 missing_24h
+    r=dict(rows[0]); del r['missing_24h']
+    ok,text=m.assess_kline_freshness(now_ms,[r,*rows[1:]])
+    assert not ok and '证据缺失' in text and '24h缺口计数缺证' in text
+    # None
+    r=dict(rows[0],missing_24h=None)
+    ok,text=m.assess_kline_freshness(now_ms,[r,*rows[1:]])
+    assert not ok and '24h缺口计数缺证' in text
+    # 非法类型（字符串/布尔）
+    r=dict(rows[0],longest_gap_bars='oops')
+    ok,text=m.assess_kline_freshness(now_ms,[r,*rows[1:]])
+    assert not ok and '最长连续缺口计数缺证' in text
+    r=dict(rows[0],missing_7d=True)
+    ok,text=m.assess_kline_freshness(now_ms,[r,*rows[1:]])
+    assert not ok and '7d缺口计数缺证' in text
+    # last_open_ms 缺失仍失败
+    r=dict(rows[0]); del r['last_open_ms']
+    ok,text=m.assess_kline_freshness(now_ms,[r,*rows[1:]])
+    assert not ok and '缺失或时间边界异常' in text
+    # 负数视为证据缺失（不得当有效计数通过）
+    r=dict(rows[0],missing_24h=-1)
+    ok,text=m.assess_kline_freshness(now_ms,[r,*rows[1:]])
+    assert not ok and '24h缺口计数缺证' in text
+    r=dict(rows[0],missing_7d=-5)
+    ok,text=m.assess_kline_freshness(now_ms,[r,*rows[1:]])
+    assert not ok and '7d缺口计数缺证' in text
+    r=dict(rows[0],longest_gap_bars=-3)
+    ok,text=m.assess_kline_freshness(now_ms,[r,*rows[1:]])
+    assert not ok and '最长连续缺口计数缺证' in text
+
+
+def test_kline_reconcile_failed_or_missing_evidence_blocks_success(monkeypatch):
+    """08b：对账 failed>0 或缺证/查询失败必须使整体不通过。"""
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+
+    def fake_cmd(payload):
+        import subprocess
+        return subprocess.CompletedProcess(['docker'],0,payload,'')
+
+    now_ms=1798622400000
+    rows=_full_rows(now_ms)
+    psql_out=json.dumps(dict(now_ms=now_ms,tables=rows))
+
+    # 场景 1：对账失败组 >0，即便新鲜度完整也必须失败
+    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd(json.dumps(dict(checked=10,backfilled=7,filled_bars=50,failed=3))) if 'reconcile' in str(a) else fake_cmd(psql_out))
+    ok,text=m.kline_freshness()
+    assert not ok and '失败 3 组' in text and '回补失败' in text
+    # 直接核对 reconcile 返回签名
+    rok,rtext=m.kline_reconcile_summary()
+    assert not rok and '失败 3 组' in rtext
+
+    # 场景 2：对账查询抛错（缺证），必须失败且明确无法确认
+    def boom(*a,**k):
+        if 'reconcile' in str(a):
+            raise m.subprocess.TimeoutExpired('docker',8)
+        return fake_cmd(psql_out)
+    monkeypatch.setattr(m.subprocess,'run',boom)
+    ok,text=m.kline_freshness()
+    assert not ok and '对账查询失败' in text and '无法确认' in text
+
+    # 场景 3：health 缺 reconcile 字段（返回 null/非 dict）
+    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd('null') if 'reconcile' in str(a) else fake_cmd(psql_out))
+    rok,rtext=m.kline_reconcile_summary()
+    assert not rok and '缺少 reconcile' in rtext
+
+    # 场景 4：failed 字段缺证（dict 但无 failed key）
+    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd(json.dumps(dict(checked=10,backfilled=7))) if 'reconcile' in str(a) else fake_cmd(psql_out))
+    rok,rtext=m.kline_reconcile_summary()
+    assert not rok and '缺少 failed 字段' in rtext
+
+    # 场景 5：failed==0 且证据完整 → 对账通过，整体 ok=True
+    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd(json.dumps(dict(checked=10,backfilled=10,filled_bars=80,failed=0))) if 'reconcile' in str(a) else fake_cmd(psql_out))
+    ok,text=m.kline_freshness()
+    assert ok and '完整' in text and '失败 0 组' in text
+
+
+def test_kline_freshness_xauusdt_missing_explicit_failure(monkeypatch):
+    """09：XAUUSDT 从固定期望中缺失（任一周期）必须显式报失败。"""
+    monkeypatch.setenv('TRADING_PORTFOLIO','four-v1')
+    now_ms=1798622400000
+    rows=[r for r in _full_rows(now_ms) if r['symbol']!='XAUUSDT']
+    ok,text=m.assess_kline_freshness(now_ms,rows)
+    assert not ok and 'XAUUSDT' in text and '缺失或时间边界异常' in text

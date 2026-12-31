@@ -64,6 +64,20 @@ def test_logging_warning_with_logger_colon_is_not_error(line, expected):
     assert severity(line) == expected
 
 
+@pytest.mark.parametrize('line,expected', [
+    # 管道分隔结构化级别（生产 kline 容器真实格式）：级别只看该位置，消息含「失败/异常」不提升
+    ('2026-12-30 23:24:20 | WARNING  | core.collector | K 线缺口对账存在失败：group=xauusdt_1h', 'warning'),
+    ('2026-12-30 23:24:20 | WARNING | core.collector | 异常重试中', 'warning'),
+    ('2026-12-30 23:24:20 | ERROR   | core.collector | 请求失败', 'error'),
+    ('2026-12-30 23:24:20 | CRITICAL | core.collector | 致命错误', 'error'),
+    ('2026-12-30 23:24:20 | FATAL | core.collector | 崩溃', 'error'),
+    ('2026-12-30 23:24:20 | INFO | core.collector | 处理完成', 'info'),
+    ('2026-12-30 23:24:20 | DEBUG | core.collector | 调试', 'debug'),
+])
+def test_pipe_delimited_severity_is_parsed(line, expected):
+    assert severity(line) == expected
+
+
 @pytest.mark.parametrize("attempts", [
     [{"error_count":1}], [{"error_type":"TimeoutError"}], [{"complete":False}],
     [{"error_count":False}], None, [None],

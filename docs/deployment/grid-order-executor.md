@@ -46,7 +46,8 @@
 7. 账户身份与账本绑定一致（与既有技术锁恢复共用 `verify_identity`，不一致按未归属活动中止）。
 8. 风险判定为 `EXIT_LOCKED` 且 `reasons` 恰为 `("drawdown_usdt",)`；日亏严格低于 `GRID_MAX_DAILY_LOSS_USDT`（15 USDT），权益、峰值与当日基线均为有限正值。
 9. 存在锁后**新鲜**的可执行开仓信号：`calculated_at_ms` 严格晚于锁定时刻与既有信号 cutoff，并通过信号可用性校验（状态可开仓、`executable=true`、`feasibility.feasible=true`）与 K 线新鲜度校验。
-10. 原语自带的一致性校验：`engine_state.updated_at_ms` 与锁定时刻一致、触发信号 rowid 严格新于执行游标、恢复时刻严格晚于锁定时刻；`GRID_AUTO_UNLOCK_RISK_CYCLE` 必须为 `true`（缺省即 `true`）。
+10. 原语自带的一致性校验：`engine_state.updated_at_ms` 与锁定时刻一致、触发信号 rowid 严格新于执行游标、恢复时刻严格晚于锁定时刻；`GRID_AUTO_UNLOCK_RISK_CYCLE` 必须为 `true`（缺省即 `true`）。原语新增必填参数 `now_ms`，在 `INSERT risk_cycle` 之前用调用方传入的 `fresh_now_ms` 再核验触发决策仍新鲜可用、周期 K 线仍有效，不满足即 `RuntimeError` 整体回滚（不留部分写入）。
+11. **提交前最终复核（并发屏障）**：步骤 8–9 的 `_verify_flat` 与 `verify_identity` 是 await 交易所 IO，返回后由 `_finalize_unlock_gate` 以**新的** `now_ms` 逐项复核：最新决策仍为该触发决策且 `calculated_at_ms` 未变、信号仍可用、周期 K 线仍有效、`stream.ready` 仍成立、读恢复无在途任务与残留事件、引擎仍 `LOCKED` 且 `lock_reason` 与 `updated_at_ms` 仍等于锁定时刻、无 active epoch、`grid_lock_origin.reason` 仍为 `risk: drawdown_usdt`。任一不满足即直接返回，不写库、不 ack 信号、不推进 cutoff/游标，也**不设** 30 秒退避（条件恢复后下一 tick 即可重试）；通过后以 `recovered_at_ms` 作为恢复时刻写审计，并把该 `fresh_now_ms` 传给解锁原语做事务内二次核验。该复核不重做 `trade_history` 对账，账本若在对账期间被污染由 `recovery_journal_digest` 变化触发原语校验失败。
 
 `daily_usdt`、`account_transfer`、`UNKNOWN_LOCKED`、混合原因锁（多 reason 并列）、operator 锁与技术锁**不进入**自动解锁路径：前几类仍按原语义等待人工核实并记录解锁原因，技术锁仍走既有技术恢复（空仓核对 + 对账摘要 + 原子状态迁移），均不因周期化而放松。此前「后续震荡信号不会自动解除 `LOCKED`」的表述只对上述非回撤锁继续成立。
 
@@ -77,6 +78,12 @@ python -m strategies.grid.execution.store --db-path /app/data/grid_execution.sql
 - 回滚代价：旧代码回到全表历史峰值口径，峰值重新压回历史峰值 `303.35221400`，账户会立刻再次 `LOCKED`（当日 15 USDT 日亏基线同样不重置）。回滚只用于恢复代码，不是解除锁定的手段。
 
 **生产迁移已执行（2026-12-31）**：`ghcr.io/bearflower/trading-grid:latest` 已更新为 `sha256:5b9f2ca4…`（2026-12-31 00:38:55 UTC 构建）。生产账本（宿主路径 `/root/trading_system/data/grid/grid_execution_classic_89160896.sqlite3`，容器内路径以 `GRID_EXECUTION_DB` / `GRID_EXECUTION_HANDOFF_DB` 为准）已由部署脚本 step 3.5 迁移到 `schema_meta.version=6`，`risk_cycle` 表与 `equity_checkpoint.cycle_id` 列均存在；迁移后 `engine_state` 仍为 `LOCKED` / `risk: drawdown_usdt`（`updated_at_ms=1797975092995`），`risk_cycle` 行数 0，`risk_cycle_unlock_cutoff_ms` 尚未写入，历史峰值仍为 `303.35221400`。即迁移只扩结构，不改锁、不改峰值、不推进游标。
+
+**托管校验与快照审计口径（同步 v6）**：
+
+- `deployment/grid-custody/issue_gate.py` 的 `GRID_CUSTODY_SCHEMA_VERSION` 默认值由 `5` 改为 `6`（`deployment/systemd/grid-custody-restore.env` 同步为 `6`），并在读库时新增结构核验：`risk_cycle` 表必须存在、`equity_checkpoint` 必须有 `cycle_id` 列，否则判为非 v6 结构直接失败。
+- 表计数核验加入 `risk_cycle`，但对 **v5 时期冻结的 `pre.json` 基线**按兼容口径处理：对冻结基线**既有 key 逐键一致**；仅当基线缺该键、而现库多出 `risk_cycle` 时，才要求 `risk_cycle=0`（LOCKED 基线后不得写入已归档周期），避免把合法漂移误报为漂移。冻结基线已含该键时按常规逐键一致校验。
+- `strategies/grid/execution/audit.py` 的 `inspect_journal` 允许 **v5 与当前 v6** 两种快照（隔离/历史快照仍可审计；v5 库无 `risk_cycle` 表，按存在性跳过），并把 `risk_cycle` 非空列为 blocker——存在已归档周期即说明该库不是干净的 LOCKED 基线。
 
 ## 2026-12-31 本地验证与部署记录
 

@@ -4,6 +4,8 @@ from decimal import Decimal
 from pathlib import Path
 import sqlite3
 
+from .store import SCHEMA_VERSION
+
 
 def remaining(facts, side, pause, allocations):
     """One source of type temporary reduction. Times refer to execution, not delivery."""
@@ -46,7 +48,10 @@ def inspect_journal(path):
         db.execute('PRAGMA query_only=ON')
         db.execute('BEGIN')
         meta = dict(db.execute('SELECT key,value FROM schema_meta'))
-        if meta.get('version') != '5' or set(meta)-{'version','account_identity'}:
+        # 允许当前 v6（SCHEMA_VERSION）与历史 v5 快照：inspect_journal 用于隔离/历史
+        # 快照审计，v5 冻结库仍可读；v5 库天然没有 risk_cycle 表，下方表循环按存在性处理。
+        allowed_versions = ('5', str(SCHEMA_VERSION))
+        if meta.get('version') not in allowed_versions or set(meta)-{'version','account_identity'}:
             reasons.add('metadata')
         if not meta.get('account_identity'):
             reasons.add('identity')
@@ -57,7 +62,10 @@ def inspect_journal(path):
             ('order_intent',"status NOT IN ('CANCELED','FILLED','EXPIRED')"),
             ('protection',"status NOT IN ('CANCELED','TRIGGERED','EXPIRED')"),
             ('pair','1'), ('fill','1'), ('order_event_failure','1'),
-            ('protection_cleanup','1'), ('grid_move',"stage!='DONE'")):
+            ('protection_cleanup','1'), ('grid_move',"stage!='DONE'"),
+            # risk_cycle 非空即 blocker：隔离/历史快照审计时，存在已归档周期说明
+            # 该库并非干净 LOCKED 基线（v5 库无此表，按存在性跳过）。
+            ('risk_cycle','1')):
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                 if db.execute(f'SELECT 1 FROM {table} WHERE {condition} LIMIT 1').fetchone():
                     reasons.add(table)

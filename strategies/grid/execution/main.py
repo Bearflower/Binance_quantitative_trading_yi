@@ -989,6 +989,49 @@ class ExecutorService:
                 and not self.position_recovery.can_recover(state)
                 and not self._is_auto_unlock_lock(state))
 
+    def _finalize_unlock_gate(self, trigger_id: str, trigger_calc: int,
+                              lock_at_ms: int, lock_reason: str,
+                              fresh_now_ms: int) -> Optional[str]:
+        """提交前最终复核：返回 None 表示全部通过，否则返回首个失败原因（不节流）。
+
+        逐项重新核验易变状态，闭合"对账 IO 期间"的并发窗口。所有判定均为本地
+        只读/内存检查，不触发新的交易所 IO。任一失败只记录原因并由调用方 return，
+        不写库、不 ack、不改 cutoff/cursor，也不设置 _unlock_throttle_until。
+        """
+        # 1. 最新决策必须仍是触发决策且计算时间未变。
+        latest = self.store.latest_decision()
+        if latest is None or latest["decision_id"] != trigger_id:
+            return "latest_decision_changed"
+        if latest["calculated_at_ms"] != trigger_calc:
+            return "trigger_calculated_at_ms_changed"
+        # 2. 用 fresh_now_ms 重新校验信号新鲜可用与周期 K 线有效。
+        if not grid_signal_usable(latest, fresh_now_ms):
+            return "signal_not_usable_at_commit"
+        if not grid_candles_current(latest, fresh_now_ms):
+            return "klines_not_current_at_commit"
+        # 3. 用户流仍就绪；读恢复无在途任务与残留事件。
+        if not self.stream.ready:
+            return "stream_not_ready_at_commit"
+        if self.read_recovery.active():
+            return "read_recovery_active_at_commit"
+        if self.read_recovery.events():
+            return "read_recovery_events_at_commit"
+        # 4. 引擎状态仍 LOCKED、原因一致、updated_at_ms == lock_at_ms、无 active epoch。
+        state_now = self.store.engine_state()
+        if state_now["state"] != "LOCKED":
+            return "engine_not_locked_at_commit"
+        if state_now["lock_reason"] != lock_reason:
+            return "lock_reason_changed_at_commit"
+        if state_now["updated_at_ms"] != lock_at_ms:
+            return "engine_updated_at_changed_at_commit"
+        if self.store.active_epoch_id() is not None:
+            return "active_epoch_appeared_at_commit"
+        # 5. 风险锁来源仍为 risk: drawdown_usdt。
+        origin = self.store.risk_lock_origin()
+        if not origin or origin.get("reason") != "risk: drawdown_usdt":
+            return "risk_lock_origin_changed_at_commit"
+        return None
+
     async def _maybe_auto_unlock_risk_cycle(self, state, risk, now_ms: int):
         """纯 drawdown_usdt 锁：出现锁后新鲜可执行开仓信号时自动解锁并新建风险周期。
 
@@ -1068,7 +1111,26 @@ class ExecutorService:
                 logger.warning("grid risk cycle unlock aborted: %s", exc)
                 self._unlock_throttle_until = now + UNLOCK_RETRY_SECONDS
                 return
-            # 9. 账本逐笔对账摘要。
+            # 9. 提交前最终复核（P0-1 并发屏障）：步骤 7-8 的 _verify_flat 与
+            # verify_identity 是 await 交易所 IO，期间可能发生新退出信号落库、
+            # 用户流断开、15m 行情过期、账户/风险/账本变化。这里用 fresh_now_ms
+            # 重新拉取所有易变状态并逐项闭合，任一不满足直接 return，不写库、不 ack
+            # 信号、不改 cutoff/cursor，也不设 30s 节流（条件不满足下一 tick 即可重试）。
+            # 边界：本复核不重做昂贵的 trade_history IO（_verify_flat 的对账），
+            # 改用 stream.ready + read_recovery.events + journal_digest + store 原子
+            # 校验闭合该窗口——账本若在对账期间被污染，digest 会变化触发 store 校验 4 失败。
+            trigger_id = decision["decision_id"]
+            trigger_calc = decision["calculated_at_ms"]
+            fresh_now_ms = int(time.time() * 1000)
+            recheck = self._finalize_unlock_gate(
+                trigger_id, trigger_calc, lock_at_ms, state["lock_reason"],
+                fresh_now_ms)
+            if recheck is not None:
+                logger.warning(
+                    "grid risk cycle unlock aborted before commit: %s "
+                    "(trigger=%s fresh_now_ms=%d)", recheck, trigger_id, fresh_now_ms)
+                return
+            # 9b. 账本逐笔对账摘要（提交前重算，确保与事务内校验 4 一致）。
             digest = self.store.recovery_journal_digest()
             # 10. 调用原子解锁原语。
             # P0-1：新周期 initial_peak 取 max(当前权益, 当日基线)，确保 peak >= baseline，
@@ -1098,6 +1160,7 @@ class ExecutorService:
                 trigger_calculated_at_ms=decision["calculated_at_ms"],
                 audit_summary=audit_summary,
                 recovered_at_ms=recovered_at_ms,
+                now_ms=fresh_now_ms,
                 expected_journal_digest=digest,
             )
             # 11. 成功：记录日志，清空 risk 缓存，下一 tick 按新周期重算 ALLOW 并走正常开仓。

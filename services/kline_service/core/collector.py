@@ -314,32 +314,49 @@ class KlineCollector:
             result.append(int(round(float(value))))
         return result
 
-    async def _window_row_count_and_invalid(
+    async def _verify_window_rows(
         self, symbol: str, interval: str, start_ms: int, end_ms: int
-    ) -> tuple:
-        """返回扫描窗口内总行数与 OHLC/成交量异常行数。"""
+    ) -> int:
+        """逐行核验扫描窗口内全部 K 线的时间边界与 OHLC/成交量合法性（06 修复）。
+
+        无时间缺口时仍可能存在内部异常行（high 非法、负成交量、close_time 错误、
+        非有限值等），不得直接 verified=True。复用 freshness.validate_row 逐行核验，
+        异常行不得参与指标计算/latest 返回；任一异常即显式失败并记录含
+        symbol/interval/行字段原因的日志。
+
+        Returns:
+            核验通过的行数
+        """
         table_name = build_kline_table_name(symbol, interval, registry=registry)
-        params = {
-            "lo": self._ms_to_db_datetime(start_ms),
-            "hi": self._ms_to_db_datetime(end_ms),
-        }
         async with self.db.get_connection() as conn:
-            total = await conn.fetch_val(
-                f"SELECT count(*) FROM {table_name} "
-                f"WHERE open_time >= :lo AND open_time <= :hi",
-                params,
+            rows = await conn.fetch_all(
+                f"SELECT open_time, close_time, open_price, high_price, low_price, close_price, "
+                f"volume, quote_volume, trade_count, taker_buy_volume, taker_buy_quote_volume "
+                f"FROM {table_name} WHERE open_time >= :lo AND open_time <= :hi ORDER BY open_time",
+                {
+                    "lo": self._ms_to_db_datetime(start_ms),
+                    "hi": self._ms_to_db_datetime(end_ms),
+                },
             )
-            invalid = await conn.fetch_val(
-                f"SELECT count(*) FROM {table_name} "
-                f"WHERE open_time >= :lo AND open_time <= :hi AND ("
-                f"low_price > LEAST(open_price, close_price) OR "
-                f"high_price < GREATEST(open_price, close_price) OR "
-                f"low_price <= 0 OR open_price <= 0 OR high_price <= 0 OR close_price <= 0 OR "
-                f"volume < 0 OR quote_volume < 0 OR trade_count < 0 OR "
-                f"close_time <> open_time + (interval '{max(1, int(freshness.interval_ms(interval) or 60000) // 1000)} seconds') - interval '1 millisecond')",
-                params,
+        invalid_reason = None
+        invalid_open = None
+        for raw in rows:
+            row = dict(raw)
+            error = freshness.validate_row(row, interval)
+            if error:
+                invalid_reason = error
+                invalid_open = row.get("open_time")
+                logger.error(
+                    f"扫描窗口发现无效 K 线行：symbol={symbol} interval={interval} "
+                    f"open_time={invalid_open} 原因={error}（该行不得参与指标计算/latest 返回）"
+                )
+                break
+        if invalid_reason:
+            raise RuntimeError(
+                f"扫描窗口存在无效 K 线行（{invalid_reason}）：symbol={symbol} "
+                f"interval={interval} open_time={invalid_open}"
             )
-        return int(total or 0), int(invalid or 0)
+        return len(rows)
 
     async def backfill_gap(
         self,
@@ -408,6 +425,10 @@ class KlineCollector:
             symbol, interval, window_start, expected_open, step
         )
         if not missing:
+            # 06 修复：无时间缺口 ≠ 无异常行。窗口内仍可能存在
+            # high 非法、负成交量、close_time 错误等内部异常行，
+            # 必须复用 freshness 校验逐行核验，不得直接 verified=True。
+            await self._verify_window_rows(symbol, interval, window_start, expected_open)
             return {
                 "gap_bars": 0,
                 "missing_runs": 0,
@@ -514,14 +535,11 @@ class KlineCollector:
                 f"回补后扫描窗口仍有缺失：{len(still_missing)} 根，"
                 f"首个={still_missing[0]}"
             )
-        expected_count = (expected_open - window_start) // step + 1
-        total_rows, invalid_rows = await self._window_row_count_and_invalid(
+        # 06：回补后逐行核验窗口全行合法性（含内部异常行），并核对行数连续无多余行
+        total_rows = await self._verify_window_rows(
             symbol, interval, window_start, expected_open
         )
-        if invalid_rows:
-            raise RuntimeError(
-                f"扫描窗口存在无效 K 线：{invalid_rows} 行（OHLC/成交量/时间边界异常）"
-            )
+        expected_count = (expected_open - window_start) // step + 1
         if total_rows != expected_count:
             raise RuntimeError(
                 f"扫描窗口行数不符：期望 {expected_count}，实际 {total_rows}"

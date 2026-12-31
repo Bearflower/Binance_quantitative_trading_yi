@@ -104,6 +104,26 @@ def _window_continuity(rows, interval: str) -> dict:
     return result
 
 
+def _window_row_quality(rows, interval: str, symbol: str) -> Optional[str]:
+    """06：逐行校验返回窗口内全部 K 线（含中间行）的时间边界与 OHLC/成交量合法性。
+
+    此前只读最新单行 validate_row，窗口内部异常行（high 非法、负成交量、
+    close_time 错误、非有限值）会被返回并参与指标计算。逐行核验，
+    任一异常即返回原因（供上层把 fresh 置 False 并带 invalid_row: 前缀）。
+    """
+    for raw in rows:
+        row = dict(raw)
+        error = freshness.validate_row(row, interval)
+        if error:
+            open_ms = freshness.utc_ms_from_db(row.get("open_time"))
+            logger.warning(
+                f"行情窗口存在无效 K 线行，拒绝返回/参与指标计算："
+                f"symbol={symbol} interval={interval} open_time={open_ms} 原因={error}"
+            )
+            return error
+    return None
+
+
 def _apply_window_integrity(assessment: dict, continuity: dict) -> dict:
     """把窗口连续性并入新鲜度结论：窗口内有缺柱不得报告 fresh。"""
     assessment["contiguous"] = continuity["contiguous"]
@@ -438,11 +458,21 @@ async def get_latest_klines(
                 )
                 continuity = _window_continuity(rows, interval)
                 assessment = _apply_window_integrity(assessment, continuity)
+                # 06：窗口内部异常行不得被返回/参与指标计算，逐行核验后 fail-closed
+                row_quality_error = _window_row_quality(rows, interval, symbol)
+                if row_quality_error:
+                    assessment["fresh"] = False
+                    assessment["reason"] = f"invalid_row:{row_quality_error}"
                 response["fresh"] = assessment["fresh"]
                 response["contiguous"] = continuity["contiguous"]
                 response["missing_bars"] = continuity["missing_bars"]
                 response["freshness"] = assessment
-                if not assessment["fresh"] and not allow_stale:
+                # 06：内部异常行（invalid_row:）属于数据合法性问题，
+                # 即使 allow_stale=True 也无条件 503 拒绝，不得放行参与返回
+                if not assessment["fresh"] and (
+                    not allow_stale
+                    or str(assessment.get("reason", "")).startswith("invalid_row:")
+                ):
                     logger.warning(
                         f"K 线行情过期或窗口不连续拒绝返回：{symbol} {interval} "
                         f"latest={latest_open_ms} expected={assessment['expected_open_time']} "
@@ -577,7 +607,17 @@ async def get_indicators(
             )
             continuity = _window_continuity(rows, interval)
             assessment = _apply_window_integrity(assessment, continuity)
-            if not assessment["fresh"] and not allow_stale:
+            # 06：指标计算前逐行核验窗口全行，内部异常行不得参与指标计算
+            row_quality_error = _window_row_quality(rows, interval, symbol)
+            if row_quality_error:
+                assessment["fresh"] = False
+                assessment["reason"] = f"invalid_row:{row_quality_error}"
+            # 内部异常行（invalid_row:）属数据合法性问题，allow_stale=True 也无条件拒绝，
+            # 不得用异常行继续计算并返回指标
+            if not assessment["fresh"] and (
+                not allow_stale
+                or str(assessment.get("reason", "")).startswith("invalid_row:")
+            ):
                 logger.warning(
                     f"K 线指标行情过期或不连续拒绝返回：{symbol} {interval} "
                     f"latest={latest_open_ms} lag_bars={assessment['lag_bars']} "

@@ -207,3 +207,72 @@ async def test_health_returns_503_without_database():
     response = await routes.health_check()
     assert response.status_code == 503
     assert json.loads(response.body)["reason"] == "database_not_initialized"
+
+
+# ---------- 06 修复：窗口内部异常行（非最新行）不得被返回/参与指标计算 ----------
+
+class _InternalBadRowConn(_FreshnessConn):
+    """返回的行情窗口中，最新行合法、中间行故意非法（负成交量）。"""
+
+    def _rows_for(self, query: str):
+        step = _STEP_MS["15m"]
+        expected = int(self.now_ms) // step * step - step
+        rows = [_row_for("15m", expected - i * step) for i in range(3)]
+        rows[1]["volume"] = "-1.0"  # 中间行（非最新）负成交量
+        return rows
+
+
+@pytest.mark.asyncio
+async def test_latest_rejects_internal_invalid_row_in_window():
+    """窗口中间行非法 → fresh=False，默认 503 拒绝返回。"""
+    now_ms = int(time.time() * 1000)
+    routes.db = _FakeDB(_InternalBadRowConn(now_ms))
+    response = await routes.get_latest_klines(
+        symbol="BTCUSDT", interval="15m", limit=10, allow_stale=False
+    )
+    assert response.status_code == 503
+    body = json.loads(response.body)
+    assert body["freshness"]["fresh"] is False
+    assert "invalid_row" in body["freshness"]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_indicators_rejects_internal_invalid_row_in_window():
+    """指标计算前发现窗口内部异常行 → 503，不返回指标。"""
+    now_ms = int(time.time() * 1000)
+    routes.db = _FakeDB(_InternalBadRowConn(now_ms))
+    response = await routes.get_indicators(
+        symbol="BTCUSDT", interval="15m", period=3, allow_stale=False
+    )
+    assert response.status_code == 503
+    body = json.loads(response.body)
+    assert body["freshness"]["fresh"] is False
+    assert "invalid_row" in body["freshness"]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_latest_rejects_internal_invalid_row_even_with_allow_stale():
+    """内部异常行属数据合法性问题：allow_stale=True 也必须 503，不得放行返回。"""
+    now_ms = int(time.time() * 1000)
+    routes.db = _FakeDB(_InternalBadRowConn(now_ms))
+    response = await routes.get_latest_klines(
+        symbol="BTCUSDT", interval="15m", limit=10, allow_stale=True
+    )
+    assert response.status_code == 503
+    body = json.loads(response.body)
+    assert body["freshness"]["fresh"] is False
+    assert "invalid_row" in body["freshness"]["reason"]
+
+
+@pytest.mark.asyncio
+async def test_indicators_rejects_internal_invalid_row_even_with_allow_stale():
+    """指标计算：内部异常行 + allow_stale=True 仍 503，不得用异常行计算指标。"""
+    now_ms = int(time.time() * 1000)
+    routes.db = _FakeDB(_InternalBadRowConn(now_ms))
+    response = await routes.get_indicators(
+        symbol="BTCUSDT", interval="15m", period=3, allow_stale=True
+    )
+    assert response.status_code == 503
+    body = json.loads(response.body)
+    assert body["freshness"]["fresh"] is False
+    assert "invalid_row" in body["freshness"]["reason"]

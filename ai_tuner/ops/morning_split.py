@@ -287,7 +287,9 @@ def risk_gaps(risk):
     return total, approved, total - approved
 
 
-KLINE_SYMBOLS = ('BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'SOLUSDT', 'XRPUSDT')
+# 固定期望校验集合：核心标的 + XAUUSDT（生产 btc_eth schema 下 kline_xauusdt_{15m,1h,4h} 表）。
+# 不纳入 1d：日周期写入时机特殊，按实际表结构避免误报；XAUUSDT 周期对齐核心标的 15m/1h/4h。
+KLINE_SYMBOLS = ('BTCUSDT', 'ETHUSDT', 'BNBUSDT', 'SOLUSDT', 'XRPUSDT', 'XAUUSDT')
 KLINE_INTERVALS = ('15m', '1h', '4h')
 KLINE_INTERVAL_MS = {'15m': 900000, '1h': 3600000, '4h': 14400000}
 
@@ -334,8 +336,30 @@ def kline_freshness_sql():
     )
 
 
+def _parse_kline_count(value):
+    """解析缺口计数字段。
+
+    返回 (ok, value)：ok=True 时 value 为非负整数；
+    字段缺失/None/非法类型（含布尔、不可转 int）/负数时 ok=False、value=None，
+    调用方必须按「证据缺失」记为失败 issue，严禁当 0 通过。
+    """
+    if value is None or isinstance(value, bool):
+        return False, None
+    try:
+        ivalue = int(value)
+    except (TypeError, ValueError):
+        return False, None
+    if ivalue < 0:
+        return False, None
+    return True, ivalue
+
+
 def assess_kline_freshness(now_ms, rows):
-    """评估核心行情最新延迟与历史完整性，返回 (ok, 文本)。"""
+    """评估核心行情最新延迟与历史完整性，返回 (ok, 文本)。
+
+    缺口计数字段（missing_24h/missing_7d/longest_gap_bars）缺字段、None 或非法类型
+    均视为「证据缺失」并记为失败 issue，与「数值为 0」严格区分；last_open_ms 缺失同样失败。
+    """
     if not isinstance(rows, list):
         return False, 'K 线行情新鲜度证据格式无效'
     by_pair = {}
@@ -343,14 +367,14 @@ def assess_kline_freshness(now_ms, rows):
         if isinstance(item, dict) and item.get('symbol') and item.get('interval'):
             try:
                 latest = item.get('last_open_ms')
-                by_pair[(item['symbol'], item['interval'])] = {
-                    'latest': None if latest is None else int(latest),
-                    'missing_24h': int(item.get('missing_24h') or 0),
-                    'missing_7d': int(item.get('missing_7d') or 0),
-                    'longest_gap': int(item.get('longest_gap_bars') or 0),
-                }
+                entry = {'latest': None if latest is None else int(latest)}
             except (TypeError, ValueError):
-                continue
+                # last_open_ms 非法：按缺失处理（下游已当边界异常失败）
+                entry = {'latest': None}
+            for field in ('missing_24h', 'missing_7d', 'longest_gap_bars'):
+                ok, val = _parse_kline_count(item.get(field))
+                entry[field] = val if ok else None  # None = 证据缺失，不得当 0
+            by_pair[(item['symbol'], item['interval'])] = entry
     issues = []
     total = 0
     total_missing_7d = 0
@@ -365,9 +389,18 @@ def assess_kline_freshness(now_ms, rows):
                 issues.append(f'{symbol} {interval} 缺失或时间边界异常')
                 continue
             lag = (expected - info['latest']) // step
+            missing_evidence = [
+                label for field, label in (
+                    ('missing_24h', '24h缺口计数缺证'), ('missing_7d', '7d缺口计数缺证'),
+                    ('longest_gap_bars', '最长连续缺口计数缺证'))
+                if info[field] is None
+            ]
+            if missing_evidence:
+                issues.append(f'{symbol} {interval} 证据缺失（{"、".join(missing_evidence)}），不得按 0 通过')
+                continue
             missing_24h = info['missing_24h']
             missing_7d = info['missing_7d']
-            longest = max(info['longest_gap'], 0)
+            longest = max(info['longest_gap_bars'], 0)
             total_missing_7d += missing_7d
             max_gap = max(max_gap, longest)
             if lag > 0 or missing_24h > 0 or missing_7d > 0 or longest > 0:
@@ -377,19 +410,24 @@ def assess_kline_freshness(now_ms, rows):
                 )
     if not issues:
         return True, (
-            f'K 线行情完整：{total} 个核心标的×周期（15m/1h/4h）最新延迟 0 根，'
+            f'K 线行情完整：{total} 个核心标的×周期（15m/1h/4h，含 XAUUSDT）最新延迟 0 根，'
             f'最近24小时缺失 0 根，最近7天缺失 0 根，最长连续缺口 0 根。'
         )
     examples = '；'.join(issues[:5])
     more = f' 等共 {len(issues)} 项' if len(issues) > 5 else ''
     return False, (
-        f'K 线行情异常（影响 MCTPS 原版/激进版 BTC/ETH/BNB/SOL/XRP 的 15m/1h/4h 信号）：'
+        f'K 线行情异常（影响 MCTPS 原版/激进版 BTC/ETH/BNB/SOL/XRP/XAUUSDT 的 15m/1h/4h 信号）：'
         f'{examples}{more}；7天合计仍待回补 {total_missing_7d} 根，最长连续缺口 {max_gap} 根。'
     )
 
 
 def kline_reconcile_summary():
-    """读取 K 线服务最近一次缺口对账摘要（失败时返回空串，不阻断巡检）。"""
+    """读取 K 线服务最近一次缺口对账摘要，返回 (ok, 文本)。
+
+    fail-closed：查询失败、health 缺 reconcile 字段、或 failed 字段缺证/失败组 >0
+    均判为不通过并给出明确 issue；仅当 failed==0 且证据完整时 ok=True。
+    不再把缺证当成功，也不再丢弃 failed 数量。
+    """
     try:
         cmd = ['docker', 'exec', 'trading_system-kline', 'python', '-c',
                "import json, requests; "
@@ -397,15 +435,23 @@ def kline_reconcile_summary():
         result = subprocess.run(cmd, text=True, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, timeout=8, check=True)
         data = json.loads(result.stdout.strip() or 'null')
-        if isinstance(data, dict):
-            return (
-                f"最近对账：检查 {int(data.get('checked') or 0)} 组，"
-                f"回补成功 {int(data.get('backfilled') or 0)} 组（{int(data.get('filled_bars') or 0)} 根），"
-                f"失败 {int(data.get('failed') or 0)} 组。"
-            )
-    except Exception:  # noqa: BLE001 - 摘要缺失不阻断主巡检查询
-        pass
-    return ''
+    except Exception as err:  # noqa: BLE001 - 对账缺证按 fail-closed 记为失败
+        return False, f'K 线缺口对账查询失败（{type(err).__name__}），无法确认回补状态'
+    if not isinstance(data, dict) or not data:
+        return False, 'K 线健康响应缺少 reconcile 对账字段，无法确认回补状态'
+    failed_ok, failed = _parse_kline_count(data.get('failed'))
+    if not failed_ok:
+        return False, 'K 线对账缺少 failed 字段，无法确认是否存在回补失败组'
+
+    def _fmt(field):
+        ok, val = _parse_kline_count(data.get(field))
+        return str(val) if ok else '未知'
+
+    text = (f"最近对账：检查 {_fmt('checked')} 组，回补成功 {_fmt('backfilled')} 组"
+            f"（{_fmt('filled_bars')} 根），失败 {failed} 组。")
+    if failed > 0:
+        return False, f'{text} 存在 {failed} 组回补失败，需人工核对。'
+    return True, text
 
 
 def parse_kline_freshness_output(stdout):
@@ -419,7 +465,10 @@ def parse_kline_freshness_output(stdout):
 
 
 def kline_freshness():
-    """通过只读查询核验核心 K 线新鲜度；查询失败返回明确异常文本。"""
+    """通过只读查询核验核心 K 线新鲜度与缺口对账；查询失败返回明确异常文本。
+
+    新鲜度评估与对账摘要任一不通过，整体 ok 即为 False（对账失败组/缺证不得被核心行情成功掩盖）。
+    """
     try:
         cmd = ['docker', 'exec', '-i', 'trading_system-postgres', 'sh', '-c',
                'psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
@@ -427,11 +476,10 @@ def kline_freshness():
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 timeout=20, check=True)
         payload = parse_kline_freshness_output(result.stdout)
-        ok, text = assess_kline_freshness(payload['now_ms'], payload['tables'])
-        reconcile_text = kline_reconcile_summary()
-        if reconcile_text:
-            text = f'{text}\n{reconcile_text}'
-        return ok, text
+        fresh_ok, text = assess_kline_freshness(payload['now_ms'], payload['tables'])
+        reconcile_ok, reconcile_text = kline_reconcile_summary()
+        text = f'{text}\n{reconcile_text}'
+        return fresh_ok and reconcile_ok, text
     except Exception as err:  # noqa: BLE001 - 巡检需要转为可读失败项而非中断
         return False, f'K 线行情新鲜度查询失败：{type(err).__name__}'
 
