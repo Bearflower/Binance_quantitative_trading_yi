@@ -28,12 +28,30 @@ def settlements(series):
                 closed_sequence_drawdown_r=round(drawdown, 6))
 
 
-def summarize(rows, checked_at):
+def summarize(rows, checked_at, retired_at=None):
     today = checked_at.astimezone(BEIJING).date()
     yesterday = today - timedelta(days=1)
-    expected = (checked_at.astimezone(timezone.utc) - timedelta(minutes=10)).replace(
-        minute=0, second=0, microsecond=0, tzinfo=None,
-    )
+    # 12b(c) 修正：仅按显式退役生效时间排除退役后的新增缺口。
+    # retired_at 为退役生效时间（带时区或 ISO 字符串，naive 按 UTC）；
+    # expected 取严格早于该生效时间的最后一个完整小时 slot。
+    # 退役前的历史缺口（含退役前账本尾部缺失）仍纳入 missing 扫描并如实报告。
+    retired_effective = None
+    if retired_at is not None:
+        retired_effective = (
+            datetime.fromisoformat(retired_at.replace("Z", "+00:00"))
+            if isinstance(retired_at, str) else retired_at
+        )
+        if retired_effective.tzinfo is None:
+            retired_effective = retired_effective.replace(tzinfo=timezone.utc)
+        else:
+            retired_effective = retired_effective.astimezone(timezone.utc)
+        expected = (retired_effective - timedelta(microseconds=1)).replace(
+            minute=0, second=0, microsecond=0, tzinfo=None,
+        )
+    else:
+        expected = (checked_at.astimezone(timezone.utc) - timedelta(minutes=10)).replace(
+            minute=0, second=0, microsecond=0, tzinfo=None,
+        )
     slots = []
     complete_slots = []
     states = Counter()
@@ -123,7 +141,9 @@ def summarize(rows, checked_at):
     missing = []
     probe = START
     while probe <= expected:
-        if probe not in unique and (probe != expected or checked_at.minute >= 12):
+        if probe not in unique and (
+            retired_effective is not None or probe != expected or checked_at.minute >= 12
+        ):
             missing.append(probe.isoformat())
         probe += HOUR
 
@@ -175,14 +195,26 @@ def summarize(rows, checked_at):
         incomplete_hours_utc=incomplete, regimes=[(v, s, n) for (v, s), n in states.items()],
         trend_rejections=[(v, r, n) for (v, r), n in rejects.most_common()],
         arms=arms, alignment=dict(alignment),
+        # 12b(c)：仅显式退役生效时置位；retired_at_utc 为退役生效时间（UTC ISO），
+        # expected_latest_utc 为退役前最后一个应采集 slot。
+        retired=retired_effective is not None,
+        retired_at_utc=retired_effective.isoformat() if retired_effective else None,
     )
 
 
 def main():
-    ledger = Path(sys.argv[1]).resolve()
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ledger", type=Path)
+    # 12b(c) 修正：--retired-at 为显式退役生效时间（ISO8601）；仅排除该时间之后的
+    # 新增缺口，退役前缺口继续报告。不得以容器状态代替本参数。
+    parser.add_argument("--retired-at")
+    args = parser.parse_args()
+    ledger = args.ledger.resolve()
     with sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True) as conn:
         rows = conn.execute("SELECT at, state, records FROM hours ORDER BY at")
-        report = summarize(rows, datetime.now(timezone.utc))
+        report = summarize(rows, datetime.now(timezone.utc), retired_at=args.retired_at)
     print(json.dumps(report, ensure_ascii=False, allow_nan=False))
 
 

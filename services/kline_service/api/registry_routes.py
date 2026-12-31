@@ -104,6 +104,16 @@ def _get_collect_minutes(interval: str) -> int:
     return INTERVAL_MINUTES.get(interval, 60)
 
 
+def _sync_targets(scheduler) -> None:
+    """注册变化后同步 WS 订阅与动态对账清单（失败不影响注册结果）。"""
+    try:
+        sync = getattr(scheduler, "sync_targets", None)
+        if callable(sync):
+            sync()
+    except Exception as e:  # noqa: BLE001 - 同步失败由周期刷新兜底
+        logger.warning(f"同步注册标的目标失败：{e}")
+
+
 def _add_collection_task(scheduler, symbol: str, interval: str) -> bool:
     """
     添加采集任务
@@ -234,7 +244,7 @@ async def register_symbol(request: RegisterRequest):
             logger.warning(f"注册后触发采集失败（不影响下次定时任务）：{config.symbol} - {e}")
 
         logger.info(f"API: 注册标的 {config.symbol}，过期时间：{config.expires_at}，采集周期：{config.intervals}")
-        
+        _sync_targets(scheduler)
         return RegisterResponse(code=0, message="success", data=config)
         
     except HTTPException:
@@ -283,6 +293,8 @@ async def unregister_symbol(symbol: str = Query(..., description="交易对符�
         success = await registry.unregister(symbol)
         
         if success:
+            # 同步 WS 订阅与动态对账清单（历史表保留）
+            _sync_targets(scheduler)
             logger.info(f"API: 取消注册 {symbol}，已移除 {removed_count} 个采集任务")
             return {
                 "code": 0,
@@ -320,6 +332,8 @@ async def renew_symbol(request: RenewRequest):
         config = await registry.renew(request.symbol, request.additional_days)
         
         if config:
+            if _scheduler is not None:
+                _sync_targets(_scheduler)
             logger.info(f"API: 续期 {config.symbol}，新过期时间：{config.expires_at}")
             return RegisterResponse(code=0, message="success", data=config)
         else:

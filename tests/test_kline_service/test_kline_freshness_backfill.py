@@ -179,6 +179,8 @@ async def test_backfill_gap_is_noop_when_already_fresh(collector):
     expected = freshness.expected_latest_open_ms("15m", now_ms)
     collector.latest_kline_row = AsyncMock(return_value=_make_row(expected))
     collector._missing_open_ms = AsyncMock(return_value=[])
+    # 06：行数校验已归入 _verify_window_rows 单一来源，此处替身返回通过即可
+    collector._verify_window_rows = AsyncMock(return_value=673)
     collector.collect_klines = AsyncMock()
     result = await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
     assert result["gap_bars"] == 0 and result["verified"] is True
@@ -389,16 +391,19 @@ async def test_backfill_gap_no_missing_but_invalid_row_fails(collector):
 
     now_ms = 1_700_000_100_000
     expected = freshness.expected_latest_open_ms("15m", now_ms)
-    window_start = expected - (168 * 3600_000 // 900000) * 900000
-    good = _make_row(expected)
+    step = 900000
+    window_start = expected - (168 * 3600_000 // step) * step
+    expected_count = (expected - window_start) // step + 1
+    rows = [_make_row(window_start + i * step) for i in range(expected_count)]
     bad = _make_row(expected - 900000)
     bad["volume"] = -1.0  # 内部异常行：负成交量
+    rows[-2] = bad
     collector.latest_kline_row = AsyncMock(return_value=_make_row(expected))
     collector._missing_open_ms = AsyncMock(return_value=[])
 
     class _Conn:
         async def fetch_all(self, query, params=None):
-            return [good, bad]
+            return rows
 
     class _Ctx:
         async def __aenter__(self):
@@ -415,17 +420,22 @@ async def test_backfill_gap_no_missing_but_invalid_row_fails(collector):
 
 @pytest.mark.asyncio
 async def test_backfill_gap_no_missing_all_valid_passes(collector):
-    """无时间缺口且全部行合法时，逐行核验通过、verified=True 正常返回。"""
+    """无时间缺口且全部行合法、行数完整时，逐行核验通过、verified=True 正常返回。"""
     from services.kline_service.core import freshness
 
+    step = 900000
     now_ms = 1_700_000_100_000
     expected = freshness.expected_latest_open_ms("15m", now_ms)
+    window_start = expected - (168 * 3600_000 // step) * step
+    # 06：_verify_window_rows 现在做完整行数校验，必须返回期望网格行数
+    expected_count = (expected - window_start) // step + 1
+    full_rows = [_make_row(window_start + i * step) for i in range(expected_count)]
     collector.latest_kline_row = AsyncMock(return_value=_make_row(expected))
     collector._missing_open_ms = AsyncMock(return_value=[])
 
     class _Conn:
         async def fetch_all(self, query, params=None):
-            return [_make_row(expected), _make_row(expected - 900000)]
+            return full_rows
 
     class _Ctx:
         async def __aenter__(self):
@@ -439,6 +449,46 @@ async def test_backfill_gap_no_missing_all_valid_passes(collector):
     result = await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
     assert result["verified"] is True
     assert result["gap_bars"] == 0
+
+
+@pytest.mark.asyncio
+async def test_backfill_gap_no_missing_but_verify_window_empty_raises(collector):
+    """06 反例：第一次缺口扫描返回空，但 _verify_window_rows 完整读取却为空，
+    必须抛 RuntimeError（扫描窗口行数不符），不能返回 verified=True。"""
+    from services.kline_service.core import freshness
+
+    step = 900000
+    now_ms = 1_700_000_100_000
+    expected = freshness.expected_latest_open_ms("15m", now_ms)
+    window_start = expected - (168 * 3600_000 // step) * step
+    collector.latest_kline_row = AsyncMock(return_value=_make_row(expected))
+    # 第一次缺口扫描：声称无缺口
+    collector._missing_open_ms = AsyncMock(return_value=[])
+
+    class _Conn:
+        async def fetch_all(self, query, params=None):
+            return []  # 第二次完整读取：空结果
+
+    class _Ctx:
+        async def __aenter__(self):
+            return _Conn()
+
+        async def __aexit__(self, *args):
+            return False
+
+    collector.db = MagicMock()
+    collector.db.get_connection.return_value = _Ctx()
+    with pytest.raises(RuntimeError, match="扫描窗口行数不符"):
+        await collector.backfill_gap("BTCUSDT", "15m", now_ms=now_ms)
+
+
+@pytest.mark.asyncio
+async def test_verify_window_rows_raises_when_interval_unknown(collector):
+    """06：未知周期时 interval_ms 返回 None，必须抛 ValueError。"""
+    collector.db = MagicMock()
+    with pytest.raises(ValueError, match="不支持的新鲜度/回补周期"):
+        await collector._verify_window_rows("BTCUSDT", "3x", 1_700_000_000_000, 1_700_000_100_000)
+
 
 
 # ---------- 09 修复：XAUUSDT 纳入固定白名单，registry 过期不影响 ----------

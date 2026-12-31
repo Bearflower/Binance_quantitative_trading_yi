@@ -55,6 +55,7 @@ class SymbolRegistry:
         """初始化"""
         self._cache: Dict[str, RegisteredSymbolConfig] = {}
         self._initialized = False
+        self.refresh_failed = False
     
     async def initialize(self) -> None:
         """初始化，从数据库加载配置"""
@@ -73,6 +74,7 @@ class SymbolRegistry:
             logger.error(f"从数据库加载配置失败：{e}")
             raise
         self._cache = {config.symbol: config for config in configs}
+        self.refresh_failed = False
         logger.info(f"从数据库加载了 {len(self._cache)} 个已注册标的配置")
 
     async def _fetch_active_configs(self) -> List[RegisteredSymbolConfig]:
@@ -93,9 +95,11 @@ class SymbolRegistry:
         try:
             configs = await self._fetch_active_configs()
         except Exception as e:
+            self.refresh_failed = True
             logger.warning(f"注册表缓存刷新失败，保留旧缓存：{e}")
             return 0
         self._cache = {config.symbol: config for config in configs}
+        self.refresh_failed = False
         logger.info(f"✅ 注册表缓存已刷新，active {len(self._cache)} 个")
         return len(self._cache)
     

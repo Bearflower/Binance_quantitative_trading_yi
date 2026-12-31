@@ -7,12 +7,14 @@ import logging
 import os
 import re
 import sys
+import time
 
 import asyncpg
 import structlog
 
 from shared.accounting.account_cutover import account_cutover_ms, collection_window
 from shared.binance_account_mode import configured_pm
+from shared import egress_budget
 from shared.readonly_client import ReadOnlyBinanceClient
 
 UTC = timezone.utc
@@ -24,6 +26,101 @@ START = min(START_BY_STRATEGY.values())
 ACCOUNT = "default"
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT")
 STRATEGIES = ("btc_eth", "btc_eth_aggressive")
+
+# 12b(a)：逐日 1 天窗口改为 6 天窗口，降低请求次数；窗口被截断时递归二分。
+SCAN_WINDOW_DAYS = 6
+# 12b(a)：共享出站预算让路的有界等待默认值（秒），可用环境变量覆盖。
+DEFAULT_BUDGET_WAIT_SECONDS = 70
+# 12b(a)：捕获 Deferred 后短暂休眠再重试的间隔（秒）。
+_BUDGET_RETRY_SLEEP_SECONDS = 1.0
+
+
+def _budget_wait_deadline():
+    """整体有界截止时间：脚本启动后默认 70 秒，可用 MTPCS_PROBE_BUDGET_WAIT_SECONDS 覆盖。"""
+    try:
+        wait = float(os.environ.get("MTPCS_PROBE_BUDGET_WAIT_SECONDS", DEFAULT_BUDGET_WAIT_SECONDS))
+    except (TypeError, ValueError):
+        wait = DEFAULT_BUDGET_WAIT_SECONDS
+    if wait < 0:
+        wait = DEFAULT_BUDGET_WAIT_SECONDS
+    return time.monotonic() + wait
+
+
+async def _with_budget_retry(call_factory, deadline):
+    """对只读请求做 egress_budget.Deferred 有界重试。
+
+    捕获 Deferred 后短暂 sleep（默认 1 秒）重试，直到 deadline 超时；超时后重新抛出
+    Deferred。其他异常不吞，直接向上抛，避免掩盖真实故障。
+    """
+    while True:
+        try:
+            return await call_factory()
+        except egress_budget.Deferred:
+            if time.monotonic() >= deadline:
+                raise
+            await asyncio.sleep(_BUDGET_RETRY_SLEEP_SECONDS)
+
+
+async def _scan_symbol_range(api, symbol, range_start, range_end, *,
+                              found, reservations, recorded_owners, deadline):
+    """扫描单个 symbol 的一个时间范围；返回被截断（>=1000）时递归二分窗口继续扫描。
+
+    保持与原 inspect_first 完全一致的 order 处理与验证规则（识别策略/intent、
+    get_user_trades 核验、matching 非空且 <1000 等），仅：
+    - 对 API 调用做 egress_budget.Deferred 有界重试（对本地预算让路）；
+    - 返回 >=1000 时递归二分窗口继续扫描，窗口缩到 1ms 仍 >=1000 才抛 RuntimeError。
+    """
+    orders = await _with_budget_retry(
+        lambda: api.get_order_history(
+            symbol,
+            int(range_start.timestamp() * 1000),
+            int(range_end.timestamp() * 1000),
+            limit=1000,
+        ),
+        deadline,
+    )
+    if len(orders) >= 1000:
+        # 窗口被截断：递归二分，窗口缩到 1ms 仍 >=1000 才认定历史真被截断。
+        if range_end - range_start <= timedelta(milliseconds=1):
+            raise RuntimeError(f"history may be truncated for {symbol} in {range_start}")
+        mid = range_start + (range_end - range_start) / 2
+        await _scan_symbol_range(
+            api, symbol, range_start, mid,
+            found=found, reservations=reservations,
+            recorded_owners=recorded_owners, deadline=deadline,
+        )
+        await _scan_symbol_range(
+            api, symbol, mid + timedelta(milliseconds=1), range_end,
+            found=found, reservations=reservations,
+            recorded_owners=recorded_owners, deadline=deadline,
+        )
+        return
+    for order in orders:
+        cid = order["clientOrderId"]
+        order_id = str(order["orderId"])
+        if order.get("reduceOnly") in (True, "true") or Decimal(order["executedQty"]) <= 0:
+            continue
+        if re.fullmatch(r"mt1[tr][a-f0-9]{32}", cid):
+            strategy = STRATEGIES[0]
+            intent = "trend" if cid[3] == "t" else "mean_reversion"
+        elif (symbol, cid) in reservations:
+            strategy = STRATEGIES[1]
+            intent = reservations[symbol, cid].get("entry_intent")
+        elif len(owners := recorded_owners.get((symbol, order_id), set())) == 1:
+            strategy = next(iter(owners))
+            intent = None
+        else:
+            continue
+        if int(order["time"]) < int(START_BY_STRATEGY[strategy].timestamp() * 1000):
+            continue
+        trades = await _with_budget_retry(
+            lambda: api.get_user_trades(symbol, order_id=order_id, limit=1000),
+            deadline,
+        )
+        matching = [r for r in trades if str(r["orderId"]) == order_id and r["symbol"] == symbol]
+        if not matching or len(matching) >= 1000:
+            raise RuntimeError(f"missing or truncated signed fills for {symbol} order {order_id}")
+        found.append((strategy, symbol, order_id, cid, intent, order, matching))
 
 
 async def inspect_first(db, api, resume_after=None):
@@ -64,37 +161,17 @@ async def inspect_first(db, api, resume_after=None):
     result = {strategy: None for strategy in STRATEGIES}
     oldest = scan_start
     found = []
+    # 12b(a)：逐日 1 天窗口改为 6 天窗口，降低请求次数；窗口被截断（>=1000）时递归二分，
+    # 对 get_order_history / get_user_trades 做 egress_budget.Deferred 有界重试（对本地预算让路）。
+    deadline = _budget_wait_deadline()
     while oldest <= until and {p[0] for p in found} != set(STRATEGIES):
-        newest = min(until, oldest + timedelta(days=1))
+        newest = min(until, oldest + timedelta(days=SCAN_WINDOW_DAYS))
         for symbol in SYMBOLS:
-            orders = await api.get_order_history(
-                symbol, int(oldest.timestamp() * 1000), int(newest.timestamp() * 1000), limit=1000,
+            await _scan_symbol_range(
+                api, symbol, oldest, newest,
+                found=found, reservations=reservations,
+                recorded_owners=recorded_owners, deadline=deadline,
             )
-            if len(orders) >= 1000:
-                raise RuntimeError(f"history may be truncated for {symbol} in {oldest}")
-            for order in orders:
-                cid = order["clientOrderId"]
-                order_id = str(order["orderId"])
-                if order.get("reduceOnly") in (True, "true") or Decimal(order["executedQty"]) <= 0:
-                    continue
-                if re.fullmatch(r"mt1[tr][a-f0-9]{32}", cid):
-                    strategy = STRATEGIES[0]
-                    intent = "trend" if cid[3] == "t" else "mean_reversion"
-                elif (symbol, cid) in reservations:
-                    strategy = STRATEGIES[1]
-                    intent = reservations[symbol, cid].get("entry_intent")
-                elif len(owners := recorded_owners.get((symbol, order_id), set())) == 1:
-                    strategy = next(iter(owners))
-                    intent = None
-                else:
-                    continue
-                if int(order["time"]) < int(START_BY_STRATEGY[strategy].timestamp() * 1000):
-                    continue
-                trades = await api.get_user_trades(symbol, order_id=order_id, limit=1000)
-                matching = [r for r in trades if str(r["orderId"]) == order_id and r["symbol"] == symbol]
-                if not matching or len(matching) >= 1000:
-                    raise RuntimeError(f"missing or truncated signed fills for {symbol} order {order_id}")
-                found.append((strategy, symbol, order_id, cid, intent, order, matching))
         oldest = newest + timedelta(milliseconds=1)
 
     for strategy, symbol, order_id, cid, intent, order, trades in sorted(

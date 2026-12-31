@@ -82,12 +82,55 @@ def test_checked_dependencies_and_current_predecessors(tmp_path):
     assert 'trading-server-inspection' in installer.AI_TIMERS
     assert installer.AI_SOURCES['hrs_acceptance'].startswith('24e96d7b')
     assert installer.AI_SOURCES['inspection_log_severity'].startswith('80d60f3e')
+    # 五个本轮改动文件的 AI_SOURCES 必须是生产宿主旧版本哈希（升级前置条件），
+    # 不能填成候选文件哈希，否则 inspect 会报「宿主已有新修订」阻断发布。
+    production_old = {
+        'morning_split': 'eafb88c4',
+        'mtpcs_entry_probe': 'de789e84',
+        'mtpcs_observation': 'a5f15063',
+        'mtpcs_order_archive': '83e56fd9',
+        'mtpcs_shadow_summary': '587c623a',
+    }
+    root = Path(__file__).resolve().parents[2]
+    for name, prefix in production_old.items():
+        assert installer.AI_SOURCES[name].startswith(prefix)
+        current = installer.digest((root / f'ai_tuner/ops/{name}.py').read_bytes())
+        assert installer.AI_SOURCES[name] != current
     ops=tmp_path/'ai_tuner/ops'
     ops.mkdir(parents=True)
     for name in installer.AI_DEPENDENCIES:
         (ops/(name+'.py')).write_bytes(b'unreviewed')
     with pytest.raises(ValueError,match='依赖'):
         installer.inspect(None,tmp_path,'ai')
+
+
+def test_three_upgrade_paths_old_new_repeat_unknown(tmp_path, monkeypatch):
+    """显式覆盖三类升级路径：旧版升级、新版重复安装、未知版本拒绝。"""
+    monkeypatch.setattr(installer, 'AI_DEPENDENCIES', {})
+    old = b'old = 1\n'
+    new = b'new = 1\n'
+    monkeypatch.setattr(installer, 'AI_SOURCES', {'a': installer.digest(old)})
+    (tmp_path / '.deploy_tmp').mkdir()
+    ops = tmp_path / 'ai_tuner/ops'
+    ops.mkdir(parents=True)
+    dest = ops / 'a.py'
+    dest.write_bytes(old)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, 'w') as z:
+        z.writestr('ai_tuner/ops/a.py', new)
+    with zipfile.ZipFile(archive) as z:
+        # 1) 旧版升级：识别待更新
+        changes = installer.install(z, tmp_path, 'ai', False)
+        assert changes['changes'] == ['ai_tuner/ops/a.py']
+        assert installer.install(z, tmp_path, 'ai', True)['applied']
+        assert dest.read_bytes() == new
+        # 2) 新版重复安装：幂等无变更
+        assert installer.install(z, tmp_path, 'ai', True)['changes'] == []
+        # 3) 未知版本拒绝：不得覆盖宿主新修订
+        dest.write_bytes(b'unknown = 1\n')
+        with pytest.raises(ValueError, match='新修订'):
+            installer.install(z, tmp_path, 'ai', True)
+        assert dest.read_bytes() == b'unknown = 1\n'
 
 
 def test_deterministic_package_and_pinned_invocation(tmp_path):

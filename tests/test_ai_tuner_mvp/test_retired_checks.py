@@ -18,7 +18,7 @@ def test_retired_sections_cannot_replace_missing_reports(monkeypatch,tmp_path):
     rows,_=digest.wait_for_sections([tmp_path],NOW.date(),1)
     assert len(rows)==5 and 'grid' not in rows
     msg=digest.render(rows,NOW)
-    assert '8/8' in msg and 'HRS 生产只读' not in msg
+    assert '9/9' in msg and 'HRS 生产只读' not in msg
     assert '网格留守证据缺失' in msg and '网格实盘与行情巡检' not in msg
     digest.archive(rows,NOW)
     assert (tmp_path/'hrs.json').exists()

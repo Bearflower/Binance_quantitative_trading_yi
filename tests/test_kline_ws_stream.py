@@ -128,6 +128,7 @@ _ws_stream = _load_module("core.ws_stream", _SERVICE_ROOT / "core" / "ws_stream.
 KlineStream = _ws_stream.KlineStream
 _build_stream_url = _ws_stream._build_stream_url
 _chunk_streams = _ws_stream._chunk_streams
+_chunk_pairs = _ws_stream._chunk_pairs
 _Connection = _ws_stream._Connection
 _is_valid_kline_event = _ws_stream._is_valid_kline_event
 parse_kline_stream = _ws_stream.parse_kline_stream
@@ -221,6 +222,15 @@ def test_is_valid_kline_event_accepts_well_formed():
     lambda k: k.__setitem__("l", "40000.0"),   # 低高倒挂（low > high）
     lambda k: k.__setitem__("o", "not-a-num"),  # 非法数值
     lambda k: k.__setitem__("x", "yes"),        # x 非 bool
+    lambda k: k.pop("n"),                       # 07：缺成交笔数 n
+    lambda k: k.pop("V"),                       # 07：缺主动买入成交量 V
+    lambda k: k.pop("Q"),                       # 07：缺主动买入成交额 Q
+    lambda k: k.__setitem__("n", None),        # 07：n 为 None
+    lambda k: k.__setitem__("V", None),        # 07：V 为 None
+    lambda k: k.__setitem__("Q", None),        # 07：Q 为 None
+    lambda k: k.__setitem__("n", -3),         # 07：负成交笔数
+    lambda k: k.__setitem__("V", "-1.0"),       # 07：负主动买入成交量
+    lambda k: k.__setitem__("Q", "bad"),        # 07：Q 非数值
 ])
 def test_is_valid_kline_event_rejects_malformed(mutate):
     payload = _kline_payload(closed=False)
@@ -279,6 +289,40 @@ def test_chunk_streams_respects_max_per_conn():
     assert len(batches[1]) == 1
     # 全部小写
     assert all("@kline_" in name and name == name.lower() for batch in batches for name in batch)
+
+
+def test_chunk_pairs_uses_exact_symbol_interval_pairs():
+    """P1：精确 (symbol, interval) 清单切批，不做全交叉。"""
+    pairs = [("BTCUSDT", "15m"), ("BTCUSDT", "1h"), ("INTCUSDC", "1h")]
+    batches = _chunk_pairs(pairs, max_per_conn=2)
+    names = [name for batch in batches for name in batch]
+    assert names == ["btcusdt@kline_15m", "btcusdt@kline_1h", "intcusdc@kline_1h"]
+    assert "intcusdc@kline_15m" not in names
+
+
+@pytest.mark.asyncio
+async def test_stream_with_pairs_only_subscribes_exact_pairs():
+    """P1：KlineStream(pairs=...) 订阅 5 条精确流而非 8 条笛卡尔组合。"""
+    settings = _make_settings(WS_MAX_STREAMS_PER_CONN=50)
+    pairs = [
+        ("BTCUSDT", "15m"), ("BTCUSDT", "1h"), ("BTCUSDT", "4h"), ("BTCUSDT", "1d"),
+        ("INTCUSDC", "1h"),
+    ]
+    stream = KlineStream(pairs=pairs, on_kline=AsyncMock(), settings=settings,
+                         ws_factory=MagicMock())
+    stream._build_connections()
+    names = [name for conn in stream.connections for name in conn.stream_names]
+    assert len(names) == 5
+    assert set(names) == {
+        "btcusdt@kline_15m", "btcusdt@kline_1h", "btcusdt@kline_4h", "btcusdt@kline_1d",
+        "intcusdc@kline_1h",
+    }
+    assert "intcusdc@kline_15m" not in names and "intcusdc@kline_4h" not in names
+    # subscribe_pairs 同步精确组合并保留无交叉
+    stream.subscribe_pairs([("BTCUSDT", "1h"), ("INTCUSDC", "1h")])
+    stream._build_connections()
+    names = [name for conn in stream.connections for name in conn.stream_names]
+    assert set(names) == {"btcusdt@kline_1h", "intcusdc@kline_1h"}
 
 
 # ---------- 退避封顶 ----------

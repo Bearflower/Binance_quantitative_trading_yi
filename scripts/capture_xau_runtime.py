@@ -46,7 +46,10 @@ def deployment_proof(name, current, releases=Path('/root/trading_system/.release
         # ===== CI 分支：同名重建回执 =====
         if target.get('deployed_by') == 'ci':
             # 1. before 快照必须存在且非 symlink
-            before_path = path.parent / (target['name'] + '-before.json')
+            # 12a 修复：before 快照文件名必须与 capture_deploy_receipt.py 写入的实际
+            # 文件名一致——生产服务器上为完整容器名（trading_system-<short>-before.json），
+            # 而非 activation target 里的短名 target['name']。此处 name 即完整容器名。
+            before_path = path.parent / (name + '-before.json')
             if before_path.is_symlink() or not before_path.is_file():
                 return None
             before = json.loads(before_path.read_text())

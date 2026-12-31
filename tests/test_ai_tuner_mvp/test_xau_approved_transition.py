@@ -90,7 +90,7 @@ def test_ci_deployment_proof_passes_when_before_snapshot_matches(tmp_path, monke
         }],
     }
     (releases / 'activation.json').write_text(json.dumps(activation))
-    (releases / f'{name.removeprefix("trading_system-")}-before.json').write_text(json.dumps({
+    (releases / f'{name}-before.json').write_text(json.dumps({
         'id': old_id, 'image': old_image, 'started_at': old_started, 'git_sha': sha,
     }))
 
@@ -139,7 +139,7 @@ def test_ci_deployment_proof_passes_when_old_container_is_stopped(tmp_path, monk
         }],
     }
     (releases / 'activation.json').write_text(json.dumps(activation))
-    (releases / f'{name.removeprefix("trading_system-")}-before.json').write_text(json.dumps({
+    (releases / f'{name}-before.json').write_text(json.dumps({
         'id': old_id, 'image': old_image, 'started_at': old_started, 'git_sha': sha,
     }))
 
@@ -189,7 +189,7 @@ def test_ci_deployment_proof_rejects_when_old_container_still_running(tmp_path, 
         }],
     }
     (releases / 'activation.json').write_text(json.dumps(activation))
-    (releases / f'{name.removeprefix("trading_system-")}-before.json').write_text(json.dumps({
+    (releases / f'{name}-before.json').write_text(json.dumps({
         'id': old_id, 'image': old_image, 'started_at': old_started, 'git_sha': sha,
     }))
 
@@ -280,7 +280,7 @@ def test_ci_deployment_proof_rejects_snapshot_symlink(tmp_path, monkeypatch):
         }],
     }
     (releases / 'activation.json').write_text(json.dumps(activation))
-    (releases / f'{name.removeprefix("trading_system-")}-before.json').symlink_to('/etc/passwd')
+    (releases / f'{name}-before.json').symlink_to('/etc/passwd')
 
     def fake_run(args, **kwargs):
         if args[:3] == ['docker', 'inspect', new_id]:
@@ -324,7 +324,7 @@ def test_ci_deployment_proof_rejects_snapshot_field_mismatch(tmp_path, monkeypat
     }
     (releases / 'activation.json').write_text(json.dumps(activation))
     # started_at 不匹配
-    (releases / f'{name.removeprefix("trading_system-")}-before.json').write_text(json.dumps({
+    (releases / f'{name}-before.json').write_text(json.dumps({
         'id': old_id, 'image': old_image, 'started_at': '2025-01-01T00:00:00Z', 'git_sha': sha,
     }))
 

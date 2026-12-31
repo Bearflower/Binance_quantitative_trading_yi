@@ -82,9 +82,13 @@ def _build_stream_url(
 def _is_valid_kline_event(payload, allowed_streams: Set[str]) -> bool:
     """判断消息是否为订阅集合内、正文完整且标的/周期一致的 kline 事件。
 
-    用于看门狗活性判定：无效 `{}`、仅事件名无正文、非订阅流、缺 o/h/l/c/v/q
+    用于看门狗活性判定：无效 `{}`、仅事件名无正文、非订阅流、缺 o/h/l/c/v/q/n/V/Q
     或数值非法（负量、非法价、低高倒挂等）一律不计入有效消息。
     残缺消息不得重置看门狗/续命，否则持续残缺推送会冒充「流正常」而永不重连。
+
+    07 修复：看门狗校验与正式解析入库所需字段保持一致——kline 字典必须含
+    `n`（成交笔数）、`V`（主动买入成交量）、`Q`（主动买入成交额）三个键且不为
+    None；缺任一字段、负数、非数值均视为残缺，不续命、不重置看门狗。
     """
     if not isinstance(payload, dict):
         return False
@@ -107,7 +111,11 @@ def _is_valid_kline_event(payload, allowed_streams: Set[str]) -> bool:
         return False
     if not isinstance(kline.get("x"), bool):
         return False
-    # 07 修复：正文数值字段 o/h/l/c/v/q 必须存在且合法（复用 freshness.validate_values，
+    # 07 修复：n/V/Q 必须存在且非 None（与 parse_kline_stream 正式入库所需字段一致）。
+    # 缺任一字段即视为残缺消息，不续命、不标记已连接。
+    if kline.get("n") is None or kline.get("V") is None or kline.get("Q") is None:
+        return False
+    # 07 修复：正文数值字段 o/h/l/c/v/q/n/V/Q 必须存在且合法（复用 freshness.validate_values，
     # 不重复造轮子）。校验不通过视为残缺消息，不续命、不标记已连接。
     # interval 传空串：看门狗只关心价格/成交量是否合法，不强制 t/T 周期对齐
     # （那属于数据质量，由入库端 store_kline_stream 的 validate_kline 兜底）。
@@ -122,7 +130,9 @@ def _is_valid_kline_event(payload, allowed_streams: Set[str]) -> bool:
         close_price=kline.get("c"),
         volume=kline.get("v"),
         quote_volume=kline.get("q"),
-        trade_count=kline.get("n", 0),
+        trade_count=kline.get("n"),
+        taker_buy_volume=kline.get("V"),
+        taker_buy_quote_volume=kline.get("Q"),
         interval="",
     )
     if error:
@@ -130,8 +140,27 @@ def _is_valid_kline_event(payload, allowed_streams: Set[str]) -> bool:
     return True
 
 
+def _normalize_pairs(pairs) -> List[Tuple[str, str]]:
+    """规范化精确订阅组合：去重、保留顺序（symbol 大写、interval 原样）。"""
+    normalized = []
+    seen = set()
+    for symbol, interval in pairs or []:
+        key = (str(symbol).strip().upper(), str(interval).strip())
+        if not key[0] or not key[1] or key in seen:
+            continue
+        seen.add(key)
+        normalized.append(key)
+    return normalized
+
+
+def _chunk_pairs(pairs: List[Tuple[str, str]], max_per_conn: int) -> List[List[str]]:
+    """把精确 (symbol, interval) 组合按每批 max_per_conn 切分为流名。"""
+    names = [_subscription_key(s, i) for s, i in pairs]
+    return [names[i:i + max_per_conn] for i in range(0, len(names), max_per_conn)] or [[]]
+
+
 def _chunk_streams(symbols: List[str], intervals: List[str], max_per_conn: int) -> List[List[str]]:
-    """把 (symbol × interval) 订阅名按每批 max_per_conn 切分。"""
+    """把 (symbol × interval) 订阅名按每批 max_per_conn 切分（兼容旧调用）。"""
     names = [_subscription_key(s, i) for s in symbols for i in intervals]
     return [names[i:i + max_per_conn] for i in range(0, len(names), max_per_conn)] or [[]]
 
@@ -265,18 +294,19 @@ class _Connection:
 class KlineStream:
     """K 线 WebSocket 实时流管理器：按订阅集合分批建立/重建连接。"""
 
-    def __init__(self, symbols, intervals, on_kline, settings, gap_backfill=None, ws_factory=None):
+    def __init__(self, symbols=None, intervals=None, on_kline=None, settings=None,
+                 gap_backfill=None, ws_factory=None, pairs=None):
         """
         Args:
-            symbols: 订阅标的列表
+            symbols: 订阅标的列表（未传 pairs 时与 intervals 做笛卡尔组合，兼容旧调用）
             intervals: 订阅周期列表
             on_kline: 收盘 K 线入库回调 async (KlineData) -> None
             settings: 配置（提供 WS_* 项）
             gap_backfill: 重连后缺口回填回调 async (stream_names) -> None；None 表示不回填
             ws_factory: 连接工厂 async (url, heartbeat) -> (session, ws)；测试可 mock
+            pairs: 精确 (symbol, interval) 订阅组合；提供时忽略 symbols×intervals 笛卡尔组合，
+                与定期对账/断流回补共用同一份目标清单
         """
-        self.symbols = list(symbols or [])
-        self.intervals = list(intervals or [])
         self.on_kline = on_kline
         self.settings = settings
         self.gap_backfill = gap_backfill or (lambda stream_names: asyncio.sleep(0))
@@ -286,8 +316,23 @@ class KlineStream:
         self._reconnects = 0
         self._connected_count = 0
         self._closed = False
-        # subscribe_set 标记的待重建订阅集合：run() 循环在批次任务收尾后处理
+        # subscribe_set/subscribe_pairs 标记的待重建订阅集合：run() 循环在批次任务收尾后处理
         self._resubscribe_requested = False
+        if pairs is not None:
+            self.symbols = []
+            self.intervals = []
+            self.pairs = _normalize_pairs(pairs)
+            self._sync_symbol_interval_views()
+        else:
+            self.symbols = list(symbols or [])
+            self.intervals = list(intervals or [])
+            self.pairs = _normalize_pairs(
+                [(s, i) for s in self.symbols for i in self.intervals]
+            )
+
+    def _sync_symbol_interval_views(self):
+        self.symbols = list(dict.fromkeys(s for s, _ in self.pairs))
+        self.intervals = list(dict.fromkeys(i for _, i in self.pairs))
 
     async def _default_ws_factory(self, url: str, heartbeat: int):
         """在线 WS 连接（aiohttp）；返回 (session, ws)。"""
@@ -306,15 +351,29 @@ class KlineStream:
             self._reconnects += 1
 
     def subscribe_set(self, symbols, intervals):
-        """更新订阅集合；run() 循环在下一重建点按新集合关闭旧连接并重建。"""
+        """按 symbols×intervals 更新订阅集合（兼容旧调用）；推荐使用 subscribe_pairs。"""
         new_symbols = list(symbols or [])
         new_intervals = list(intervals or [])
+        new_pairs = _normalize_pairs(
+            [(s, i) for s in new_symbols for i in new_intervals]
+        )
         if new_symbols == self.symbols and new_intervals == self.intervals:
             return
         self.symbols = new_symbols
         self.intervals = new_intervals
+        self.pairs = new_pairs
         self._resubscribe_requested = True
         # 关闭旧批次连接（conn.run 检测 _closed 后 break），让 run() 循环 gather 返回并重建
+        asyncio.ensure_future(self._teardown_connections())
+
+    def subscribe_pairs(self, pairs):
+        """按精确 (symbol, interval) 清单更新订阅集合；与对账/断流回补共用同一清单。"""
+        new_pairs = _normalize_pairs(pairs)
+        if set(new_pairs) == set(self.pairs):
+            return
+        self.pairs = new_pairs
+        self._sync_symbol_interval_views()
+        self._resubscribe_requested = True
         asyncio.ensure_future(self._teardown_connections())
 
     async def _teardown_connections(self):
@@ -330,9 +389,9 @@ class KlineStream:
         self.connections = []
 
     def _build_connections(self):
-        """按当前订阅集合切批，构造连接列表。"""
-        batches = _chunk_streams(
-            self.symbols, self.intervals, self.settings.WS_MAX_STREAMS_PER_CONN
+        """按当前精确订阅集合切批，构造连接列表（不再做全交叉）。"""
+        batches = _chunk_pairs(
+            self.pairs, self.settings.WS_MAX_STREAMS_PER_CONN
         )
         self.connections = [
             _Connection(batch, self.on_kline, self.settings, self.gap_backfill,
@@ -361,7 +420,7 @@ class KlineStream:
                 self._resubscribe_requested = False
                 logger.info(
                     "K 线 WS 订阅集合已变更，按新集合重建连接："
-                    f"{len(self.symbols)} 个标的 × {self.intervals} 个周期"
+                    f"{len(self.pairs)} 条精确订阅（{len(self.symbols)} 个标的）"
                 )
         except asyncio.CancelledError:
             raise

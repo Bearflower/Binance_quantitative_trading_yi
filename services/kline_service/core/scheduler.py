@@ -9,7 +9,7 @@ from apscheduler.triggers.cron import CronTrigger
 from shared.utils.logger import get_logger
 from shared.core.config import normalize_collection_mode
 from .collector import KlineCollector
-from . import hourly_gap
+from . import hourly_gap, targets
 from .registry import registry
 from .table_name_guard import read_non_negative_int
 
@@ -44,7 +44,11 @@ class TaskScheduler:
         """
         self.collector = collector
         self.collection_mode = normalize_collection_mode(collection_mode)
+        # reconcile_pairs=None 时每次对账前按固定标的 + 当前有效注册实时计算，
+        # 避免把启动时刻快照写死导致注册失效标的一直失败。
         self.reconcile_pairs = list(reconcile_pairs) if reconcile_pairs is not None else None
+        self.kline_stream = None
+        self._target_resolver = None
         self.scheduler = AsyncIOScheduler()
         self.tasks = {}
 
@@ -369,10 +373,58 @@ class TaskScheduler:
             _WS_RECONCILE_MINUTES_DEFAULT,
         )
 
+    def resolve_targets(self):
+        """解析当前精确 (symbol, interval) 目标集合及证据健康状态。
+
+        返回 (pairs, healthy)；读取注册表失败时沿用最近可信动态目标集合
+        （无缓存时仅固定业务标的）并返回 healthy=False 供对账/巡检告警。
+        """
+        if self._target_resolver is None:
+            from shared.core.config import settings as _settings
+
+            self._target_resolver = targets.TargetResolver(_settings)
+        return self._target_resolver.resolve(registry)
+
+    def current_reconcile_pairs(self):
+        """当前应参与缺口对账的 (symbol, interval) 清单。"""
+        if self.reconcile_pairs is not None:
+            return list(self.reconcile_pairs)
+        return self.resolve_targets()[0]
+
+    def attach_stream(self, stream):
+        """绑定 WebSocket 实时流，使注册变化可同步更新订阅集合。"""
+        self.kline_stream = stream
+
+    def sync_stream_subscription(self):
+        """把当前精确目标集合同步到 WebSocket 订阅（与对账/回补同源）。"""
+        if self.kline_stream is None:
+            return
+        pairs, healthy = self.resolve_targets()
+        if not healthy:
+            logger.warning("标的注册表读取异常，沿用最近可信订阅目标并标记本轮证据不足")
+        subscribe_pairs = getattr(self.kline_stream, "subscribe_pairs", None)
+        if callable(subscribe_pairs):
+            subscribe_pairs(pairs)
+            return
+        symbols = list(dict.fromkeys(symbol for symbol, _ in pairs))
+        intervals = list(dict.fromkeys(interval for _, interval in pairs))
+        self.kline_stream.subscribe_set(symbols, intervals)
+
+    def sync_targets(self):
+        """对外暴露的目标同步入口（注册/取消/续期后调用）。"""
+        self.sync_stream_subscription()
+
     async def _reconcile_gaps(self):
         """定期按数据库最后可信 K 线对账补齐缺口；仅写库，不触发任何交易信号。"""
         try:
-            await self.collector.reconcile_all(self.reconcile_pairs)
+            if self.reconcile_pairs is not None:
+                pairs, healthy, detail = list(self.reconcile_pairs), True, None
+            else:
+                pairs, healthy = self.resolve_targets()
+                detail = self._target_resolver.last_error if self._target_resolver else None
+            await self.collector.reconcile_all(
+                pairs, evidence_ok=healthy, evidence_detail=detail,
+            )
         except Exception as e:
             logger.warning(f"WS 缺口对账任务失败：{e}")
 
@@ -437,18 +489,24 @@ class TaskScheduler:
         from shared.core.config import settings as _settings
 
         fixed = {s.upper() for s in (_settings.fixed_symbols_list or [])}
-        active_registry_symbols = {
-            cfg.symbol.upper() for cfg in registry.get_active_symbols()
-        }
+        try:
+            active_registry_symbols = {
+                cfg.symbol.upper() for cfg in registry.get_active_symbols()
+            }
+        except Exception as e:
+            # 读取失败时保留现有任务，不清空/不误删；证据不足由目标解析器与巡检告警。
+            logger.warning(f"同步采集任务时读取注册表失败，保留现有任务：{type(e).__name__}: {e}")
+            active_registry_symbols = None
 
         stale_ids = []
-        for task_id, task_info in list(self.tasks.items()):
-            symbol = task_info["symbol"].upper()
-            if symbol in fixed:
-                # 固定标的：跳过，不受 registry 影响
-                continue
-            if symbol not in active_registry_symbols:
-                stale_ids.append(task_id)
+        if active_registry_symbols is not None:
+            for task_id, task_info in list(self.tasks.items()):
+                symbol = task_info["symbol"].upper()
+                if symbol in fixed:
+                    # 固定标的：跳过，不受 registry 影响
+                    continue
+                if symbol not in active_registry_symbols:
+                    stale_ids.append(task_id)
 
         for task_id in stale_ids:
             logger.warning(
@@ -458,6 +516,8 @@ class TaskScheduler:
 
         if stale_ids:
             logger.info(f"registry ↔ scheduler 同步完成：移除 {len(stale_ids)} 个 stale 任务")
+        # 注册变化同时同步 WS 订阅集合（取消/过期标的停止订阅，新注册标的加入订阅）。
+        self.sync_stream_subscription()
 
     def shutdown(self, wait: bool = True):
         """

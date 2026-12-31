@@ -324,9 +324,18 @@ class KlineCollector:
         异常行不得参与指标计算/latest 返回；任一异常即显式失败并记录含
         symbol/interval/行字段原因的日志。
 
+        同时做行数校验（06 无缺口场景完整行数校验）：当 `_missing_open_ms` 返回空、
+        第二次完整读取却为空/少行时，不再出现 gap_bars=0/verified=True 的幻觉放行。
+        周期未知（interval_ms 返回 None）即 ValueError；窗口 [start_ms, end_ms] 按
+        step 网格应有的行数与实际行数不符即 RuntimeError。
+
         Returns:
             核验通过的行数
         """
+        step = freshness.interval_ms(interval)
+        if step is None:
+            raise ValueError(f"不支持的新鲜度/回补周期：{interval}")
+        expected_count = (end_ms - start_ms) // step + 1
         table_name = build_kline_table_name(symbol, interval, registry=registry)
         async with self.db.get_connection() as conn:
             rows = await conn.fetch_all(
@@ -337,6 +346,10 @@ class KlineCollector:
                     "lo": self._ms_to_db_datetime(start_ms),
                     "hi": self._ms_to_db_datetime(end_ms),
                 },
+            )
+        if len(rows) != expected_count:
+            raise RuntimeError(
+                f"扫描窗口行数不符：期望 {expected_count}，实际 {len(rows)}"
             )
         invalid_reason = None
         invalid_open = None
@@ -535,15 +548,11 @@ class KlineCollector:
                 f"回补后扫描窗口仍有缺失：{len(still_missing)} 根，"
                 f"首个={still_missing[0]}"
             )
-        # 06：回补后逐行核验窗口全行合法性（含内部异常行），并核对行数连续无多余行
+        # 06：回补后逐行核验窗口全行合法性（含内部异常行）并核对完整行数，
+        # 行数校验由 _verify_window_rows 单一来源负责，此处不再重复判定。
         total_rows = await self._verify_window_rows(
             symbol, interval, window_start, expected_open
         )
-        expected_count = (expected_open - window_start) // step + 1
-        if total_rows != expected_count:
-            raise RuntimeError(
-                f"扫描窗口行数不符：期望 {expected_count}，实际 {total_rows}"
-            )
         logger.info(
             f"历史缺口回补完成（仅写库，不触发交易信号）：{symbol} {interval} "
             f"缺口 {len(missing)} 根 / {len(runs)} 段，分页 {pages}，新增 {inserted}，"
@@ -560,8 +569,21 @@ class KlineCollector:
             "gap_end": expected_open,
         }
 
-    async def reconcile_all(self, pairs: Optional[List] = None) -> Dict:
-        """对给定 (symbol, interval) 集合逐一执行缺口对账与回补（不触发交易信号）。"""
+    async def reconcile_all(
+        self,
+        pairs: Optional[List] = None,
+        *,
+        evidence_ok: bool = True,
+        evidence_detail: Optional[str] = None,
+    ) -> Dict:
+        """对给定 (symbol, interval) 集合逐一执行缺口对账与回补（不触发交易信号）。
+
+        evidence_ok=False 表示目标集合解析证据不足（如注册表读取失败），
+        本轮结果仍需写入统计供健康接口与巡检识别并告警，不得当作正常零失败。
+        """
+        from shared.core.config import settings as _settings
+        from . import targets as target_rules
+
         targets = list(pairs) if pairs is not None else [
             (symbol, interval)
             for symbol in self.symbols
@@ -572,10 +594,27 @@ class KlineCollector:
             "backfilled": 0,
             "filled_bars": 0,
             "failed": 0,
+            "failed_core": 0,
+            "failed_dynamic": 0,
+            "core_checked": 0,
+            "dynamic_checked": 0,
             "failures": [],
+            "core_failures": [],
+            "dynamic_failures": [],
+            "evidence_ok": bool(evidence_ok),
+            "evidence_detail": evidence_detail if not evidence_ok else None,
         }
+        if not evidence_ok:
+            logger.warning(
+                f"K 线对账目标证据不足（将告警）：{evidence_detail or '注册表读取异常'}"
+            )
         for symbol, interval in targets:
             summary["checked"] += 1
+            is_core = target_rules.is_fixed(symbol, _settings)
+            if is_core:
+                summary["core_checked"] += 1
+            else:
+                summary["dynamic_checked"] += 1
             try:
                 result = await self.backfill_gap(symbol, interval)
                 if result.get("gap_bars", 0) > 0:
@@ -585,22 +624,32 @@ class KlineCollector:
                 summary["failed"] += 1
                 detail = f"{symbol} {interval}: {type(exc).__name__}: {exc}"
                 summary["failures"].append(detail)
+                if is_core:
+                    summary["failed_core"] += 1
+                    summary["core_failures"].append(detail)
+                else:
+                    summary["failed_dynamic"] += 1
+                    summary["dynamic_failures"].append(detail)
                 logger.warning(f"K 线缺口对账失败：{detail}")
             # 平滑 REST 突发，保护共享 egress 预算与交易所权重
             await asyncio.sleep(0.05)
         if summary["failures"]:
             logger.warning(
                 f"K 线缺口对账存在失败：{summary['failed']}/{summary['checked']}，"
+                f"核心失败 {summary['failed_core']} 组、动态失败 {summary['failed_dynamic']} 组，"
                 f"示例：{summary['failures'][:3]}"
             )
         else:
             logger.info(
-                f"K 线缺口对账完成：检查 {summary['checked']} 组，"
+                f"K 线缺口对账完成：检查 {summary['checked']} 组"
+                f"（核心 {summary['core_checked']}、动态 {summary['dynamic_checked']}），"
                 f"回补 {summary['backfilled']} 组，共新增 {summary['filled_bars']} 根"
             )
         self.stats["last_reconcile"] = {
             **summary,
             "failures": summary["failures"][:5],
+            "core_failures": summary["core_failures"][:3],
+            "dynamic_failures": summary["dynamic_failures"][:3],
             "finished_at_ms": int(time.time() * 1000),
         }
         return summary

@@ -410,13 +410,13 @@ def assess_kline_freshness(now_ms, rows):
                 )
     if not issues:
         return True, (
-            f'K 线行情完整：{total} 个核心标的×周期（15m/1h/4h，含 XAUUSDT）最新延迟 0 根，'
+            f'核心行情完整：{total} 个核心标的×周期（15m/1h/4h，含 XAUUSDT）最新延迟 0 根，'
             f'最近24小时缺失 0 根，最近7天缺失 0 根，最长连续缺口 0 根。'
         )
     examples = '；'.join(issues[:5])
     more = f' 等共 {len(issues)} 项' if len(issues) > 5 else ''
     return False, (
-        f'K 线行情异常（影响 MCTPS 原版/激进版 BTC/ETH/BNB/SOL/XRP/XAUUSDT 的 15m/1h/4h 信号）：'
+        f'核心行情异常（影响 MCTPS 原版/激进版 BTC/ETH/BNB/SOL/XRP/XAUUSDT 的 15m/1h/4h 信号）：'
         f'{examples}{more}；7天合计仍待回补 {total_missing_7d} 根，最长连续缺口 {max_gap} 根。'
     )
 
@@ -439,19 +439,70 @@ def kline_reconcile_summary():
         return False, f'K 线缺口对账查询失败（{type(err).__name__}），无法确认回补状态'
     if not isinstance(data, dict) or not data:
         return False, 'K 线健康响应缺少 reconcile 对账字段，无法确认回补状态'
-    failed_ok, failed = _parse_kline_count(data.get('failed'))
-    if not failed_ok:
-        return False, 'K 线对账缺少 failed 字段，无法确认是否存在回补失败组'
+    # 证据完整性 fail-closed：目标集合解析必须明确健康（注册表读取失败不得静默按零失败通过）。
+    if data.get('evidence_ok') is not True:
+        detail = data.get('evidence_detail') or '未标记 evidence_ok=True'
+        return False, (
+            f'K 线对账目标证据不足（{str(detail)[:120]}）：注册表读取异常或无法确认目标集合，'
+            '本轮不可确认回补状态'
+        )
+    required = {}
+    for field in ('checked', 'backfilled', 'filled_bars', 'failed'):
+        ok, value = _parse_kline_count(data.get(field))
+        if not ok:
+            if field == 'failed':
+                return False, 'K 线对账缺少 failed 字段，无法确认是否存在回补失败组'
+            return False, f'K 线对账证据不足：缺少或非法 {field} 字段，无法确认回补状态'
+        required[field] = value
+    checked, backfilled, filled_bars, failed = (
+        required['checked'], required['backfilled'], required['filled_bars'], required['failed']
+    )
+    if checked <= 0:
+        return False, 'K 线对账证据不足：检查总组数为 0，无法确认核心与动态标的已纳入对账'
+    if backfilled > checked:
+        return False, f'K 线对账证据异常：回补成功 {backfilled} 组大于检查 {checked} 组'
 
-    def _fmt(field):
-        ok, val = _parse_kline_count(data.get(field))
-        return str(val) if ok else '未知'
-
-    text = (f"最近对账：检查 {_fmt('checked')} 组，回补成功 {_fmt('backfilled')} 组"
-            f"（{_fmt('filled_bars')} 根），失败 {failed} 组。")
+    core_ok, failed_core = _parse_kline_count(data.get('failed_core'))
+    dynamic_ok, failed_dynamic = _parse_kline_count(data.get('failed_dynamic'))
+    has_breakdown = any(k in data for k in ('failed_core', 'failed_dynamic', 'core_checked', 'dynamic_checked'))
+    if has_breakdown:
+        if not (core_ok and dynamic_ok):
+            return False, 'K 线对账证据不足：核心/动态失败分解字段缺失或非法'
+        if failed_core + failed_dynamic != failed:
+            return False, (
+                f'K 线对账证据异常：核心失败 {failed_core} + 动态失败 {failed_dynamic} '
+                f'与失败总数 {failed} 不一致'
+            )
+    if core_ok and dynamic_ok and has_breakdown:
+        # 固定业务标的（核心）与动态注册标的分别报告异常，避免混在一起无法判断影响面。
+        core_checked_ok, core_checked = _parse_kline_count(data.get('core_checked'))
+        dynamic_checked_ok, dynamic_checked = _parse_kline_count(data.get('dynamic_checked'))
+        if not (core_checked_ok and dynamic_checked_ok):
+            return False, 'K 线对账证据不足：核心/动态检查组数分解字段缺失或非法'
+        if core_checked + dynamic_checked != checked:
+            return False, 'K 线对账证据异常：核心/动态检查组数与检查总数不一致'
+        text = (f"最近对账：检查 {checked} 组（核心标的 {core_checked} 组，"
+                f"动态注册标的 {dynamic_checked} 组），回补成功 {backfilled} 组"
+                f"（{filled_bars} 根）；核心标的失败 {failed_core} 组，"
+                f"动态注册标的失败 {failed_dynamic} 组。")
+        problems = []
+        if failed_core:
+            examples = data.get('core_failures') or []
+            sample = f"（{'；'.join(str(x) for x in examples[:2])}）" if examples else ''
+            problems.append(f'核心标的回补失败 {failed_core} 组{sample}')
+        if failed_dynamic:
+            examples = data.get('dynamic_failures') or []
+            sample = f"（{'；'.join(str(x) for x in examples[:2])}）" if examples else ''
+            problems.append(f'动态注册标的回补失败 {failed_dynamic} 组{sample}')
+        if failed > 0 or failed_core + failed_dynamic > 0:
+            detail = '；'.join(problems) or f'失败 {failed} 组'
+            return False, f'{text} {detail}，需人工核对。'
+        return True, text
+    text = (f"最近对账：检查 {checked} 组，回补成功 {backfilled} 组"
+            f"（{filled_bars} 根），失败 {failed} 组。")
     if failed > 0:
         return False, f'{text} 存在 {failed} 组回补失败，需人工核对。'
-    return True, text
+    return False, 'K 线对账证据不足：缺少核心/动态检查与失败组数分解'
 
 
 def parse_kline_freshness_output(stdout):

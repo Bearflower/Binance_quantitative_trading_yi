@@ -275,7 +275,7 @@ def test_kline_reconcile_failed_or_missing_evidence_blocks_success(monkeypatch):
     psql_out=json.dumps(dict(now_ms=now_ms,tables=rows))
 
     # 场景 1：对账失败组 >0，即便新鲜度完整也必须失败
-    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd(json.dumps(dict(checked=10,backfilled=7,filled_bars=50,failed=3))) if 'reconcile' in str(a) else fake_cmd(psql_out))
+    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd(json.dumps(dict(checked=10,backfilled=7,filled_bars=50,failed=3,evidence_ok=True))) if 'reconcile' in str(a) else fake_cmd(psql_out))
     ok,text=m.kline_freshness()
     assert not ok and '失败 3 组' in text and '回补失败' in text
     # 直接核对 reconcile 返回签名
@@ -297,12 +297,26 @@ def test_kline_reconcile_failed_or_missing_evidence_blocks_success(monkeypatch):
     assert not rok and '缺少 reconcile' in rtext
 
     # 场景 4：failed 字段缺证（dict 但无 failed key）
-    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd(json.dumps(dict(checked=10,backfilled=7))) if 'reconcile' in str(a) else fake_cmd(psql_out))
+    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd(json.dumps(dict(checked=10,backfilled=7,filled_bars=50,evidence_ok=True))) if 'reconcile' in str(a) else fake_cmd(psql_out))
     rok,rtext=m.kline_reconcile_summary()
     assert not rok and '缺少 failed 字段' in rtext
 
-    # 场景 5：failed==0 且证据完整 → 对账通过，整体 ok=True
-    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd(json.dumps(dict(checked=10,backfilled=10,filled_bars=80,failed=0))) if 'reconcile' in str(a) else fake_cmd(psql_out))
+    # 场景 4b：只返回 failed=0、缺少 checked 总数 → 证据不足必须失败（复审反例）
+    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd(json.dumps(dict(failed=0,evidence_ok=True))) if 'reconcile' in str(a) else fake_cmd(psql_out))
+    rok,rtext=m.kline_reconcile_summary()
+    assert not rok and '缺少或非法 checked 字段' in rtext
+
+    # 场景 4c：注册表读取失败 evidence_ok=False（即使计数全 0）→ 必须失败告警
+    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd(json.dumps(dict(checked=10,backfilled=10,filled_bars=80,failed=0,evidence_ok=False,evidence_detail='RuntimeError: db down'))) if 'reconcile' in str(a) else fake_cmd(psql_out))
+    rok,rtext=m.kline_reconcile_summary()
+    assert not rok and '证据不足' in rtext and 'db down' in rtext
+
+    # 缺少检查和失败分解，不能把 0 当完整成功。
+    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd(json.dumps(dict(checked=10,backfilled=10,filled_bars=80,failed=0,evidence_ok=True))) if 'reconcile' in str(a) else fake_cmd(psql_out))
+    assert not m.kline_reconcile_summary()[0]
+    full = dict(checked=10, backfilled=10, filled_bars=80, failed=0, evidence_ok=True,
+                core_checked=8, dynamic_checked=2, failed_core=0, failed_dynamic=0)
+    monkeypatch.setattr(m.subprocess,'run',lambda *a,**k: fake_cmd(json.dumps(full)) if 'reconcile' in str(a) else fake_cmd(psql_out))
     ok,text=m.kline_freshness()
     assert ok and '完整' in text and '失败 0 组' in text
 

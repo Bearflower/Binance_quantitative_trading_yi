@@ -8,7 +8,37 @@ import logging
 import os
 import re
 import sys
+import time
 import uuid
+
+from shared import egress_budget
+
+# 12b(b)：归档脚本对本地出站预算让路的有界等待默认值（秒），可用环境变量覆盖。
+DEFAULT_ARCHIVE_BUDGET_WAIT_SECONDS = 70
+_BUDGET_RETRY_SLEEP_SECONDS = 1.0
+
+
+async def _with_budget_retry(call_factory, deadline):
+    """对只读请求做 egress_budget.Deferred 有界重试（本脚本自包含，避免跨脚本导入）。"""
+    while True:
+        try:
+            return await call_factory()
+        except egress_budget.Deferred:
+            if time.monotonic() >= deadline:
+                raise
+            await asyncio.sleep(_BUDGET_RETRY_SLEEP_SECONDS)
+
+
+def _budget_wait_deadline():
+    """整体有界截止时间：默认 70 秒，可用 MTPCS_ARCHIVE_BUDGET_WAIT_SECONDS 覆盖。"""
+    try:
+        wait = float(os.environ.get("MTPCS_ARCHIVE_BUDGET_WAIT_SECONDS",
+                                    DEFAULT_ARCHIVE_BUDGET_WAIT_SECONDS))
+    except (TypeError, ValueError):
+        wait = DEFAULT_ARCHIVE_BUDGET_WAIT_SECONDS
+    if wait < 0:
+        wait = DEFAULT_ARCHIVE_BUDGET_WAIT_SECONDS
+    return time.monotonic() + wait
 
 START_BY_STRATEGY = {
     "btc_eth": 1795416151701,  # 2026-11-23 06:42:31.701 UTC
@@ -19,6 +49,11 @@ ACCOUNT = "default"
 SYMBOLS = ("BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT")
 PAGE_LIMIT = 1000
 DAY_MS = 24 * 60 * 60 * 1000
+# 12b(b) 追补加速：history 窗口由 1 天扩到 6 天（<7 天上限，历史页饱和时
+# history_pages 仍会递归二分），单次运行最多向前扫描 14 天（可用环境变量覆盖），
+# 使长期落后游标（2026-11-25 起）可在有限个日周期内追平而不增加单次预算压力。
+SCAN_WINDOW_MS = 6 * DAY_MS
+DEFAULT_MAX_SCAN_DAYS = 14
 OVERLAP_MS = 15 * 60 * 1000
 SETTLE_MS = 2 * 60 * 1000
 ORIGINAL_CLIENT_ID = re.compile(r"mt1([tr])[0-9a-f]{32}")
@@ -55,11 +90,16 @@ def identity(row):
     return row["symbol"], order_id, row["clientOrderId"]
 
 
-async def history_pages(venue, symbol, start, end):
+async def history_pages(venue, symbol, start, end, *, deadline):
     pending = [(start, end)]
     while pending:
         left, right = pending.pop()
-        rows = await venue.history(symbol, left, right - 1)
+        # 12b(b)：对共享出站预算让路做有界重试；其他异常不吞、直接上抛。
+        # deadline 由 scan 入口统一建立并贯穿，保证整体等待有界（默认 70 秒）。
+        rows = await _with_budget_retry(
+            lambda: venue.history(symbol, left, right - 1),
+            deadline,
+        )
         if not isinstance(rows, list):
             raise ValueError("missing signed order history")
         if len(rows) < PAGE_LIMIT:
@@ -71,16 +111,21 @@ async def history_pages(venue, symbol, start, end):
         pending.extend(((middle, right), (left, middle)))
 
 
-async def scan(store, venue, start, end, *, persist):
+async def scan(store, venue, start, end, *, persist, deadline=None):
     """Read [start, end) in bounded pages. Failed reads leave the caller's cursor in place."""
+    # 12b(b)：整体有界截止时间在入口统一建立，贯穿 history_pages 与 get_order_by_client_id，
+    # 避免每页/每单各自新建窗口导致整体等待无界膨胀。
+    if deadline is None:
+        deadline = _budget_wait_deadline()
     counts = dict.fromkeys(START_BY_STRATEGY, 0)
     result = dict(matched=counts, written=0, persisted=0, covered_until_ms=end)
     intents = await store.intents()
     seen = set()
-    for window_start in range(start, end, DAY_MS):
-        window_end = min(end, window_start + DAY_MS)
+    for window_start in range(start, end, SCAN_WINDOW_MS):
+        window_end = min(end, window_start + SCAN_WINDOW_MS)
         for symbol in SYMBOLS:
-            async for left, right, rows in history_pages(venue, symbol, window_start, window_end):
+            async for left, right, rows in history_pages(
+                    venue, symbol, window_start, window_end, deadline=deadline):
                 for candidate in rows:
                     key = identity(candidate)
                     at = candidate["time"]
@@ -107,7 +152,11 @@ async def scan(store, venue, start, end, *, persist):
                     if await store.contains(candidate):
                         result["persisted"] += 1
                         continue
-                    signed = await venue.get_order_by_client_id(symbol, client_id)
+                    # 12b(b)：get_order_by_client_id 同样对共享出站预算让路做有界重试。
+                    signed = await _with_budget_retry(
+                        lambda: venue.get_order_by_client_id(symbol, client_id),
+                        deadline,
+                    )
                     if (not isinstance(signed, dict) or identity(signed) != key or signed["time"] != at
                             or signed.get("reduceOnly") not in (False, "false")
                             or signed.get("closePosition", False) not in (False, "false")):
@@ -196,7 +245,13 @@ async def main(cursor, persist, expected_mode):
     cursor = first if cursor is None else cursor
     if not first <= cursor <= now or cursor > eligible_end:
         raise ValueError("invalid MTPCS order archive cursor")
-    end = min(eligible_end, cursor + 2 * DAY_MS)
+    try:
+        max_scan_days = int(os.environ.get("MTPCS_ARCHIVE_MAX_SCAN_DAYS", DEFAULT_MAX_SCAN_DAYS))
+    except (TypeError, ValueError):
+        max_scan_days = DEFAULT_MAX_SCAN_DAYS
+    if max_scan_days <= 0:
+        max_scan_days = DEFAULT_MAX_SCAN_DAYS
+    end = min(eligible_end, cursor + max_scan_days * DAY_MS)
     start = max(first, cursor - OVERLAP_MS)
     db = await asyncpg.connect(
         host=os.environ["DB_HOST"], port=int(os.environ["DB_PORT"]), database=os.environ["DB_NAME"],

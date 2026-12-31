@@ -17,6 +17,15 @@ except ImportError:  # Host service runs this file as a script.
 OPS = Path(__file__).resolve().parent
 STATE = Path("/var/lib/trading-digest/mtpcs")
 LEDGER = Path("/root/trading_system/data/mtpcs-direction-shadow/entries.sqlite3")
+DIRECTION_SHADOW = "trading_system-mtpcs-direction-shadow"
+# 12b(c) 修正：显式退役登记（组件 -> 退役生效时间/依据）。只有登记在此的组件按退役处理；
+# 容器 running/exited/缺失/OOM/部署期临时停止都不再等同于退役，未登记且未运行继续告警。
+RETIRED_COMPONENTS = {
+    DIRECTION_SHADOW: {
+        "retired_at_utc": "2026-12-10T00:00:00+00:00",
+        "reason": "四策略收敛已批准停用方向影子研究；保留历史账本、统计与退役前真实缺口",
+    },
+}
 STRATEGIES = {"btc_eth": "原版", "btc_eth_aggressive": "激进版"}
 ARMS = {
     "trend": "趋势基线", "mean_reversion": "均值回归",
@@ -42,6 +51,23 @@ def beijing(stamp, fmt="%m-%d %H:%M"):
 def read_json(command, *, source=None, timeout=60):
     result = subprocess.run(command, input=source, capture_output=True, timeout=timeout, check=True)
     return json.loads(result.stdout)
+
+
+def direction_shadow_running():
+    """12b(c) 修正：探测方向影子容器是否 running（仅用于异常停止告警，不用于判断退役）。
+
+    返回 True=运行中，False=不存在/非 running，None=探测失败（按异常告警，绝不静默视作退役）。
+    """
+    try:
+        result = subprocess.run(
+            ["docker", "ps", "-a", "--filter", f"name=^/{DIRECTION_SHADOW}$",
+             "--format", "{{.State}}"],
+            capture_output=True, timeout=10, check=True, text=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    states = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
+    return "running" in states
 
 
 def write_evidence(path, evidence):
@@ -204,6 +230,12 @@ def render(entries, shadow, errors, archive=None):
     if shadow:
         window = shadow["full_window"]
         lines.append(f"全量影子账 · {observation_period(window['start_utc'], window['cutoff_utc'])}")
+        # 12b(c) 修正：仅按显式退役登记说明停用；退役前的真实缺口继续显示与告警。
+        if shadow.get("retired"):
+            retired_text = beijing(shadow.get("retired_at_utc")) if shadow.get("retired_at_utc") else "暂无"
+            lines.append(
+                f"方向影子研究采集已停用（退役生效 {retired_text}，北京时间），保留历史统计。"
+            )
         lines.append(f"采集 {shadow['hours']} 小时，缺 {shadow['missing_count']} 小时，"
                      f"不完整 {len(shadow['incomplete_hours_utc'])} 小时")
         if shadow.get("first_missing_utc"):
@@ -322,7 +354,20 @@ def prepare(state_dir, ledger, *, persist):
         archive = None
         errors.append(f"订单归档（{type(exc).__name__}）")
     try:
-        shadow = read_json([sys.executable, str(OPS / "mtpcs_shadow_summary.py"), str(ledger)], timeout=24)
+        # 12b(c) 修正：退役只认显式登记及生效时间，不再由容器 running 状态推导。
+        # 未登记退役的组件若未运行/探测失败，继续作为异常停止告警；
+        # 已登记退役的组件仍按 --retired-at 扫描退役前缺口，退役后新增缺口才排除。
+        retired_entry = RETIRED_COMPONENTS.get(DIRECTION_SHADOW)
+        shadow_cmd = [sys.executable, str(OPS / "mtpcs_shadow_summary.py"), str(ledger)]
+        if retired_entry:
+            shadow_cmd.extend(["--retired-at", retired_entry["retired_at_utc"]])
+        else:
+            running = direction_shadow_running()
+            if running is not True:
+                detail = "状态未知" if running is None else "未运行"
+                errors.append(f"方向影子容器异常停止（{detail}）")
+        shadow = read_json(shadow_cmd, timeout=24)
+        # 退役前的缺口与账本不完整仍必须告警；仅退役生效后的新增 slot 不再计入 missing。
         if shadow["missing_count"] or shadow["incomplete_hours_utc"]:
             errors.append("方向影子研究数据有缺口")
         if shadow.get("replayed_hours"):
