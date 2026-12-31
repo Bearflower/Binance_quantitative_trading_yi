@@ -328,3 +328,13 @@ def test_kline_freshness_xauusdt_missing_explicit_failure(monkeypatch):
     rows=[r for r in _full_rows(now_ms) if r['symbol']!='XAUUSDT']
     ok,text=m.assess_kline_freshness(now_ms,rows)
     assert not ok and 'XAUUSDT' in text and '缺失或时间边界异常' in text
+
+
+def test_live_report_requires_complete_proof(monkeypatch,tmp_path):
+    from types import SimpleNamespace
+    from ai_tuner.ops import morning_split as m
+    monkeypatch.setattr(m,'LIVE_GRID',tmp_path)
+    for rc,text,ok in [(0,'网格正式五组件运行，等待合格信号。',True),
+                       (0,'网格留守正常',False),(1,'网格正式五组件运行',False),(0,'',False)]:
+        monkeypatch.setattr(m.subprocess,'run',lambda *a,**k:SimpleNamespace(returncode=rc,stdout=text))
+        assert m.grid_custody()[0] is ok

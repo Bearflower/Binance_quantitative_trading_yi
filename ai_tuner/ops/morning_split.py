@@ -566,10 +566,26 @@ def _lock_holder_count(lock_stat, proc_locks):
     return count
 
 
+LIVE_GRID = Path('/opt/grid-live163')
+
+def _live_grid():
+    try:
+        result = subprocess.run(
+            ['/usr/bin/python3', '-IB', str(LIVE_GRID / 'runtime163.py'), 'report'],
+            text=True, capture_output=True, timeout=25)
+        text = result.stdout.strip()
+        if result.returncode == 0 and text.startswith('网格正式五组件运行') and '\n' not in text:
+            return True, text
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return False, '网格正式运行证据不完整，核查五组件、锁、用户流、权益、告警和通知投影'
+
 def grid_custody(now=None, *, state_dir=GRID_CUSTODY_STATE_DIR,
                  lock_path=GRID_CUSTODY_LOCK_PATH, run_dir=GRID_CUSTODY_RUN_DIR,
                  proc_locks='/proc/locks'):
-    """只读核验网格留守：锁仍被单一持有、容器存活、心跳/告警新鲜、库锁定且无新决策。"""
+    """正式运行由独立宿主联检；保留未切换主机的旧留守检查。"""
+    if state_dir == GRID_CUSTODY_STATE_DIR and LIVE_GRID.exists():
+        return _live_grid()
     now = now or dt.datetime.now(TZ)
     now_ms = int(now.timestamp() * 1000)
     issues = []
@@ -758,7 +774,7 @@ def trading(entries,now,data):
             if mt_warn:lines.append(summary or '实盘归因待核实')
         add(label,'\n'.join(lines),warn)
     grid_text,grid_warn=data.get('grid_custody',('网格留守证据缺失，待核查',True))
-    add('网格实盘与检查点','网格交易已停用，当前仅留守监控。\n'+grid_text,grid_warn)
+    add('网格实盘与检查点',('网格交易已停用，当前仅留守监控。\n' if grid_text.startswith('网格留守正常') else '')+grid_text,grid_warn)
     add('K 线行情完整性',*data.get('kline_freshness',('K 线行情新鲜度证据缺失，待核查',True)))
     add('成交与收入采集',*data.get('facts',unknown))
     try:

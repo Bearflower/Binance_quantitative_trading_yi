@@ -312,7 +312,28 @@ def main() -> int:
             except (OSError, TypeError, ValueError, KeyError):
                 issues.append('实验身份核验失败，保留所有在役检查')
         if mode == 'four-v1':
+            live = Path('/opt/grid-live163')
+            if live.exists():
+                try:
+                    old = json.loads((live / 'manifest.json').read_bytes())['old']
+                    checked = []
+                    for item in active:
+                        name = item['Name'].lstrip('/')
+                        if (name in old and old[name][:4] == [item['Id'],item['Name'],item['Image'],'no']
+                                and item['State']['Status'] == 'exited'
+                                and item['HostConfig']['RestartPolicy']['Name'] == 'no'):
+                            print('notice', '网格已停止的回退实例 '+name+'，不自动启动', sep='\t')
+                        else:
+                            checked.append(item)
+                    active = checked
+                except (OSError, KeyError, TypeError, ValueError):
+                    issues.append('网格正式实例清单不可核验')
             for notice in four_retirement_notices(containers):
+                if live.exists() and notice in [FOUR_RETIRED_NOTICES['trading_system-grid'+suffix]
+                                                for suffix in ('','-executor','-realtime','-pg-projector','-notifier')]:
+                    continue
+                if live.exists() and notice == FOUR_RETIRED_NOTICES['trading_system-grid-dashboard-exporter']:
+                    notice = '旧网格看板导出已停用，不再更新'
                 print("notice", " ".join(notice.split()), sep="\t")
         for container in active:
             print("active", container["Name"].lstrip("/"), sep="\t")
