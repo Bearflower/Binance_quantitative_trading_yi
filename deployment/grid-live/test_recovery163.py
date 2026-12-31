@@ -17,6 +17,8 @@ def test_pages(span):
     ('pin',['grid-executor']),('heartbeat',['grid-executor']),('second',['grid-executor']),
     ('feed',['grid-executor','grid-realtime']),('', ['grid-executor','grid-realtime','grid-strategy'])])
 def test_boot(monkeypatch,fail,expected):
+    import position164
+    monkeypatch.setattr(position164,"has_epoch",lambda runtime:False)
     calls=[]
     def gate(name):
         if name==fail:raise ValueError(name)

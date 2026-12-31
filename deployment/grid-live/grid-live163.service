@@ -1,12 +1,12 @@
 [Unit]
-Description=Grid locked, flat boot recovery with independent exchange verification
+Description=Grid locked-flat or protected active boot recovery with independent exchange verification
 Wants=network-online.target grid-wait161.service grid-backup71.service grid-sentinel71.service grid-witness71.service
 After=network-online.target docker.service trading-egress-budget.service grid-wait161.service grid-backup71.service grid-sentinel71.service grid-witness71.service
 
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/grid-live163
-ExecStartPre=/usr/bin/sha256sum --quiet -c release.sha256
+ExecStartPre=/usr/bin/sha256sum --quiet -c release.sha256 code164.sha256
 ExecStart=/usr/bin/python3 -IBu /opt/grid-live163/recover163.py boot
 TimeoutStartSec=12min
 RemainAfterExit=yes

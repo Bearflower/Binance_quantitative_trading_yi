@@ -135,6 +135,9 @@ def boot():
     need(boot_id()!=r.m['boot'] and r.doc(r.pin)['boot']!=boot_id(),'not a new boot')
     need(0<float(Path('/proc/uptime').read_text().split()[0])<900,'expired boot')
     ready(arm,240)
+    import position164
+    if position164.has_epoch(r):
+        return position164.resume(sys.modules[__name__])
     end=fresh_pair()
     arm()
     need(0<=r.now()-end<30000,'expired')
