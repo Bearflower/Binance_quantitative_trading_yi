@@ -82,3 +82,23 @@ def test_render_rejects_invalid_or_sed_metacharacter_input(tmp_path, field, valu
         render_remote_deploy(source=RUNTIME, output=output, **values)
 
     assert output.read_text(encoding="utf-8") == "previous-safe-output"
+
+
+def test_grid_disabled_branch_pulls_image_before_migrations():
+    """GRID_DISABLED=1 维护禁用态分支：docker pull 必须在两个一次性迁移命令之前。
+
+    背景：compose profile 不启用 grid 服务时，docker compose pull 不会拉取
+    ghcr.io/bearflower/trading-grid:latest；若不在此分支先 pull，一次性迁移会
+    用服务器旧镜像执行，导致生产 sqlite 停留在旧 schema。
+    """
+    text = RUNTIME.read_text(encoding="utf-8")
+    branch_start = text.index('if [ "$GRID_DISABLED" = 1 ]; then')
+    branch_end = text.index("else", branch_start)
+    branch = text[branch_start:branch_end]
+
+    pull_idx = branch.index('docker pull "$GRID_IMAGE"')
+    realtime_migration_idx = branch.index("strategies.grid.realtime.reference_store")
+    execution_migration_idx = branch.index("strategies.grid.execution.store")
+
+    assert pull_idx < realtime_migration_idx
+    assert pull_idx < execution_migration_idx

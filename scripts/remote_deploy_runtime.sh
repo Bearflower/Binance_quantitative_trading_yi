@@ -676,6 +676,8 @@ if ! docker compose config --services 2>/dev/null | grep -qx 'grid-strategy'; th
 fi
 GRID_IMAGE="${REGISTRY:-ghcr.io}/${IMAGE_OWNER:-bearflower}/trading-grid:latest"
 if [ "$GRID_DISABLED" = 1 ]; then
+  echo "📥 拉取 ${GRID_IMAGE}（维护禁用态，确保一次性迁移使用本次发布镜像）..."
+  docker pull "$GRID_IMAGE"
   echo "🗄️  grid_realtime schema 迁移（一次性，维护禁用态读写挂载）..."
   docker run --rm --entrypoint python --env-file .env \
     -v "$(pwd)/data/grid:/app/data:rw" -w /app "$GRID_IMAGE" \
