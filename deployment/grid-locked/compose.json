@@ -1,0 +1,549 @@
+{
+  "name": "gridlocked157",
+  "services": {
+    "signal": {
+      "image": "sha256:c468994bdde263b3ef4df3ff4f402e9aba0f497f47872eb65ce385faaa51aa4c",
+      "pull_policy": "never",
+      "read_only": true,
+      "user": "0:0",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "pids_limit": 32,
+      "mem_limit": "190m",
+      "memswap_limit": "190m",
+      "cpus": 0.2,
+      "restart": "unless-stopped",
+      "tmpfs": [
+        "/tmp:rw,noexec,nosuid,size=8m"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "1m",
+          "max-file": "2"
+        }
+      },
+      "networks": [
+        "market"
+      ],
+      "entrypoint": [
+        "python",
+        "-B",
+        "-u",
+        "/bundle/workers.py"
+      ],
+      "command": [
+        "signal"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-IB",
+          "-c",
+          "import json,time;x=json.load(open(\"/state/pulse\"));assert x[\"ok\"] and 0<=time.time()-x[\"at\"]<3900"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "start_period": "45s",
+        "retries": 3
+      },
+      "environment": {
+        "GRID_AUTO_UNLOCK_RISK_CYCLE": "false",
+        "GRID_EXECUTION_MODE": "off",
+        "TRADING_PORTFOLIO": "four-v1",
+        "GRID_SUBACCOUNT_MODE": "classic",
+        "TZ": "Asia/Shanghai",
+        "OPENBLAS_NUM_THREADS": "1",
+        "PYTHONPATH": "/app",
+        "BINANCE_WS_BASE_URL": "wss://fstream.binance.com/public",
+        "BINANCE_EGRESS_BUDGET_DB": "/app/data/egress/egress.db"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./workers.py",
+          "target": "/bundle/workers.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./reference.py",
+          "target": "/bundle/reference.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./frozen",
+          "target": "/frozen",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./signal",
+          "target": "/state",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./session",
+          "target": "/app/data",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./tuning",
+          "target": "/app/strategies/grid/tuning_overrides",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "/root/trading_system/data/egress123",
+          "target": "/app/data/egress",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ]
+    },
+    "realtime": {
+      "image": "sha256:c468994bdde263b3ef4df3ff4f402e9aba0f497f47872eb65ce385faaa51aa4c",
+      "pull_policy": "never",
+      "read_only": true,
+      "user": "0:0",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "pids_limit": 32,
+      "mem_limit": "190m",
+      "memswap_limit": "190m",
+      "cpus": 0.2,
+      "restart": "unless-stopped",
+      "tmpfs": [
+        "/tmp:rw,noexec,nosuid,size=8m"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "1m",
+          "max-file": "2"
+        }
+      },
+      "networks": [
+        "market"
+      ],
+      "entrypoint": [
+        "python",
+        "-B",
+        "-u",
+        "/bundle/workers.py"
+      ],
+      "command": [
+        "realtime"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-IB",
+          "-c",
+          "import json,time;x=json.load(open(\"/state/pulse\"));assert x[\"ok\"] and 0<=time.time()-x[\"at\"]<55"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "start_period": "45s",
+        "retries": 3
+      },
+      "environment": {
+        "GRID_AUTO_UNLOCK_RISK_CYCLE": "false",
+        "GRID_EXECUTION_MODE": "off",
+        "TRADING_PORTFOLIO": "four-v1",
+        "GRID_SUBACCOUNT_MODE": "classic",
+        "TZ": "Asia/Shanghai",
+        "OPENBLAS_NUM_THREADS": "1",
+        "PYTHONPATH": "/app",
+        "BINANCE_WS_BASE_URL": "wss://fstream.binance.com/public",
+        "BINANCE_EGRESS_BUDGET_DB": "/app/data/egress/egress.db"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./workers.py",
+          "target": "/bundle/workers.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./reference.py",
+          "target": "/bundle/reference.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./frozen",
+          "target": "/frozen",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./realtime",
+          "target": "/state",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./session",
+          "target": "/app/data",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./tuning",
+          "target": "/app/strategies/grid/tuning_overrides",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "/root/trading_system/data/egress123",
+          "target": "/app/data/egress",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ]
+    },
+    "notifier": {
+      "image": "sha256:c468994bdde263b3ef4df3ff4f402e9aba0f497f47872eb65ce385faaa51aa4c",
+      "pull_policy": "never",
+      "read_only": true,
+      "user": "0:0",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "pids_limit": 32,
+      "mem_limit": "190m",
+      "memswap_limit": "190m",
+      "cpus": 0.2,
+      "restart": "unless-stopped",
+      "tmpfs": [
+        "/tmp:rw,noexec,nosuid,size=8m"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "1m",
+          "max-file": "2"
+        }
+      },
+      "network_mode": "none",
+      "entrypoint": [
+        "python",
+        "-B",
+        "-u",
+        "/bundle/workers.py"
+      ],
+      "command": [
+        "notifier"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-IB",
+          "-c",
+          "import json,time;x=json.load(open(\"/state/pulse\"));assert x[\"ok\"] and 0<=time.time()-x[\"at\"]<55"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "start_period": "45s",
+        "retries": 3
+      },
+      "environment": {
+        "GRID_AUTO_UNLOCK_RISK_CYCLE": "false",
+        "GRID_EXECUTION_MODE": "off",
+        "TRADING_PORTFOLIO": "four-v1",
+        "GRID_SUBACCOUNT_MODE": "classic",
+        "TZ": "Asia/Shanghai",
+        "OPENBLAS_NUM_THREADS": "1",
+        "PYTHONPATH": "/app",
+        "BINANCE_WS_BASE_URL": "wss://fstream.binance.com/public"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./workers.py",
+          "target": "/bundle/workers.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./reference.py",
+          "target": "/bundle/reference.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./frozen",
+          "target": "/frozen",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./notifier",
+          "target": "/state",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ]
+    },
+    "projector": {
+      "image": "sha256:c468994bdde263b3ef4df3ff4f402e9aba0f497f47872eb65ce385faaa51aa4c",
+      "pull_policy": "never",
+      "read_only": true,
+      "user": "0:0",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "pids_limit": 32,
+      "mem_limit": "190m",
+      "memswap_limit": "190m",
+      "cpus": 0.2,
+      "restart": "unless-stopped",
+      "tmpfs": [
+        "/tmp:rw,noexec,nosuid,size=8m"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "1m",
+          "max-file": "2"
+        }
+      },
+      "network_mode": "none",
+      "entrypoint": [
+        "python",
+        "-B",
+        "-u",
+        "/bundle/workers.py"
+      ],
+      "command": [
+        "projector"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-IB",
+          "-c",
+          "import json,time;x=json.load(open(\"/state/pulse\"));assert x[\"ok\"] and 0<=time.time()-x[\"at\"]<55"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "start_period": "45s",
+        "retries": 3
+      },
+      "environment": {
+        "GRID_AUTO_UNLOCK_RISK_CYCLE": "false",
+        "GRID_EXECUTION_MODE": "off",
+        "TRADING_PORTFOLIO": "four-v1",
+        "GRID_SUBACCOUNT_MODE": "classic",
+        "TZ": "Asia/Shanghai",
+        "OPENBLAS_NUM_THREADS": "1",
+        "PYTHONPATH": "/app",
+        "BINANCE_WS_BASE_URL": "wss://fstream.binance.com/public"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./workers.py",
+          "target": "/bundle/workers.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./reference.py",
+          "target": "/bundle/reference.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./frozen",
+          "target": "/frozen",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./projector",
+          "target": "/state",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ]
+    },
+    "executor": {
+      "image": "sha256:c468994bdde263b3ef4df3ff4f402e9aba0f497f47872eb65ce385faaa51aa4c",
+      "pull_policy": "never",
+      "read_only": true,
+      "user": "886:886",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "pids_limit": 32,
+      "mem_limit": "190m",
+      "memswap_limit": "190m",
+      "cpus": 0.2,
+      "restart": "no",
+      "tmpfs": [
+        "/tmp:rw,noexec,nosuid,size=8m"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "1m",
+          "max-file": "2"
+        }
+      },
+      "network_mode": "none",
+      "container_name": "grid-custody-122",
+      "entrypoint": [
+        "python",
+        "-IB",
+        "/app/strategies/grid/execution/locked_resident.py"
+      ],
+      "command": [],
+      "environment": {
+        "GRID_AUTO_UNLOCK_RISK_CYCLE": "false",
+        "GRID_RESIDENT": "locked-only"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./locked_resident.py",
+          "target": "/app/strategies/grid/execution/locked_resident.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "/opt/grid-custody122",
+          "target": "/opt/custody",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "/root/trading_system/data/grid/grid_execution.lock",
+          "target": "/hold/grid_execution.lock",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "/run/grid-custody122",
+          "target": "/run/custody",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "/run/grid-custody122/input",
+          "target": "/run/custody/input",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ]
+    }
+  },
+  "networks": {
+    "market": {
+      "external": true,
+      "name": "trading-network-v2"
+    }
+  }
+}

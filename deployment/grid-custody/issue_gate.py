@@ -362,6 +362,10 @@ def live_sample(run, gate, lock, holder, watch, now):
     need(beat["session"] == alarm["session"] == gate["session"]
          and beat["status"] == "LOCKED_ONLY" and alarm["status"] == "CUSTODY_OBSERVED",
          "会话或状态异常")
+    # Docker inspection may straddle a heartbeat. Read the clock only
+    # after both proofs, without any allowance for future timestamps.
+    if callable(now):
+        now = now()
     for proof in (beat, alarm):
         stamp = proof["updated_at_ms"]
         need(type(stamp) is int and gate["issued_at_ms"] <= stamp <= now
@@ -378,7 +382,7 @@ def live_sample(run, gate, lock, holder, watch, now):
     return pid, monitor, beat["seq"], beat["updated_at_ms"], alarm["updated_at_ms"]
 
 
-def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep):
+def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep, *, handoff=None):
     """签发 gate 主流程；返回退出码（0 成功，非 0 失败）。"""
     env = os.environ if env is None else env
 
@@ -436,7 +440,12 @@ def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep):
         need(db["state"]["state"] == pre["engine_state"]
              and db["state"]["lock_reason"] == pre["lock_reason"], "引擎状态漂移")
         need(lock_identity(lock_path) == pre["lock"], "锁文件 dev/inode 不一致")
-        need(lock_is_free(lock_path), "锁非空闲")
+        if handoff is not None:
+            # Hold the existing lease during the two independent REST checks.
+            old_sample = live_sample(Path(run_dir), read_json(Path(run_dir)/"input"/GATE_JSON),
+                                     lock_path, holder_container, watch_container, lambda: int(clock()*1000))
+        else:
+            need(lock_is_free(lock_path), "锁非空闲")
 
         # 4) 现有快照核验（stopped_at_ms 在 pre 顶层，与权威 gate_copy.py 一致）
         rounds = snapshots_ok(state_dir, pre["stopped_at_ms"], db, min_snapshot_gap_ms)
@@ -456,6 +465,15 @@ def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep):
                 f"权重={detail['weight']} 耗时={detail['elapsed_ms']}ms")
 
         need(read_db(db_path, schema_version) == db, "取证期间账本漂移")
+        if handoff is not None:
+            current = live_sample(Path(run_dir), read_json(Path(run_dir)/"input"/GATE_JSON),
+                                  lock_path, holder_container, watch_container, lambda: int(clock()*1000))
+            need(current[:2] == old_sample[:2] and all(b > a for a,b in zip(old_sample[2:],current[2:])),
+                 "原持锁者或心跳变化异常")
+            need(lock_identity(lock_path) == pre["lock"], "交接锁漂移")
+            need(handoff(current[0], flat_rounds) is True, "旧端未安全释放")
+            need(read_db(db_path, schema_version) == db, "释放期间账本漂移")
+            need(0 <= int(clock()*1000)-flat_rounds[-1]["at_ms"] < 30000, "交接证据过期")
         need(lock_identity(lock_path) == pre["lock"] and lock_is_free(lock_path), "取证期间锁漂移")
         # 6) 把两轮空仓证据追加到 snapshots.json（先备份）
         for detail in flat_rounds:
@@ -514,7 +532,7 @@ def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep):
                 break
             try:
                 sample = live_sample(run_p, record, lock_path, holder_container, watch_container,
-                                     int(now * 1000))
+                                     lambda: int(clock() * 1000))
             except (FileNotFoundError, ValueError, OSError, subprocess.SubprocessError, KeyError):
                 previous = None
             else:

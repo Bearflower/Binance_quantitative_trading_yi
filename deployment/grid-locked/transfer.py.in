@@ -1,0 +1,140 @@
+"""Locked-only release and reverse handoff. Site-specific IDs, no credential values."""
+import fcntl,hashlib,json,os,runpy,sqlite3,subprocess as sp,sys,time
+from pathlib import Path
+if not __debug__ or os.getuid()!=0: raise SystemExit(2)
+os.umask(0o077)
+root=Path('/var/lib/grid-locked157')
+os.chdir(root)
+guard=open('transition.lock','a')
+fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+def call(*cmd):
+ return sp.check_output(cmd,timeout=15,text=True).strip()
+def doc(p):return json.loads(Path(p).read_text())
+def info(n):return json.loads(call('docker','inspect',n))[0]
+def stamp():return time.time_ns()//1000000
+def sha(f):return hashlib.sha256(Path(f).read_bytes()).hexdigest()
+def ledger(path, migrate_notice=False):
+ c=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
+ if migrate_notice:
+  mem=sqlite3.connect(':memory:')
+  c.backup(mem)
+  c.close()
+  c=mem
+  c.execute('''CREATE TABLE funding_day_v1(
+            account TEXT NOT NULL, lo INTEGER NOT NULL, hi INTEGER NOT NULL,
+            fees TEXT NOT NULL, PRIMARY KEY(account,lo,hi))''')
+ c.execute('BEGIN')
+ h=hashlib.sha256()
+ for line in c.iterdump():h.update(line.encode()+b'\0')
+ c.close()
+ return h.digest()
+cfg=Path('/etc/grid-custody-restore.env')
+assert sha(cfg)=='@RESTORE_CONFIG_SHA256@'
+assert sha('issue_gate.py')=='868243e4eb416b33bbdae089fb5bafcc093279dc4ae06f63366bf3dc938b649f'
+env=dict(x.split('=',1) for x in cfg.read_text().splitlines() if x.startswith('GRID_'))
+g=runpy.run_path('issue_gate.py')
+db=Path(env['GRID_CUSTODY_DB_PATH'])
+lock=Path(env['GRID_CUSTODY_LOCK_PATH'])
+run=Path(env['GRID_CUSTODY_RUN_DIR'])
+state=Path(env['GRID_CUSTODY_STATE_DIR'])
+old='@OLD_ID@'
+new='@NEW_ID@'
+watch='@WATCH_ID@'
+canonical='grid-custody-122'
+monitor='grid-watch-122'
+names={old:'grid-locked157-reserve',new:'grid-locked157-next'}
+def holders():
+ for ident in (old,new,watch):
+  x=info(ident); h=x['HostConfig']
+  assert h['RestartPolicy']['Name']=='no' and not h['AutoRemove'] and h['NetworkMode']=='none'
+  assert h['ReadonlyRootfs'] and not h['Privileged']
+  if ident==new:
+   assert x['Image']==doc('compose.json')['services']['executor']['image']
+   assert x['Config']['User']=='886:886' and h['CapDrop']==['ALL']
+   assert x['Config']['Entrypoint']==doc('compose.json')['services']['executor']['entrypoint']
+   assert not x['Config']['Cmd']
+   for m in x['Mounts']:
+    if m['RW']:assert m['Source']==str(run) and m['Destination']=='/run/custody'
+  else:assert x['Image']=='sha256:2e2892ad4ef1d2fa499945663878551596be86c9f3f8ef5a147792a3d810db0e'
+ assert info(monitor)['Id']==watch
+def check():
+ call('sha256sum','-c','manifest')
+ assert sha('/opt/grid-custody122/hold122.py')=='a5d23efa4d88b3e9c5dced58499ddb4a51fc4ec951591a78fc3985650c129e66'
+ assert sha('/opt/grid-custody122/watch122.py')=='38636772ca11ae1d22c4b57d7bd9b22be11cc7c228d18859949f10088058184f'
+ assert call('systemctl','show','grid-custody-restore.service','-p','ActiveState','--value')=='inactive'
+ holders()
+ for path,name in [(db,'journal'),(db.with_name(db.name.replace('grid_execution_','grid_notifications_')),'notice')]:
+  assert ledger(path)==ledger(root/'frozen'/(name+'.db'), migrate_notice=(name=='notice'))
+ r=g['read_db'](db,6)
+ assert r['state']['state']=='LOCKED' and r['state']['lock_reason']=='risk: drawdown_usdt' and len(r['pending'])==83 and not r['epoch'] and not r['counts']['risk_cycle']
+ for role in ('notifier','projector','signal','realtime','stream'):
+  side=role=='stream'
+  name='grid-observe156-executor' if side else 'gridlocked157-'+role+'-1'
+  obj=info(name)
+  assert obj['State']['Health']['Status']=='healthy' and obj['State']['Running']
+  pulse=doc(Path('/var/lib/grid-observe156/executor/pulse') if side else root/role/'pulse')
+  assert pulse['ok'] and 0<=time.time()-pulse['at']<(3900 if role=='signal' else 55)
+  if side:assert pulse['renewed'] and pulse['events']==0 and not pulse['drops']
+ print(stamp(),'verified ledger, roles, custody, stream')
+def sample():
+ return g['live_sample'](run,doc(run/'input/gate.json'),lock,canonical,monitor,stamp)
+def stop(ident):
+ if info(ident)['State']['Running']:
+  if ident==watch:call('docker','stop','-t','1',watch)
+  else:call('docker','kill','--signal=TERM',ident)
+  for _ in range(45):
+   if not info(ident)['State']['Running']:return
+   time.sleep(.1)
+  raise RuntimeError('termination not confirmed')
+def rename(i,name):
+ if info(i)['Name']!='/'+name:call('docker','rename',i,name)
+def move(src,dest):
+ check()
+ assert info(canonical)['Id']==src and not info(dest)['State']['Running']
+ prior=sample()
+ print('incumbent',prior[0])
+ if sys.argv[1]=='check':return
+ started=False
+ def release(pid,rounds):
+  nonlocal started
+  check()
+  assert info(dest)['State']['Status'] in ('created','exited')
+  assert pid==prior[0]==sample()[0] and info(canonical)['Id']==src
+  assert len(rounds)==2 and rounds[1]['at_ms']>rounds[0]['at_ms'] and 0<=stamp()-rounds[0]['at_ms']<30000
+  started=True
+  print(stamp(),'TERM old lock owner')
+  stop(src)
+  assert g['lock_is_free'](lock)
+  rename(src,names[src]);rename(dest,canonical)
+  return True
+ def start(action,name):
+  assert action=='start' and name in (canonical,monitor)
+  ident=dest if name==canonical else watch
+  assert info(name)['Id']==ident
+  if ident==watch:stop(watch)
+  call('docker','start',ident)
+  print(stamp(),'started',name)
+  return 0
+ try:
+  assert g['main'](env=env,docker=start,handoff=release)==0
+  assert sample()[0]==info(dest)['State']['Pid']
+  check()
+  print('HANDOFF VERIFIED',dest[:12])
+ except BaseException:
+  if started:
+   if info(dest)['State']['Running']:
+    if not info(watch)['State']['Running']:call('docker','start',watch)
+    print('candidate running, preserve locked protection; manual review')
+   elif info(src)['State']['Running']:
+    print('preserving original holder')
+   elif g['lock_is_free'](lock):
+    rename(dest,names[dest]);rename(src,canonical)
+    stop(watch)
+    print('cold rollback using fresh gate')
+    assert g['main'](env=env)==0
+  raise
+if sys.argv[1]=='forward':move(old,new)
+elif sys.argv[1]=='reverse':move(new,old)
+elif sys.argv[1]=='check':
+ check();print('current owner',sample()[0])
+else:raise SystemExit(2)

@@ -923,6 +923,16 @@ def test_live_proof_requires_same_session_and_kernel_holder(tmp_path, monkeypatc
         args = (tmp_path,gate,tmp_path/"lock","holder","watch",22000)
         if fault=="normal":
             assert issue_gate.live_sample(*args)==(101,102,2,21000,21000)
+            # A heartbeat may advance while Docker resolves both PIDs.
+            times = [20999]
+            def resolving(name):
+                times[0] = 21001
+                return 101 if name == 'holder' else 102
+            monkeypatch.setattr(issue_gate, 'container_pid', resolving)
+            assert issue_gate.live_sample(*args[:-1], lambda: times[0]) == (101,102,2,21000,21000)
+            for invalid in (20999, 31001):
+                with pytest.raises(ValueError, match='证据已过期'):
+                    issue_gate.live_sample(*args[:-1], lambda: invalid)
         else:
             with pytest.raises((ValueError, KeyError)):
                 issue_gate.live_sample(*args)

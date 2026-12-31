@@ -1,0 +1,13 @@
+[Unit]
+Description=Grid locked-only user stream bootstrap
+After=docker.service grid-custody-restore.service network-online.target
+Requires=docker.service
+Wants=grid-custody-restore.service
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+ExecStart=/usr/bin/python3 -IB /var/lib/grid-locked157/resume_stream.py --boot
+TimeoutStartSec=180
+[Install]
+WantedBy=multi-user.target

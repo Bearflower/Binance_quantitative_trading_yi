@@ -1,0 +1,78 @@
+"""Boot-only companion, never signs with the trading secret or restarts a running stream."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import stat
+import subprocess as sp
+import sys
+import time
+
+ROOT = Path('/var/lib/grid-locked157')
+STREAM = Path('/var/lib/grid-observe156')
+ID = '@STREAM_ID@'
+
+
+def docker(*cmd):
+    return sp.check_output(['/usr/bin/docker', *cmd], timeout=10, text=True).strip()
+
+
+def run():
+    if not __debug__ or os.getuid() != 0:
+        raise PermissionError
+    os.chdir(ROOT)
+    with open('transition.lock', 'a') as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sp.run(['sha256sum','--quiet','-c','release.sha256'], check=True)
+        sp.run(['sha256sum','--quiet','-c','manifest'], check=True)
+        g = runpy.run_path('issue_gate.py')
+        folder = Path('/run/grid-custody122')
+        gate = g['read_json'](folder/'input/gate.json')
+        lock = Path('/root/trading_system/data/grid/grid_execution.lock')
+        g['live_sample'](folder, gate, lock, 'grid-custody-122', 'grid-watch-122', lambda: int(time.time()*1000))
+        assert docker('inspect','-f','{{.Id}}','grid-custody-122') == '@NEW_ID@'
+        assert Path(gate['db']).resolve().parent == lock.parent
+        db = g['read_db'](gate['db'],6)
+        assert not db['epoch'] and db['state']['state']=='LOCKED' and db['cursor']==gate['cursor']
+        assert hashlib.sha256('\n'.join(db['pending']).encode()).hexdigest()==gate['queue_digest']
+        assert hashlib.sha256(db['meta']['account_identity'].encode()).hexdigest()==gate['account']
+        assert hashlib.sha256((STREAM/'observe.py').read_bytes()).hexdigest()=='86b6ca84a71c09b1bfa1928f0092e70470f41982b4e4d37a8dc9eb996edb7451'
+        assert docker('inspect','-f','{{.Id}}','grid-observe156-executor')==ID
+        state = docker('inspect','-f','{{.State.Status}}',ID)
+        if state=='running':
+            assert docker('inspect','-f','{{.State.Health.Status}}',ID)=='healthy'
+            print('verified existing owner and stream, no change')
+            return
+        assert state=='exited' and sys.argv[1:]==['--boot']
+        cred=g['observer_credentials'](Path('/etc/grid-observer55'),db['meta']['account_identity'])
+        assert g['verify_flat_once'](g['FAPI_BASE_URL_DEFAULT'],cred['api_key'],cred['api_secret'])[0]
+        f=Path('/root/trading_system/.secrets/grid-subaccount.env')
+        st=f.lstat()
+        assert st.st_uid==0 and stat.S_ISREG(st.st_mode) and not st.st_mode & 0o077
+        with f.open() as h:
+            key,=[s.strip().split('=',1)[1] for s in h if s.startswith('GRID_SUBACCOUNT_API_KEY=')]
+        assert hashlib.sha256(key.encode()).hexdigest()==Path('header.pin').read_text().strip()
+        docker('start',ID)
+        for _ in range(30):
+            if sp.run(['/usr/bin/docker','exec',ID,'test','-p','/tmp/session'],capture_output=True,timeout=5).returncode==0:
+                break
+            time.sleep(1)
+        else:
+            raise TimeoutError
+        sp.run(['/usr/bin/docker','exec','-i',ID,'sh','-c','cat >/tmp/session'],input=key.encode(),capture_output=True,check=True,timeout=6)
+        for _ in range(40):
+            pulse=json.loads((STREAM/'executor/pulse').read_text())
+            if pulse['ok'] and pulse['renewed'] and time.time()-pulse['last']<45 and docker('inspect','-f','{{.State.Health.Status}}',ID)=='healthy':
+                return
+            time.sleep(2)
+        raise TimeoutError
+
+
+if __name__=='__main__':
+    try:
+        run()
+    except Exception as exc:
+        print('stream recovery denied',type(exc).__name__)
+        sys.exit(1)

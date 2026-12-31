@@ -1,0 +1,349 @@
+{
+  "services": {
+    "notifier": {
+      "profiles": [
+        "snapshot-reserve"
+      ]
+    },
+    "notifier-business": {
+      "image": "sha256:c468994bdde263b3ef4df3ff4f402e9aba0f497f47872eb65ce385faaa51aa4c",
+      "pull_policy": "never",
+      "read_only": true,
+      "user": "0:0",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "pids_limit": 32,
+      "mem_limit": "190m",
+      "memswap_limit": "190m",
+      "cpus": 0.2,
+      "restart": "unless-stopped",
+      "tmpfs": [
+        "/tmp:rw,noexec,nosuid,size=8m"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "1m",
+          "max-file": "2"
+        }
+      },
+      "entrypoint": [
+        "python",
+        "-B",
+        "-u",
+        "/business.py"
+      ],
+      "command": [
+        "notifier"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-IB",
+          "-c",
+          "import json,time;x=json.load(open(\"/state/pulse\"));assert x.get(\"business\") and x[\"ok\"] and 0<=time.time()-x[\"at\"]<55"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "start_period": "45s",
+        "retries": 3
+      },
+      "environment": {
+        "GRID_AUTO_UNLOCK_RISK_CYCLE": "false",
+        "GRID_EXECUTION_MODE": "off",
+        "TRADING_PORTFOLIO": "four-v1",
+        "GRID_SUBACCOUNT_MODE": "classic",
+        "TZ": "Asia/Shanghai",
+        "OPENBLAS_NUM_THREADS": "1",
+        "PYTHONPATH": "/app",
+        "BINANCE_WS_BASE_URL": "wss://fstream.binance.com/public",
+        "BINANCE_EGRESS_BUDGET_DB": "/app/data/egress/egress.db"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./business.py",
+          "target": "/business.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./business158/notifier.json",
+          "target": "/run/role.json",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "/etc/grid-observer55/credentials.json",
+          "target": "/run/reader.json",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "/root/trading_system/data/egress123",
+          "target": "/app/data/egress",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./notifier",
+          "target": "/state",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${GRID_EXEC_SOURCE:?required}",
+          "target": "/journal/live.db",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${GRID_EXEC_SOURCE:?required}-wal",
+          "target": "/journal/live.db-wal",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${GRID_EXEC_SOURCE:?required}-shm",
+          "target": "/journal/live.db-shm",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${GRID_NOTICE_SOURCE:?required}",
+          "target": "/delivery/live.db",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${GRID_NOTICE_SOURCE:?required}-wal",
+          "target": "/delivery/live.db-wal",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${GRID_NOTICE_SOURCE:?required}-shm",
+          "target": "/delivery/live.db-shm",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "container_name": "gridlocked157-notifier-1",
+      "networks": [
+        "market"
+      ]
+    },
+    "projector": {
+      "profiles": [
+        "snapshot-reserve"
+      ]
+    },
+    "projector-business": {
+      "image": "sha256:c468994bdde263b3ef4df3ff4f402e9aba0f497f47872eb65ce385faaa51aa4c",
+      "pull_policy": "never",
+      "read_only": true,
+      "user": "0:0",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "pids_limit": 32,
+      "mem_limit": "190m",
+      "memswap_limit": "190m",
+      "cpus": 0.2,
+      "restart": "unless-stopped",
+      "tmpfs": [
+        "/tmp:rw,noexec,nosuid,size=8m"
+      ],
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "1m",
+          "max-file": "2"
+        }
+      },
+      "entrypoint": [
+        "python",
+        "-B",
+        "-u",
+        "/business.py"
+      ],
+      "command": [
+        "projector"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "python",
+          "-IB",
+          "-c",
+          "import json,time;x=json.load(open(\"/state/pulse\"));assert x.get(\"business\") and x[\"ok\"] and 0<=time.time()-x[\"at\"]<55"
+        ],
+        "interval": "15s",
+        "timeout": "5s",
+        "start_period": "45s",
+        "retries": 3
+      },
+      "environment": {
+        "GRID_AUTO_UNLOCK_RISK_CYCLE": "false",
+        "GRID_EXECUTION_MODE": "off",
+        "TRADING_PORTFOLIO": "four-v1",
+        "GRID_SUBACCOUNT_MODE": "classic",
+        "TZ": "Asia/Shanghai",
+        "OPENBLAS_NUM_THREADS": "1",
+        "PYTHONPATH": "/app",
+        "BINANCE_WS_BASE_URL": "wss://fstream.binance.com/public",
+        "BINANCE_EGRESS_BUDGET_DB": "/app/data/egress/egress.db"
+      },
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "./business.py",
+          "target": "/business.py",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./business158/projector.json",
+          "target": "/run/role.json",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "/etc/grid-observer55/credentials.json",
+          "target": "/run/reader.json",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "/root/trading_system/data/egress123",
+          "target": "/app/data/egress",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "./projector",
+          "target": "/state",
+          "read_only": false,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${GRID_EXEC_SOURCE:?required}",
+          "target": "/journal/live.db",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${GRID_EXEC_SOURCE:?required}-wal",
+          "target": "/journal/live.db-wal",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${GRID_EXEC_SOURCE:?required}-shm",
+          "target": "/journal/live.db-shm",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${GRID_NOTICE_SOURCE:?required}",
+          "target": "/delivery/live.db",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${GRID_NOTICE_SOURCE:?required}-wal",
+          "target": "/delivery/live.db-wal",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        },
+        {
+          "type": "bind",
+          "source": "${GRID_NOTICE_SOURCE:?required}-shm",
+          "target": "/delivery/live.db-shm",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "container_name": "gridlocked157-projector-1",
+      "networks": [
+        "market"
+      ]
+    },
+    "executor": {
+      "profiles": [
+        "gate-only"
+      ]
+    }
+  }
+}
