@@ -91,6 +91,14 @@ class Delivery:
             if not self._ready_to_send(row, now_ms, condition_holds):
                 continue
             text = self._render(row, now_ms, render)
+            # 先提交未知状态；发送中断后旧、新进程均不得自动重投。
+            claim = self._conn.execute(
+                "UPDATE outbox SET status=?, next_retry_ms=? WHERE outbox_id=? "
+                "AND status=? AND next_retry_ms=?",
+                (UNKNOWN, (1 << 63) - 1, row["outbox_id"], row["status"], row["next_retry_ms"]))
+            self._conn.commit()
+            if claim.rowcount != 1:
+                continue
             outcome = await sender(text)
             self._handle_outcome(row, outcome, clock() if clock else now_ms)
             attempted += 1
@@ -224,7 +232,7 @@ class Delivery:
         self._conn.execute(
             "UPDATE outbox SET status=?, retry_count=?, next_retry_ms=? "
             "WHERE outbox_id=?",
-            (UNKNOWN, retries, now_ms + int(wait * 1000), row["outbox_id"]))
+            (UNKNOWN, retries, (1 << 63) - 1, row["outbox_id"]))
         self._conn.commit()
 
     def _mark_status(self, row: sqlite3.Row, status: str,
@@ -243,12 +251,12 @@ class Delivery:
     # ───────── 辅助 ─────────
 
     def _due_rows(self, now_ms: int) -> List[sqlite3.Row]:
-        """到期行：PENDING 立即可发；FAILED/UNKNOWN 到退避点后重新拾取。"""
+        """到期行：PENDING 立即可发；仅明确 FAILED 到退避点后重新拾取。"""
         order = f"CASE kind {_when_priority()} ELSE {len(_PRIORITY)} END"
         return self._conn.execute(
-            f"SELECT * FROM outbox WHERE status IN (?,?,?) AND next_retry_ms<=? "
+            f"SELECT * FROM outbox WHERE status IN (?,?) AND next_retry_ms<=? "
             f"ORDER BY {order}, locked_at_ms",
-            (PENDING, FAILED, UNKNOWN, now_ms)).fetchall()
+            (PENDING, FAILED, now_ms)).fetchall()
 
     def _ttl(self, now_ms: int) -> int:
         return now_ms + self._cfg["delivery"]["event_ttl_seconds"] * 1000
@@ -291,7 +299,7 @@ def _database_total(conn: sqlite3.Connection) -> int:
 class WebhookSingleSender:
     """实时 worker 单次发送适配：aiohttp POST，不内部退避（重试由 Delivery 调度）。
 
-    返回口径：2xx → True；4xx/5xx → False；超时/连接故障 → None（结果未知）。
+    返回口径：明确成功 → True；明确拒绝 → False；超时/矛盾/服务故障 → None（结果未知）。
     webhook URL 取环境变量 FEISHU_WEBHOOK_GRID（与小时出口同渠道，共享限流实测）。
     """
 
@@ -310,17 +318,27 @@ class WebhookSingleSender:
                 await resp.read()
                 if resp.status == 200:
                     return await _feishu_ok(resp)
-                return False
+                return False if 400 <= resp.status < 500 and resp.status != 408 else None
         except (aiohttp.ClientError, asyncio.TimeoutError):
             return None
         finally:
             await session.close()
 
 
-async def _feishu_ok(resp: aiohttp.ClientResponse) -> bool:
-    """飞书 webhook 业务码（StatusCode!=0 视为失败可重试）。"""
+async def _feishu_ok(resp: aiohttp.ClientResponse) -> Optional[bool]:
+    """只有明确一致的整数业务码可以确认结果；其余需人工核验。"""
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("duplicate JSON field")
+        return dict(pairs)
+
     try:
-        data = json.loads(await resp.text())
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return False
-    return data.get("StatusCode", data.get("code", 0)) == 0
+        data = json.loads(await resp.text(), object_pairs_hook=unique)
+    except (ValueError, UnicodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    codes = [data[k] for k in ("StatusCode", "code") if k in data]
+    if not codes or any(type(c) is not int or c != codes[0] for c in codes):
+        return None
+    return codes[0] == 0

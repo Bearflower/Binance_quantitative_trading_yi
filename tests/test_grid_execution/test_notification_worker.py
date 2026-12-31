@@ -91,7 +91,7 @@ async def test_incomplete_pm_facts_block_other_fill_report(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_unknown_delivery_retries_same_trade_without_new_fact(tmp_path):
+async def test_unknown_delivery_is_quarantined_across_restart(tmp_path):
     execution = tmp_path / "execution.sqlite3"
     journal_with_fill(execution)
     trade = {"symbol": "ETHUSDT", "orderId": 101, "id": 501,
@@ -103,8 +103,12 @@ async def test_unknown_delivery_retries_same_trade_without_new_fact(tmp_path):
                                 FakeExchange([trade]), sender)
     now = int(time.time() * 1000)
     assert await worker.run_once(now_ms=now) == 0
-    assert await worker.run_once(now_ms=now + 31_000) == 1
-    assert sender.await_count == 2
+    worker.close()
+    worker = NotificationWorker(execution, tmp_path / "notices.sqlite3",
+                                FakeExchange([trade]), sender)
+    assert await worker.run_once(now_ms=now + 31_000) == 0
+    assert sender.await_count == 1
+    assert worker.notices.execute("SELECT sent_at_ms FROM fact").fetchone()[0] is None
     worker.close()
 
 
@@ -120,7 +124,7 @@ async def test_failed_earlier_report_blocks_newer_report_until_retry(tmp_path):
                "side": "SELL", "qty": "0.01", "price": "2010",
                "realizedPnl": "0.1", "commission": "0.01",
                "commissionAsset": "USDT"}]
-    sender = AsyncMock(side_effect=[None, True, True])
+    sender = AsyncMock(side_effect=[False, True, True])
     worker = NotificationWorker(execution, tmp_path / "notices.sqlite3",
                                 FakeExchange(trades), sender)
     now = int(time.time() * 1000)

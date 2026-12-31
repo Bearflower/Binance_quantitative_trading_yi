@@ -52,6 +52,10 @@ def number(value, label: str) -> Decimal:
     return result
 
 
+# 兼容旧版只判断 next_attempt_ms 的回退路径。人工核实前禁止重发。
+RECEIPT_UNKNOWN = (1 << 63) - 1
+
+
 class NotificationWorker:
     def __init__(self, execution_db, notification_db, exchange, sender):
         execution_db = Path(execution_db).resolve()
@@ -253,6 +257,9 @@ class NotificationWorker:
         totals = None
         facts=None
         for row in pending:
+            if row["next_attempt_ms"] == RECEIPT_UNKNOWN:
+                # 已隔离的未知回执不应饿死后续独立通知。
+                continue
             if row["next_attempt_ms"] > now_ms:
                 break
             if facts is None:
@@ -270,21 +277,31 @@ class NotificationWorker:
                 "SELECT o.role FROM fill f JOIN order_intent o USING(client_order_id) "
                 "WHERE f.exchange_order_id=? AND f.trade_id=?",
                 (fact.order_id, fact.trade_id)).fetchone()
-            outcome = await self.sender(render_report(
+            body = render_report(
                 fact, position, totals, role=intent["role"] if intent else None,
                 recorded_ms=row["trade_time_ms"] or row["created_at_ms"],
-                epoch_status=current["status"], pm=getattr(self.exchange, "pm", True) is not False))
+                epoch_status=current["status"], pm=getattr(self.exchange, "pm", True) is not False)
+            # 先持久化占用再发送。超时、退出或进程崩溃后不能假定未送达。
+            with self.notices:
+                claim = self.notices.execute("""UPDATE fact SET next_attempt_ms=?
+                    WHERE order_id=? AND trade_id=? AND sent_at_ms IS NULL AND next_attempt_ms=?""",
+                    (RECEIPT_UNKNOWN, fact.order_id, fact.trade_id, row["next_attempt_ms"]))
+            if claim.rowcount != 1:
+                continue
+            outcome = await self.sender(body)
             with self.notices:
                 if outcome is True:
-                    self.notices.execute("""UPDATE fact SET sent_at_ms=?
+                    self.notices.execute("""UPDATE fact SET sent_at_ms=?,next_attempt_ms=0
                         WHERE order_id=? AND trade_id=? AND sent_at_ms IS NULL""",
                         (now_ms, fact.order_id, fact.trade_id))
                     delivered += 1
-                else:
+                elif outcome is False:
                     self.notices.execute("""UPDATE fact SET next_attempt_ms=?
                         WHERE order_id=? AND trade_id=? AND sent_at_ms IS NULL""",
                         (now_ms + 30_000, fact.order_id, fact.trade_id))
                     break
+                else:
+                    logger.error("grid notification receipt unknown; manual verification required")
         return delivered
 
 

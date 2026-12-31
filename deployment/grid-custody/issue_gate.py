@@ -19,7 +19,7 @@ import stat
 import subprocess
 import sys
 import time
-import traceback
+
 import urllib.parse
 import urllib.request
 import uuid
@@ -124,6 +124,7 @@ def read_db(db_path, schema_version):
     conn = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=10)
     try:
         conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
         need(conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "数据库完整性校验失败")
         meta = dict(conn.execute("SELECT key, value FROM schema_meta").fetchall())
         need(int(meta["version"]) == schema_version, "数据库 schema 版本不符")
@@ -140,10 +141,18 @@ def read_db(db_path, schema_version):
         cursor = conn.execute("SELECT decision_id FROM execution_cursor WHERE id=1").fetchone()[0]
         epoch = conn.execute(
             "SELECT COUNT(*) FROM grid_epoch WHERE status <> ?", ("CLOSED",)).fetchone()[0]
+        # 与 DecisionStore._pending_rows 使用同一行游标及三条截止屏障。
+        # 冻结清单和 gate 摘要使用 ID 排序，执行器消费顺序仍按 rowid。
+        cursor_row = 0
+        if cursor is not None:
+            item = conn.execute("SELECT rowid FROM decisions WHERE decision_id=?", (cursor,)).fetchone()
+            need(item is not None, "游标指向的决策不存在")
+            cursor_row = item[0]
+        cutoff = max(int(meta.get(k, 0)) for k in (
+            "stop_signal_cutoff_ms", "position_recovery_cutoff_ms", "risk_cycle_unlock_cutoff_ms"))
         pending = [row[0] for row in conn.execute(
-            "SELECT decision_id FROM decisions WHERE created_at_ms > "
-            "(SELECT created_at_ms FROM decisions WHERE decision_id=?) ORDER BY decision_id",
-            (cursor,)).fetchall()]
+            "SELECT decision_id FROM decisions WHERE rowid>? AND calculated_at_ms>? ORDER BY decision_id",
+            (cursor_row, cutoff))]
         tables = ("decisions", "grid_epoch", "order_intent", "fill", "pair",
                   "protection", "engine_state", "execution_cursor", "grid_trailing",
                   "risk_cycle")
@@ -283,7 +292,91 @@ def _docker(*args):
     return completed.returncode
 
 
-# ---------- 主流程 ----------
+VERIFIER_SHA256 = "8152ed9f1370693d265854c544c42c0adb1f1e89c0e3ffe618c1bda676b4741f"
+
+
+def observer_credentials(directory, account):
+    """验证已独立冻结的网格身份及交易所实时权限、UID、经典合约账户别名。"""
+    need(directory == Path("/etc/grid-observer55") and directory.resolve() == directory,
+         "网格只读身份路径不符")
+    verifier = directory / "verify_identity.py"
+    pin = directory / "identity.json"
+    path = directory / "credentials.json"
+    for f in (directory, verifier, pin, path):
+        info = f.lstat()
+        need(info.st_uid == 0 and not info.st_mode & 0o077, "只读身份权限异常")
+        if f != directory:
+            need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "只读身份文件异常")
+    need(hashlib.sha256(verifier.read_bytes()).hexdigest() == VERIFIER_SHA256,
+         "只读身份验证器指纹异常")
+    profile = read_json(pin)
+    cred = read_json(path)
+    verify_binding(profile, cred, account, path)
+    # 已审定的独立程序只执行 GET，并核对交易所 UID、权限与 USDT 账户别名。
+    subprocess.run([sys.executable, "-IB", str(verifier)], check=True, timeout=20,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={})
+    need(read_json(pin) == profile and read_json(path) == cred, "只读身份在核验期间变化")
+    return cred
+
+
+def verify_binding(profile, cred, account, path):
+    need(profile["access"] == "GET_ONLY" and profile["trade"] is False
+         and profile["unlock"] is False and profile["mode"] == "classic"
+         and profile["purpose"] == "grid-account-observer"
+         and profile["credential_file"] == str(path)
+         and profile["key_sha256"] == hashlib.sha256(cred["api_key"].encode()).hexdigest()
+         and profile["account_hash"] == hashlib.sha256(account.encode()).hexdigest(),
+         "网格凭据或账本身份不符")
+
+
+def container_pid(name):
+    raw = subprocess.check_output(["docker", "inspect", "--format", "{{json .State}}", name],
+                                  timeout=3, stderr=subprocess.DEVNULL)
+    state = json.loads(raw)
+    pid = state["Pid"]
+    need(state["Running"] is True and state["Status"] == "running"
+         and type(pid) is int and pid > 1, "容器未运行")
+    return pid
+
+
+def kernel_owner(identity):
+    dev, ino = identity
+    owners = []
+    for line in Path("/proc/locks").read_text().splitlines():
+        cols = line.split()
+        if cols[1:4] != ["FLOCK", "ADVISORY", "WRITE"]:
+            continue
+        major, minor, number = cols[5].split(":")
+        if (int(major, 16), int(minor, 16), int(number)) == (os.major(dev), os.minor(dev), ino):
+            owners.append(int(cols[4]))
+    need(len(owners) == 1, "缺少唯一内核锁持有者")
+    return owners[0]
+
+
+def live_sample(run, gate, lock, holder, watch, now):
+    pid, monitor = container_pid(holder), container_pid(watch)
+    need(pid != monitor, "监视与持锁进程冲突")
+    need(read_json(run / "input" / GATE_JSON) == gate, "gate 变化")
+    beat = read_json(run / "beat" / BEAT_JSON)
+    alarm = read_json(run / "alarm" / ALARM_STATE_JSON)
+    need(beat["session"] == alarm["session"] == gate["session"]
+         and beat["status"] == "LOCKED_ONLY" and alarm["status"] == "CUSTODY_OBSERVED",
+         "会话或状态异常")
+    for proof in (beat, alarm):
+        stamp = proof["updated_at_ms"]
+        need(type(stamp) is int and gate["issued_at_ms"] <= stamp <= now
+             and now - stamp <= 10000, "证据已过期")
+    need(type(beat["seq"]) is int and beat["seq"] > 0 and type(beat["pid"]) is int,
+         "心跳字段异常")
+    proc = Path("/proc") / str(pid)
+    fields = dict(line.split(":", 1) for line in (proc / "status").read_text().splitlines()
+                  if ":" in line)
+    need(int(fields["NSpid"].split()[-1]) == beat["pid"] == 1
+         and int(fields["Uid"].split()[1]) == gate["holder_uid"], "进程身份不符")
+    need(lock_identity(lock) == gate["lock"] == lock_identity(proc / "root/hold/grid_execution.lock")
+         and kernel_owner(gate["lock"]) == pid, "真实锁、映射或内核所有者不符")
+    return pid, monitor, beat["seq"], beat["updated_at_ms"], alarm["updated_at_ms"]
+
 
 def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep):
     """签发 gate 主流程；返回退出码（0 成功，非 0 失败）。"""
@@ -308,7 +401,7 @@ def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep):
         min_snapshot_gap_ms = int(get_env("GRID_CUSTODY_MIN_SNAPSHOT_GAP_MS", "20000"))
         flat_gap_seconds = int(get_env("GRID_CUSTODY_FLAT_GAP_SECONDS", "20"))
         heartbeat_timeout = int(get_env("GRID_CUSTODY_HEARTBEAT_TIMEOUT_SECONDS", "30"))
-        credentials_path = get_env("MAIN_OBSERVER_CREDENTIALS", "/etc/main-observer111/credentials.json")
+        observer = Path(get_env("GRID_OBSERVER_DIR"))
         holder_container = get_env("GRID_CUSTODY_HOLDER_CONTAINER", "grid-custody-122")
         watch_container = get_env("GRID_CUSTODY_WATCH_CONTAINER", "grid-watch-122")
         fapi_base_url = get_env("GRID_CUSTODY_FAPI_BASE_URL", FAPI_BASE_URL_DEFAULT)
@@ -349,7 +442,8 @@ def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep):
         rounds = snapshots_ok(state_dir, pre["stopped_at_ms"], db, min_snapshot_gap_ms)
 
         # 5) 只读空仓核验（两次独立核验，间隔不少于 flat_gap_seconds）
-        cred = read_json(credentials_path)
+        need(fapi_base_url == FAPI_BASE_URL_DEFAULT, "未授权的 API 主机")
+        cred = observer_credentials(observer, db["meta"]["account_identity"])
         api_key = cred["api_key"]
         api_secret = cred["api_secret"]
         flat_rounds = verify_flat_twice(
@@ -361,6 +455,8 @@ def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep):
                 f"普通挂单={detail['open_orders']} 条件单={detail['algo_orders']} "
                 f"权重={detail['weight']} 耗时={detail['elapsed_ms']}ms")
 
+        need(read_db(db_path, schema_version) == db, "取证期间账本漂移")
+        need(lock_identity(lock_path) == pre["lock"] and lock_is_free(lock_path), "取证期间锁漂移")
         # 6) 把两轮空仓证据追加到 snapshots.json（先备份）
         for detail in flat_rounds:
             evidence = f"flat open=0 algo=0 round={detail['round']}"
@@ -380,7 +476,7 @@ def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep):
             cursor=db["cursor"],
             pending=len(db["pending"]),
             queue_digest=hashlib.sha256("\n".join(db["pending"]).encode()).hexdigest(),
-            issued_at_ms=time.time_ns() // 1000000,
+            issued_at_ms=int(clock() * 1000),
             holder_uid=holder_uid,
             schema_version=schema_version,
             db=db_path,
@@ -411,35 +507,108 @@ def main(env=None, docker=_docker, clock=time.time, sleep=time.sleep):
 
         # 10) 超时内校验心跳与告警状态
         deadline = clock() + heartbeat_timeout
-        beat_ok = False
-        alarm_ok = False
-        while clock() < deadline:
-            beat_file = beat_p / BEAT_JSON
-            if beat_file.exists():
-                beat = read_json(beat_file)
-                if beat.get("status") == "LOCKED_ONLY":
-                    beat_ok = True
-            alarm_file = alarm_p / ALARM_STATE_JSON
-            if alarm_file.exists():
-                alarm = read_json(alarm_file)
-                if alarm.get("state") == "CUSTODY_OBSERVED" or alarm.get("status") == "CUSTODY_OBSERVED":
-                    alarm_ok = True
-            if beat_ok and alarm_ok:
+        previous = None
+        for _ in range(heartbeat_timeout + 1):
+            now = clock()
+            if now >= deadline:
                 break
+            try:
+                sample = live_sample(run_p, record, lock_path, holder_container, watch_container,
+                                     int(now * 1000))
+            except (FileNotFoundError, ValueError, OSError, subprocess.SubprocessError, KeyError):
+                previous = None
+            else:
+                if (previous and sample[:2] == previous[:2]
+                        and all(x > y for x, y in zip(sample[2:], previous[2:]))):
+                    need(read_db(db_path, schema_version) == db, "启动期间账本漂移")
+                    need(clock() < deadline, "核验超时")
+                    log("新会话持锁、心跳和告警连续核验通过")
+                    return 0
+                # 心跳与监视器异步刷新，保留第一份样本直到两者都推进。
+                if (previous is None or sample[:2] != previous[:2]
+                        or any(x < y for x, y in zip(sample[2:], previous[2:]))):
+                    previous = sample
             sleep(1)
-        need(beat_ok, f"心跳超时：未在 {heartbeat_timeout}s 内观察到 LOCKED_ONLY")
-        need(alarm_ok, f"告警超时：未在 {heartbeat_timeout}s 内观察到 CUSTODY_OBSERVED")
-
-        log("holder 已启动且心跳/告警校验通过")
-        return 0
-    except Exception as exc:  # noqa: BLE001 - fail-closed：任何异常都转为非零退出
-        log(f"签发失败（fail-closed）：{type(exc).__name__}: {exc}")
-        # 宽捕获必须留 traceback 证据，否则 journal 无法定位失败堆栈
-        log(traceback.format_exc())
+        raise ValueError("新会话心跳、告警或唯一锁持有者未验证")
+    except Exception as exc:
+        # HTTP 异常可能携带签名 URL，不输出请求细节。
+        detail = str(exc) if type(exc) is ValueError else "检查失败"
+        log(f"DENY {type(exc).__name__}: {detail}")
         return 1
+
+
+def prepare_runtime(root, backup):
+    """升级已核对的只读挂载脚本，仅影响下一次冷启动。未知版本拒绝。"""
+    import tempfile
+    patches = {
+        "hold122.py": (
+            "cabcc58219f2aff37182d62148d7fe650f021c624feb5cb381c746e6770065d7",
+            "need(gate['schema_version'] == 5)", "need(gate['schema_version'] == 6)"),
+        "watch122.py": (
+            "5b96cb0ad67639f1fdee97cc86671d6e8d6b17db6c8613e2a7d7034b6c8193ed",
+            "dict(status=reason, updated_at_ms=",
+            "dict(status=reason, session=(gate or {}).get('session'), updated_at_ms="),
+    }
+    def trusted_dir(path):
+        st = path.lstat()
+        need(path.resolve() == path and stat.S_ISDIR(st.st_mode)
+             and st.st_uid == 0 and not st.st_mode & 0o022, "挂载或备份目录不可信")
+
+    trusted_dir(root)
+    changes = []
+    for name, (pin, old, new) in patches.items():
+        f = root / name
+        st = f.lstat()
+        need(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and st.st_nlink == 1
+             and stat.S_IMODE(st.st_mode) == 0o444, "脚本权限异常")
+        raw = f.read_bytes()
+        before = raw.replace(new.encode(), old.encode())
+        need(hashlib.sha256(before).hexdigest() == pin and before.count(old.encode()) == 1,
+             "非预期留守程序版本")
+        desired = before.replace(old.encode(), new.encode())
+        compile(desired, name, "exec")
+        if raw != desired:
+            changes.append((f, raw, desired))
+    backup.mkdir(mode=0o700, exist_ok=True)
+    trusted_dir(backup)
+    for f, raw, desired in changes:
+        dest = backup / f.name
+        if not dest.exists():
+            with dest.open("xb") as out:
+                out.write(raw)
+                out.flush()
+                os.fsync(out.fileno())
+        need(not dest.is_symlink() and dest.read_bytes() == raw, "备份校验失败")
+
+    def put(f, data):
+        with tempfile.NamedTemporaryFile(dir=root, delete=False) as out:
+            out.write(data)
+            os.fchmod(out.fileno(), 0o444)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(out.name, f)
+
+    applied = []
+    try:
+        for f, raw, desired in changes:
+            need(f.read_bytes() == raw, "安装期间文件漂移")
+            put(f, desired)
+            applied.append((f, raw))
+            need(f.read_bytes() == desired, "安装校验失败")
+    except Exception:
+        for f, raw in reversed(applied):
+            put(f, raw)
+        raise
+    return len(applied)
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("strict validation required")
-    raise SystemExit(main())
+    if sys.argv[1:] == ["--prepare-runtime"]:
+        print("grid runtime files updated:", prepare_runtime(
+            Path("/opt/grid-custody122"), Path("/root/grid-custody-v5-backup")))
+    elif sys.argv[1:]:
+        raise SystemExit("invalid arguments")
+    else:
+        raise SystemExit(main())

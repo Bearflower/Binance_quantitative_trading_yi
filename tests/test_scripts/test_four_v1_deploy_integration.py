@@ -120,7 +120,7 @@ def test_deploy_installs_grid_custody_restore_unit_without_starting_it():
     env = (ROOT / 'deployment/systemd/grid-custody-restore.env').read_text(encoding='utf-8')
     for key in ('GRID_CUSTODY_DB_PATH', 'GRID_CUSTODY_STATE_DIR', 'GRID_CUSTODY_RUN_DIR',
                 'GRID_CUSTODY_LOCK_PATH', 'GRID_CUSTODY_HOLDER_UID',
-                'GRID_CUSTODY_SCHEMA_VERSION', 'MAIN_OBSERVER_CREDENTIALS',
+                'GRID_CUSTODY_SCHEMA_VERSION', 'GRID_OBSERVER_DIR',
                 'GRID_CUSTODY_HOLDER_CONTAINER', 'GRID_CUSTODY_WATCH_CONTAINER'):
         assert f'{key}=' in env, key
     assert 'EnvironmentFile=/etc/grid-custody-restore.env' in unit

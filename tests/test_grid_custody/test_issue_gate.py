@@ -37,7 +37,7 @@ def _make_frozen_db(db_path, schema_version=6, *, cursor=10, pending=None,
         CREATE TABLE engine_state (id INTEGER PRIMARY KEY, state TEXT, lock_reason TEXT);
         CREATE TABLE execution_cursor (id INTEGER PRIMARY KEY, decision_id INTEGER);
         CREATE TABLE grid_epoch (status TEXT);
-        CREATE TABLE decisions (decision_id INTEGER PRIMARY KEY, created_at_ms INTEGER);
+        CREATE TABLE decisions (decision_id INTEGER PRIMARY KEY, created_at_ms INTEGER, calculated_at_ms INTEGER DEFAULT 1);
         CREATE TABLE order_intent (id INTEGER);
         CREATE TABLE fill (id INTEGER);
         CREATE TABLE pair (id INTEGER);
@@ -114,6 +114,20 @@ def _make_snapshots(state_dir, rounds=None):
     return path
 
 
+@pytest.fixture
+def simulated_identity(monkeypatch):
+    def fake(directory, account):
+        assert account == "acct-886"
+        return issue_gate.read_json(directory / "creds.json")
+    monkeypatch.setattr(issue_gate, "observer_credentials", fake)
+
+
+@pytest.fixture
+def healthy_samples(simulated_identity, monkeypatch):
+    samples = iter([(101, 102, 1, 1000, 1000), (101, 102, 2, 2000, 2000)])
+    monkeypatch.setattr(issue_gate, "live_sample", lambda *a: next(samples))
+
+
 def _make_env(tmp_path, db_path):
     """构造环境变量字典。"""
     # state 目录可能已被前面的 _make_pre/_make_snapshots 创建，允许已存在
@@ -133,7 +147,7 @@ def _make_env(tmp_path, db_path):
         GRID_CUSTODY_MIN_SNAPSHOT_GAP_MS="20000",
         GRID_CUSTODY_FLAT_GAP_SECONDS="20",
         GRID_CUSTODY_HEARTBEAT_TIMEOUT_SECONDS="30",
-        MAIN_OBSERVER_CREDENTIALS=str(cred_path),
+        GRID_OBSERVER_DIR=str(tmp_path),
         GRID_CUSTODY_HOLDER_CONTAINER="grid-custody-122",
         GRID_CUSTODY_WATCH_CONTAINER="grid-watch-122",
     )
@@ -210,7 +224,7 @@ def test_missing_db_path_env_fails(tmp_path):
     assert code != 0
 
 
-def test_success_path_writes_gate_and_starts_holder(tmp_path):
+def test_success_path_writes_gate_and_starts_holder(tmp_path, healthy_samples):
     """成功路径：签发 gate、启动 holder 与 watch。"""
     code, env, state_dir, lock_path, docker_calls, _ = _run_main(tmp_path)
     assert code == 0
@@ -279,7 +293,7 @@ def test_lock_identity_mismatch_rejected(tmp_path):
     assert code != 0
 
 
-def test_flat_verification_nonzero_rejected(tmp_path):
+def test_flat_verification_nonzero_rejected(tmp_path, simulated_identity):
     """空仓核验发现持仓/挂单/条件单任一非 0 → 拒绝。"""
     db_path = tmp_path / "grid.sqlite3"
     _make_frozen_db(db_path)
@@ -333,7 +347,7 @@ def test_snapshots_backup_and_append(tmp_path):
     assert json.loads(backup.read_text())["rounds"] == original
 
 
-def test_heartbeat_timeout_fails(tmp_path):
+def test_heartbeat_timeout_fails(tmp_path, simulated_identity):
     """心跳/告警超时 → 失败（fail-closed）。"""
     # 成功路径但心跳文件不存在 → 走超时分支
     db_path = tmp_path / "grid.sqlite3"
@@ -357,7 +371,7 @@ def test_heartbeat_timeout_fails(tmp_path):
     assert code != 0
 
 
-def test_missing_credentials_fails(tmp_path):
+def test_missing_credentials_fails(tmp_path, simulated_identity):
     """凭证文件缺失 → 失败。"""
     db_path = tmp_path / "grid.sqlite3"
     _make_frozen_db(db_path)
@@ -366,13 +380,13 @@ def test_missing_credentials_fails(tmp_path):
     _make_pre(state_dir)
     _make_snapshots(state_dir)
     env, _, _, _ = _make_env(tmp_path, db_path)
-    env["MAIN_OBSERVER_CREDENTIALS"] = str(tmp_path / "nonexistent.json")
+    env["GRID_OBSERVER_DIR"] = str(tmp_path / "nonexistent.json")
     with patch.object(os, "geteuid", return_value=0):
         code = issue_gate.main(env=env, docker=lambda *a: 0, clock=lambda: 1000.0, sleep=lambda s: None)
     assert code != 0
 
 
-def test_docker_start_failure_fails(tmp_path):
+def test_docker_start_failure_fails(tmp_path, simulated_identity):
     """docker 启动失败 → 失败。"""
     db_path = tmp_path / "grid.sqlite3"
     _make_frozen_db(db_path)
@@ -601,7 +615,7 @@ def _patch_flat_and_root():
     return patch.object(issue_gate, "verify_flat_twice", return_value=flat_rounds)
 
 
-def test_heartbeat_loop_skipped_when_deadline_already_past(tmp_path):
+def test_heartbeat_loop_skipped_when_deadline_already_past(tmp_path, simulated_identity):
     """心跳轮询前 deadline 已过 → 循环体一次都不执行 → fail-closed。"""
     env = _prepare_gate_env(tmp_path)
     seq = iter([2000.0, 2031.0])
@@ -616,7 +630,7 @@ def test_heartbeat_loop_skipped_when_deadline_already_past(tmp_path):
     assert code != 0
 
 
-def test_heartbeat_and_alarm_with_wrong_states_fail(tmp_path):
+def test_heartbeat_and_alarm_with_wrong_states_fail(tmp_path, simulated_identity):
     """心跳与告警文件存在但状态不匹配 → 持续轮询直至超时失败。"""
     env = _prepare_gate_env(tmp_path)
     run_p = Path(env["GRID_CUSTODY_RUN_DIR"])
@@ -661,7 +675,7 @@ def test_main_block_invokes_main_and_propagates_exit_code():
     source = Path(issue_gate.__file__).read_text()
     code_obj = compile(source, str(issue_gate.__file__), "exec")
     g = {"__name__": "__main__", "__file__": str(issue_gate.__file__)}
-    with patch.dict(os.environ, {}, clear=True):
+    with patch.dict(os.environ, {}, clear=True), patch.object(sys, "argv", [issue_gate.__file__]):
         with pytest.raises(SystemExit) as exc_info:
             exec(code_obj, g)
     assert exc_info.value.code == 1
@@ -705,7 +719,7 @@ def test_read_db_rejects_missing_risk_cycle_table(tmp_path):
             updated_at_ms INTEGER);
         CREATE TABLE execution_cursor (id INTEGER PRIMARY KEY, decision_id INTEGER);
         CREATE TABLE grid_epoch (status TEXT);
-        CREATE TABLE decisions (decision_id TEXT PRIMARY KEY, created_at_ms INTEGER);
+        CREATE TABLE decisions (decision_id TEXT PRIMARY KEY, created_at_ms INTEGER, calculated_at_ms INTEGER DEFAULT 1);
         CREATE TABLE order_intent (id INTEGER);
         CREATE TABLE fill (id INTEGER);
         CREATE TABLE pair (id INTEGER);
@@ -732,7 +746,7 @@ def test_read_db_rejects_missing_cycle_id_column(tmp_path):
             updated_at_ms INTEGER);
         CREATE TABLE execution_cursor (id INTEGER PRIMARY KEY, decision_id INTEGER);
         CREATE TABLE grid_epoch (status TEXT);
-        CREATE TABLE decisions (decision_id TEXT PRIMARY KEY, created_at_ms INTEGER);
+        CREATE TABLE decisions (decision_id TEXT PRIMARY KEY, created_at_ms INTEGER, calculated_at_ms INTEGER DEFAULT 1);
         CREATE TABLE order_intent (id INTEGER);
         CREATE TABLE fill (id INTEGER);
         CREATE TABLE pair (id INTEGER);
@@ -750,7 +764,7 @@ def test_read_db_rejects_missing_cycle_id_column(tmp_path):
         issue_gate.read_db(str(db_path), 6)
 
 
-def test_v5_frozen_baseline_without_risk_cycle_key_still_passes(tmp_path):
+def test_v5_frozen_baseline_without_risk_cycle_key_still_passes(tmp_path, healthy_samples):
     """v5 冻结基线 stopped.counts 无 risk_cycle 键，live risk_cycle==0 → 通过。
 
     用 _prepare_gate_env 构造环境（pre counts 刻意不含 risk_cycle 键）；预先写好
@@ -771,7 +785,7 @@ def test_v5_frozen_baseline_without_risk_cycle_key_still_passes(tmp_path):
     assert code == 0
 
 
-def test_frozen_baseline_with_risk_cycle_key_then_live_matches_passes(tmp_path):
+def test_frozen_baseline_with_risk_cycle_key_then_live_matches_passes(tmp_path, healthy_samples):
     """冻结基线 stopped.counts 已含 risk_cycle 键（解锁后重新冻结的漂移基线合法场景），
     live risk_cycle 与冻结值一致 → 逐键一致即通过，不再强制 live==0 误报失败。"""
     db_path = tmp_path / "rc-refrozen.sqlite3"
@@ -852,3 +866,79 @@ def test_live_counts_extra_non_risk_cycle_key_rejected(tmp_path):
                         env=env, docker=lambda *a: 0,
                         clock=lambda: 1000.0, sleep=lambda s: None)
     assert code != 0
+
+
+def test_cursor_same_millisecond_and_all_cutoffs(tmp_path):
+    db = tmp_path / "journal"
+    _make_frozen_db(db, pending=[11, 12, 13])
+    with sqlite3.connect(db) as c:
+        c.execute("UPDATE decisions SET created_at_ms=1004, calculated_at_ms=decision_id")
+        c.commit()
+        assert issue_gate.read_db(db, 6)["pending"] == [11, 12, 13]
+        for key in ("position_recovery_cutoff_ms", "stop_signal_cutoff_ms", "risk_cycle_unlock_cutoff_ms"):
+            c.execute("DELETE FROM schema_meta WHERE key LIKE '%cutoff_ms'")
+            c.execute("INSERT INTO schema_meta VALUES(?, '12')", (key,))
+            c.commit()
+            assert issue_gate.read_db(db, 6)["pending"] == [13]
+        c.execute("UPDATE execution_cursor SET decision_id=99")
+        c.commit()
+        with pytest.raises(ValueError, match="游标"):
+            issue_gate.read_db(db, 6)
+
+
+def test_observer_pin_is_not_interchangeable(tmp_path):
+    path = tmp_path / "cred"
+    pin = dict(access="GET_ONLY", trade=False, unlock=False, mode="classic",
+               purpose="grid-account-observer", credential_file=str(path),
+               key_sha256=hashlib.sha256(b"grid").hexdigest(),
+               account_hash=hashlib.sha256(b"ledger").hexdigest())
+    issue_gate.verify_binding(pin, {"api_key":"grid"}, "ledger", path)
+    for key, account, field in (("other","ledger",{}), ("grid","main",{}),
+                                ("grid","ledger",{"trade": True}), ("grid","ledger",{"unlock": True})):
+        with pytest.raises(ValueError):
+            issue_gate.verify_binding(dict(pin, **field), {"api_key":key}, account, path)
+
+
+@pytest.mark.parametrize("fault", ["session", "expired", "unlocked", "wrong_pid", "wrong_inode",
+                                    "missing_alarm_session", "pid_float", "normal"])
+def test_live_proof_requires_same_session_and_kernel_holder(tmp_path, monkeypatch, fault):
+    gate = dict(lock=[1,2], issued_at_ms=20000, holder_uid=886, session="new")
+    beat = dict(session="new", status="LOCKED_ONLY", updated_at_ms=21000, seq=2, pid=1)
+    alarm = dict(session="new", status="CUSTODY_OBSERVED", updated_at_ms=21000)
+    if fault == "session":
+        beat["session"] = "old"
+    if fault == "expired":
+        alarm["updated_at_ms"] = 100
+    if fault == "missing_alarm_session":
+        del alarm["session"]
+    if fault == "pid_float":
+        beat["pid"] = 1.0
+    for rel, item in [("input/gate.json",gate), ("beat/beat.json",beat), ("alarm/state.json",alarm)]:
+        (tmp_path/rel).parent.mkdir()
+        (tmp_path/rel).write_text(json.dumps(item))
+    monkeypatch.setattr(issue_gate,"container_pid",lambda n: 101 if n == "holder" else 102)
+    monkeypatch.setattr(issue_gate,"kernel_owner",lambda ident: {"unlocked":0,"wrong_pid":100}.get(fault,101))
+    monkeypatch.setattr(issue_gate,"lock_identity",lambda p: [1,3] if fault=="wrong_inode" else [1,2])
+    with patch.object(Path,"read_text",return_value="NSpid: 101 1\nUid: 886 886 886 886"):
+        args = (tmp_path,gate,tmp_path/"lock","holder","watch",22000)
+        if fault=="normal":
+            assert issue_gate.live_sample(*args)==(101,102,2,21000,21000)
+        else:
+            with pytest.raises((ValueError, KeyError)):
+                issue_gate.live_sample(*args)
+
+
+def test_unchanged_proof_cannot_pass_start(tmp_path, simulated_identity):
+    env = _prepare_gate_env(tmp_path)
+    with _patch_flat_and_root(), patch.object(os,"geteuid",return_value=0), \
+         patch.object(os,"chown"), patch.object(issue_gate,"live_sample",return_value=(1,2,1,1,1)) as sample:
+        assert issue_gate.main(env=env,docker=lambda *a:0,sleep=lambda t:None)==1
+        assert sample.call_count > 1
+
+
+def test_independent_heartbeat_and_monitor_ticks(tmp_path, simulated_identity):
+    env = _prepare_gate_env(tmp_path)
+    samples = [(1, 2, 1, 1, 1), (1, 2, 2, 2, 1), (1, 2, 2, 2, 2)]
+    with _patch_flat_and_root(), patch.object(os, "geteuid", return_value=0), \
+         patch.object(os, "chown"), patch.object(issue_gate, "live_sample", side_effect=samples):
+        assert issue_gate.main(env=env, docker=lambda *a: 0, sleep=lambda t: None) == 0

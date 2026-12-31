@@ -1072,6 +1072,10 @@ install_grid_custody_restore() {
   test -x deployment/grid-custody/restore-custody.sh
   python3 -m py_compile deployment/grid-custody/issue_gate.py
   sh -n deployment/grid-custody/restore-custody.sh
+  test -r /etc/grid-observer55/identity.json
+  test -r /etc/grid-observer55/credentials.json
+  test -r /etc/grid-observer55/verify_identity.py
+  python3 -IB deployment/grid-custody/issue_gate.py --prepare-runtime
   install -m 0600 "$env_src" /etc/grid-custody-restore.env
   install -m 0644 "$unit_src" /etc/systemd/system/grid-custody-restore.service
   python3 - <<'PY_GRID_ENV'
@@ -1087,7 +1091,7 @@ for line in Path('/etc/grid-custody-restore.env').read_text().splitlines():
 need = ['GRID_CUSTODY_DB_PATH', 'GRID_CUSTODY_STATE_DIR', 'GRID_CUSTODY_RUN_DIR',
         'GRID_CUSTODY_LOCK_PATH', 'GRID_CUSTODY_HOLDER_UID', 'GRID_CUSTODY_SCHEMA_VERSION',
         'GRID_CUSTODY_MIN_SNAPSHOT_GAP_MS', 'GRID_CUSTODY_FLAT_GAP_SECONDS',
-        'GRID_CUSTODY_HEARTBEAT_TIMEOUT_SECONDS', 'MAIN_OBSERVER_CREDENTIALS',
+        'GRID_CUSTODY_HEARTBEAT_TIMEOUT_SECONDS', 'GRID_OBSERVER_DIR',
         'GRID_CUSTODY_HOLDER_CONTAINER', 'GRID_CUSTODY_WATCH_CONTAINER',
         'GRID_CUSTODY_FAPI_BASE_URL', 'PYTHON']
 missing = [key for key in need if not env.get(key)]
@@ -1095,7 +1099,7 @@ if missing:
     raise SystemExit('grid restore env missing: ' + ','.join(missing))
 if env['GRID_CUSTODY_DB_PATH'] != pre.get('db'):
     raise SystemExit('grid restore db path drift: ' + str(pre.get('db')))
-for key in ('GRID_CUSTODY_DB_PATH', 'GRID_CUSTODY_LOCK_PATH', 'MAIN_OBSERVER_CREDENTIALS'):
+for key in ('GRID_CUSTODY_DB_PATH', 'GRID_CUSTODY_LOCK_PATH'):
     if not Path(env[key]).is_file():
         raise SystemExit('grid restore missing file: ' + key)
 if not Path(env['GRID_CUSTODY_STATE_DIR']).is_dir():

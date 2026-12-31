@@ -193,11 +193,11 @@ async def test_pump_unknown_outcome(conn, cfg):
     due = 1000 + int(cfg["delivery"]["retry_initial_seconds"] * 1000)
     # 未到点不拾取
     assert await delivery.pump(sender, due - 1) == 0
-    # 到点重新拾取，渠道仍未知
+    # 到点后未知回执仍需人工核实
     sender2 = _track_sender([None])
-    assert await delivery.pump(sender2, due) == 1
+    assert await Delivery(conn, cfg).pump(sender2, due) == 0
     row = conn.execute("SELECT * FROM outbox").fetchone()
-    assert row["status"] == UNKNOWN and row["retry_count"] == 2
+    assert row["status"] == UNKNOWN and row["retry_count"] == 1
 
 
 async def test_pump_condition_false_cancels(conn, cfg):
@@ -423,7 +423,7 @@ async def test_sender_non_200(monkeypatch):
     monkeypatch.setenv("FEISHU_WEBHOOK_GRID", "https://x/hook")
     _patch_session(monkeypatch, FakePostSession(
         response=FakeResponse(500, {})))
-    assert await WebhookSingleSender()("text") is False
+    assert await WebhookSingleSender()("text") is None
 
 
 async def test_sender_client_error_unknown(monkeypatch):
@@ -455,7 +455,7 @@ async def test_sender_bad_json_body(monkeypatch):
 
     _patch_session(monkeypatch, FakePostSession(
         response=BadTextResponse(200, {})))
-    assert await WebhookSingleSender()("text") is False
+    assert await WebhookSingleSender()("text") is None
 
 @pytest.mark.parametrize('research', [False, True])
 def test_event_and_outbox_rollback_together(conn, cfg, research):
@@ -498,3 +498,10 @@ async def test_g_restart_missing_advice_preserves_latch(conn, cfg):
     sender = _track_sender([True])
     assert await delivery.pump(sender, 1100, condition_holds=svc._condition_holds) == 1
     assert sender.texts == ['fact']
+
+@pytest.mark.parametrize("response", [{}, {"StatusCode":0,"code":1}, {"code":False},
+                                     {"code":"0"}, {"code":0.0}, [], {"code":None}])
+async def test_receipt_unknown(monkeypatch, response):
+    monkeypatch.setenv("FEISHU_WEBHOOK_GRID", "https://x/hook")
+    _patch_session(monkeypatch, FakePostSession(response=FakeResponse(200, response)))
+    assert await WebhookSingleSender()("text") is None
