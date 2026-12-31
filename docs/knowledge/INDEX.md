@@ -1,5 +1,7 @@
 # Binance_quantitative_trading 知识库索引
 
+2026-12-31 增量补充（网格回撤锁风险周期解锁）：新增[问题条目](issues/Binance_quantitative_trading-20261231-grid-drawdown-lock-no-recovery-path.md)（`risk: drawdown_usdt` 锁事实上无恢复路径：`_waiting_for_operator` 挡住 `stream_task` 使 `stream.ready` 永不成立 + 全表历史峰值只增不减致人工解锁下一轮再锁；现场峰值 `303.35221400`、权益 `273.28803709`、回撤 `30.064` 越过 30 USDT）与[决策条目](decisions/Binance_quantitative_trading-20261231-grid-risk-cycle-auto-unlock.md)（schema 6 `risk_cycle`：峰值口径周期化 + 仅纯回撤锁受限自动解锁 + 日基线不重置 + cutoff 只放行触发信号），并新增[当日变更](changelog/2026-12-31.md)、同步更新[执行器部署口径](../deployment/grid-order-executor.md)（自动运行门禁改写、风险周期、schema 5→6 迁移与回滚）与 `.env.example` 的 `GRID_AUTO_UNLOCK_RISK_CYCLE`；对 [2026-12-05 显式 USDT 风险限额](issues/2026-12-05-grid-explicit-usdt-risk-limits.md) 文末追加「后续演进（2026-12-31）」指针（仅追加，不改原文）。本机 `tests/test_grid_execution` **740 passed / 1 skipped**（新增/补充 47 个用例）；**已实现、未部署、未迁移生产库、未 push**。条目统计按本次实际新增 +1 问题 / +1 决策 / +1 变更日志，并按目录实数重算。
+
 2026-12-15 08:30　[采样预算、查询索引与真实恢复验证](../reports/2026-12-15-preflight.md)。备份恢复通过，未发布四策略。
 
 2026-12-14 21:30　[晚间上线复核](../reports/2026-12-14-evening-readiness.md)。归因超时仍出现，候选重新打包，暂缓发布。
@@ -76,7 +78,7 @@
 2026-11-28 09:24 增量盘点：上述清单两表 14 行去重／拆分后为 [12 项独立待办](../reports/binance-open-items-progress-2026-11-28.md)。现场只读复核已纠正网格、新币、AI、年度看板和磁盘的旧时点表述；未将自然周期或缺失原始历史标为完成。
 2026-11-28 缩量试跑归档补充：新增逐信号与权益证据决策、HRS 旧影子队列覆盖正式信号问题各一条。后续状态见[统一接手清单](../reports/binance-open-items-handoff-2026-11-28.md)。本轮核验新增条目与来源。
 2026-11-28 本对话知识筛选：补入 1 条历史导出口径 issue 与 1 条人工归属证据分层 decision；只核对已存档报告和代码，不重跑生产查询或全库巡检。
-条目统计: 问题 88 / 决策 26 / 变更日志累计 18（2026-12-10 按 `docs/knowledge/` 目录实数重算；2026-12-10 HRS 入场协议主机重启 rearm 按实际新增 +1 问题 / +1 决策 / +1 变更日志；本轮 2026-12-09 HRS 入场协议快照内存修复按实际新增 +1 问题 / +1 决策；同日 HRS 历史读取预算告警治理 +1 问题 / +1 决策；此前并发会话已计入 2026-12-09 部署跟踪 +1 问题、AI Tuner 告警噪音 +1 问题 / +1 决策；另有收入归属定时器门控决策 +1 决策；本轮变更日志新增 `2026-12-10.md`）
+条目统计: 问题 89 / 决策 33 / 变更日志累计 23（2026-12-31 按 `docs/knowledge/` 目录实数重算：登记本轮 +1 问题 / +1 决策 / +1 变更日志后 issues 89、decisions 33、changelog 23；登记前目录实数为 88 / 32 / 22，此前该行记录的 88 / 26 / 18 与目录实数不符，本次以实数更正，历史增量口径仍见下方说明）
 
 ## 历史巡检状态汇总（原增量口径，非当前全库状态）
 | 状态   | 数量 | 判定规则              |
@@ -102,6 +104,7 @@
 ## 问题模式库
 | ID | 标题 | 标签 | 日期 | 状态 |
 |----|------|------|------|------|
+| [Binance_quantitative_trading-20261231-grid-drawdown-lock-no-recovery-path](./issues/Binance_quantitative_trading-20261231-grid-drawdown-lock-no-recovery-path.md) | 网格回撤锁进入无恢复路径：等待分支挡住用户流 + 全表历史峰值永久锁死 | bug,grid,回撤锁,risk_cycle,用户流,历史峰值,fail-closed,schema迁移 | 2026-12-31 | 已实现（本机 740 passed / 1 skipped），未部署、未 push |
 | [Binance_quantitative_trading-20261210-hrs-entry-protocol-host-reboot-permanent-block](./issues/Binance_quantitative_trading-20261210-hrs-entry-protocol-host-reboot-permanent-block.md) | 主机重启致 host_boot_id/daemon_epoch 失效，HRS 入场协议永久 BLOCKED_DATA | bug,HRS,入场协议,fail-closed,主机重启,rearm,证书 | 2026-12-10 | 已实现（154 passed），未部署、未 push |
 | [Binance_quantitative_trading-20261209-hrs-entry-snapshot-jsonb-agg-oom](./issues/Binance_quantitative_trading-20261209-hrs-entry-snapshot-jsonb-agg-oom.md) | HRS 入场协议快照用 jsonb_agg 无界物化整表致 postgres 被 oom-killer 击杀 | bug,HRS,入场协议,PostgreSQL,内存,OOM,jsonb_agg,COPY | 2026-12-09 | 已实现（267 passed + PG16 端到端），未部署 |
 | [Binance_quantitative_trading-20261209-hrs-history-budget-alert-governance](./issues/Binance_quantitative_trading-20261209-hrs-history-budget-alert-governance.md) | HRS 权益刷新每轮全量重读历史触发 IP 权重限流与本地预算 -1003 告警噪声（A/B/C 治理） | HRS,历史读取预算,IP限流,-1003,覆盖证明,重签 | 2026-12-09 | 已实现（84 passed / 75 skipped），未部署 |
@@ -168,6 +171,7 @@
 ## 决策记录
 | ID | 标题 | 日期 | 状态 | 替代入口 |
 |----|------|------|------|----------|
+| [Binance_quantitative_trading-20261231-grid-risk-cycle-auto-unlock](./decisions/Binance_quantitative_trading-20261231-grid-risk-cycle-auto-unlock.md) | 网格回撤锁改为风险周期解锁：仅纯 drawdown 锁自动开新周期（schema 6 `risk_cycle`），峰值口径周期化、日基线不重置、cutoff 只放行触发信号 | 2026-12-31 | 已采纳（已实现 740 passed / 1 skipped，未部署） | — |
 | [Binance_quantitative_trading-20261210-hrs-entry-protocol-rearm-four-layer-defense](./decisions/Binance_quantitative_trading-20261210-hrs-entry-protocol-rearm-four-layer-defense.md) | HRS 入场协议 rearm 采用「显式授权 + 审计证据 + 链自洽 + 其余证明不放松」四层防线（第五层受控删除证据已扩展为 successor + publisher + DB 触发器三层一致） | 2026-12-10 | 已采纳（已实现 154 passed，未部署） | — |
 | [Binance_quantitative_trading-20261209-copy-stream-snapshot-csv-format](./decisions/Binance_quantitative_trading-20261209-copy-stream-snapshot-csv-format.md) | HRS 快照改用 fence 外单语句 COPY 流式：CSV 防二次转义 + UNION ALL 分支加括号 | 2026-12-09 | 已采纳（已实现，未部署） | — |
 | [Binance_quantitative_trading-20261209-income-attribution-timer-binding-release-gate](./decisions/Binance_quantitative_trading-20261209-income-attribution-timer-binding-release-gate.md) | 收益归属定时器的镜像绑定与切换期审计交由专用 income-attribution 发布，日常 full 不再重放 | 2026-12-09 | 已采纳并上线验证 | — |
@@ -202,6 +206,7 @@
 
 | 日期 | 变更数 | 摘要 |
 |------|--------|------|
+| 2026-12-31 | 1 | [grid_risk_cycle_unlock_2026-12-31] 网格回撤锁（`risk: drawdown_usdt`）获得受限恢复路径：账本升 schema 6（`risk_cycle` 表 + `equity_checkpoint.cycle_id`），峰值口径由全表历史峰值（`303.35221400`）改为当前周期峰值（新周期 `initial_peak=max(当前权益, 当日基线)`），旧周期证据只归档只读；`_waiting_for_operator` 放行纯回撤锁以启动 `stream_task`；新增原子原语 `unlock_risk_cycle`（归档 → 置 `FLAT` → 写 `risk_cycle_unlock_cutoff_ms` → 写审计，失败整笔回滚）与 `_maybe_auto_unlock_risk_cycle`（无 active epoch / 无挂单保护 / 旧轮次 CLOSED / 流就绪 / 读恢复 drain / 对账摘要与账户身份一致 / 锁后新鲜可执行且可行的信号 + K 线新鲜 / 日亏 < 15 USDT）。`GRID_AUTO_UNLOCK_RISK_CYCLE` 默认 `true`、`false` 为 kill switch、非法值启动报错；日亏基线不重置、83 条历史决策不重放、解锁成功发飞书通知且通知失败不回滚。本机 **740 passed / 1 skipped**（新增/补充 47 个用例）；**未部署、未迁移生产库、未 push**。详见[当日变更](./changelog/2026-12-31.md)。 |
 | 2026-12-10 | 1 | [hrs_rearm_host_reboot_2026-12-10] HRS 入场协议主机重启 rearm 实现：successor 三分支 + 显式授权 + `rearm` 证据参与 `profile_hash`；publisher 共享 `validate_rearm_args` + `_check_rearm_consistency` 六层自洽；successor 受控删除证据（`--rearm-accept-deleted` + `container_absent` 仅认 `no such object`/`no such container` + `deleted_predecessors`）；第二批扩展为 successor + publisher（`_deleted_predecessors` + `_observe` 两条放行路径）+ DB 触发器（新增迁移，前驱无 `stopped` 三条件放行）三层一致，HRS 自动 claim generation 27 无需重启；更正上线序列（先应用 migration → `restart=no` → 停旧容器 → 等 `stopped` → `--force-recreate` 新容器 → 跑 successor → 观察）；本机 **154 passed**（DB 触发器测试需 `ENTRY_PROTOCOL_TEST_DSN` 本地不可执行），**未部署、未 push**，服务器现场值待确认。详见[当日变更](./changelog/2026-12-10.md)。 |
 | 2026-11-27 | 1 | XAU 版本身份修复与受限发布审计包固化；见[当日变更](./changelog/2026-11-27.md)。 |
 | 2026-11-03 | 1 | [aggr_legacy_recovery_2026-11-03] SOL 部分盈亏归属漏仓修复、CI Run #148 部署验收；SOL/XRP 提前减仓归零，残余交易所和数据库条件单清零。新仓自然重启恢复待观察。详见[当日变更](./changelog/2026-11-03.md)。 |
@@ -222,6 +227,10 @@
 本项尚未整体归档：PM 原始期末权益与完整历史 NAV 仍缺；12 月 1 日 AI 月度自然运行待验收。生产容量与发布状态按当日续报更新。见[收口复查报告](../reports/classic-cutover-closure-audit-2026-11-28.md)。以上 31 项复查统计未包含此任务总览。
 
 ## 待复查清单
+- [ ] 2026-12-31 新增 1 issue + 1 decision（`grid-drawdown-lock-no-recovery-path`、`grid-risk-cycle-auto-unlock`）「审查」字段**待复核**（沉淀时默认「待审查」，需下次放下时核对来源与表述后再转「已审查」，与状态维度相互独立）；两条目对应 `strategies/grid/execution/{main,store,risk_tracker,risk,position_recovery}.py` + `docker-compose.yml` + `.env.example`，**已实现、未部署、未迁移生产库、未 push**；`tests/test_grid_execution` 本机 740 passed / 1 skipped 为文档侧实测（2026-12-31），新增/补充 47 个用例。
+- [ ] 2026-12-31 网格 schema 5→6 迁移**尚未在生产执行**：上线时须先备份 SQLite（含 `-wal`/`-shm`）→ 由部署脚本 step 3.5 在 `up -d` 前跑 `python -m strategies.grid.execution.store --db-path /app/data/grid_execution.sqlite3` → 核对 `schema_meta.version='6'`、既有 checkpoint/cursor 未变、`engine_state` 仍 `LOCKED`；`grid-strategy`（信号生产者复用 `DecisionStore`）与 `grid-executor` 必须同镜像同批，旧镜像只接受 v5、新镜像只接受 v6，混版启动即失败；回滚旧镜像会把峰值压回 `303.35221400` 并立即再锁。
+- [ ] 2026-12-31 网格自动解锁的**生产行为待验证**（当前无样本）：需真实 `risk: drawdown_usdt` 锁 + 锁后新鲜可执行信号 + `grid_lock_origin.reason` 同名 + 空仓与逐笔对账一致等条件同时成立才可能触发一次；触发后须核对 `risk_cycle` 行、`grid_risk_cycle_unlock:<cycle_id>` 审计、`risk_cycle_unlock_cutoff_ms` 与飞书通知四者一致，且当日日亏基线未被重置。
+- [ ] 2026-12-31 可选项（未实施，待评估）：把 grid schema 迁移固化为 CI 部署全量必跑步骤（当前依赖 step 3.5 的新镜像一次性容器路径），以降低「维护禁用态 / 只读挂载」分支下漏跑迁移的风险；与既有 CI diff 判定一致性议题相邻，非本轮必需。
 - [ ] 2026-12-10 新增 1 issue + 1 decision（`hrs-entry-protocol-host-reboot-permanent-block`、`hrs-entry-protocol-rearm-four-layer-defense`）「审查」字段**待复核**（沉淀时默认「待审查」，需下次放下时核对来源与表述后再转「已审查」，与状态维度相互独立）；两条目对应 `scripts/hrs_entry_protocol_successor.py` + `scripts/hrs_entry_protocol_publish.py` + 迁移 `database/postgres/migrations/2026-12-10-hrs-entry-protocol-deleted-predecessor.sql`，**已实现、未部署、未 push**，154 passed 为本机实测（第一批 147 含 14 个删除证据用例；第二批 publisher 4 组；DB 触发器测试需 `ENTRY_PROTOCOL_TEST_DSN` 本地不可执行）；上线前须跑只读 SQL 预检边界链与最新 admission、并先应用 migration 确认 `migration_applied=true`，现场值（`--baseline-path` / `--guard-manifest` / `GIT_SHA` / `slot` / 旧 `container_id`）待确认；`--expected-container-id` / `--expected-slot` 须取 DB 最新 admission 的完整 `container_id` 与 `slot_id`（当前运行容器不属于任何 admission）；**不得用「停→跑→启」序列**（须 `restart=no` + 新建容器）；删除证据须现场核对 Docker 报错措辞含 `no such object`/`no such container`。
 - [ ] 2026-12-09 新增 1 issue + 1 decision（`hrs-entry-snapshot-jsonb-agg-oom`、`copy-stream-snapshot-csv-format`）「审查」字段**待复核**（沉淀时默认「待审查」，需下次放下时核对来源与表述后再转「已审查」，与状态维度相互独立）；两条目对应 `scripts/hrs_entry_protocol_publish.py` + `scripts/hrs_entry_protocol_host.py`，**代码已实现、未部署、未 push**；服务器仍有 15min 止血 drop-in（`/etc/systemd/system/hrs-entry-protocol.timer.d/override.conf`），上线后必须 `systemctl revert hrs-entry-protocol.timer && systemctl daemon-reload` 恢复 30s；267 passed 与 PG16 端到端以工程师复测为准（文档侧未独立重跑）。
 - [ ] 2026-12-09 快照流式修复的遗留 R6（归档未落地）：append-only 归档/保留/分区未做，30s 全量前缀扫描的 CPU/IO 随 events 增长；归档落地前须守护「单次 COPY 扫描时长」阈值（逼近 10s 必须落地 R6），见[HRS 快照 OOM 条目](./issues/Binance_quantitative_trading-20261209-hrs-entry-snapshot-jsonb-agg-oom.md) 与[设计 §4.3/§5.4](../../plans/2026-12-09-hrs-entry-protocol-snapshot-memory-fix-design.md)。

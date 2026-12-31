@@ -23,13 +23,65 @@
 
 生产配置需显式提供 `GRID_SUBACCOUNT_API_KEY`、`GRID_SUBACCOUNT_API_SECRET`、`GRID_MAX_MARGIN_USDT`、`GRID_MAX_NOTIONAL_USDT`、`GRID_MAX_DAILY_LOSS_USDT`、`GRID_MAX_DRAWDOWN_USDT`、`GRID_MAX_OPEN_ORDERS`、`GRID_EXPECTED_LEVERAGE`；所有资金与亏损限额必须是独立确定的正值，不能从策略建议保证金推导。密钥仅经服务器私有环境注入，不写入代码、日志或文档。
 
+`GRID_AUTO_UNLOCK_RISK_CYCLE` 是风险周期自动解锁开关，默认 `true`（见「自动运行门禁」与「风险周期」两节）；只有需要人工接管全部风险锁时才设为 `false`，此时它起 kill switch 作用。取值不是 `true`/`false`（大小写与首尾空白归一后）时执行器启动即报错，不做静默兜底。
+
 `GRID_EXECUTOR_DEPLOY_ENABLED` 保持 `false`，直到资金和限额均确认，且有人值守的小额实盘验收通过。已发布的 `executor.json` 只保存默认关闭的 Compose profile，不创建执行器容器；后续启用须另行受控发布。验收应记录脱敏订单事实，验证 PM `GTX` 挂单、真实成交配对、PM `STOP_MARKET closePosition` 保护、撤单竞争、`BOTH/reduceOnly` 平仓、PM 用户流和 REST 对账、重连后的成交补录。任一写请求结果未知时，按客户端订单号查询，不能直接重发。
 
 ## 自动运行门禁
 
-确认目标镜像与 SQLite schema 版本、子账号身份、账户模式、PM 可用权益、风险硬限额和完整小额验收结果后才可启用自动运行。风险锁定后需人工核实订单、仓位、保护及权益事实，并记录解锁原因；后续震荡信号不会自动解除 `LOCKED`。不得靠删账本、改游标或重启进程绕过锁定。
+确认目标镜像与 SQLite schema 版本（当前 **v6**，见「账本 schema 5→6 迁移与回滚」）、子账号身份、账户模式、PM 可用权益、风险硬限额和完整小额验收结果后才可启用自动运行。风险锁定后需人工核实订单、仓位、保护及权益事实，并记录解锁原因；唯一例外是「纯回撤锁」的风险周期解锁（下一小节），其余风险锁都不会因新的震荡信号自动解除 `LOCKED`。不得靠删账本、改游标或重启进程绕过锁定。
 
 本项目知识库记录过两类直接相关事故：PM `positionRisk` 可能混入其他策略仓位，故账户数据不得直接等同于本策略所有权；V2.5.5 的“张”与 ETH 单位曾造成 100 倍可行性误判，交易数量必须统一按 ETH 和交易所实时过滤器校验。
+
+### 纯回撤锁的自动风险周期解锁（2026-12-31 修订）
+
+只有同时满足下列全部条件，执行器才会自动解锁；任一项不满足即保持 `LOCKED`，不 ack 信号、不推进执行游标、不产生部分写入：
+
+1. **锁身份为纯回撤锁**：`engine_state.state=LOCKED`、`lock_reason` 精确等于 `risk: drawdown_usdt`，且 `schema_meta.grid_lock_origin.reason` 同为 `risk: drawdown_usdt`；`grid_lock_origin` 缺失或读取器不可用一律 **fail-closed**（保持锁定）。
+2. 无 active epoch（`active_epoch_id()` 为空）。
+3. 无普通/反向挂单（`order_intent` 无活动状态行）、无保护单（`protection` 无活动状态行，保护即 PM 条件单）。
+4. 最新轮次存在且状态为 `CLOSED`（空仓且从未开过网格同样保持锁定）。
+5. 用户流就绪（`stream.ready`）；读恢复已结束，且锁定期落盘的读恢复事件被 drain 干净（drain 不彻底则退避重试，不解锁）。
+6. 账本逐笔对账摘要一致（解锁原语内二次比对，期间变化即整体回滚）。
+7. 账户身份与账本绑定一致（与既有技术锁恢复共用 `verify_identity`，不一致按未归属活动中止）。
+8. 风险判定为 `EXIT_LOCKED` 且 `reasons` 恰为 `("drawdown_usdt",)`；日亏严格低于 `GRID_MAX_DAILY_LOSS_USDT`（15 USDT），权益、峰值与当日基线均为有限正值。
+9. 存在锁后**新鲜**的可执行开仓信号：`calculated_at_ms` 严格晚于锁定时刻与既有信号 cutoff，并通过信号可用性校验（状态可开仓、`executable=true`、`feasibility.feasible=true`）与 K 线新鲜度校验。
+10. 原语自带的一致性校验：`engine_state.updated_at_ms` 与锁定时刻一致、触发信号 rowid 严格新于执行游标、恢复时刻严格晚于锁定时刻；`GRID_AUTO_UNLOCK_RISK_CYCLE` 必须为 `true`（缺省即 `true`）。
+
+`daily_usdt`、`account_transfer`、`UNKNOWN_LOCKED`、混合原因锁（多 reason 并列）、operator 锁与技术锁**不进入**自动解锁路径：前几类仍按原语义等待人工核实并记录解锁原因，技术锁仍走既有技术恢复（空仓核对 + 对账摘要 + 原子状态迁移），均不因周期化而放松。此前「后续震荡信号不会自动解除 `LOCKED`」的表述只对上述非回撤锁继续成立。
+
+## 风险周期（risk_cycle，schema 6）
+
+schema 6 起，风险峰值口径由「全表历史峰值」改为「当前风险周期峰值」。这是对**只由回撤触发**的锁提供可恢复路径，不删除证据、不放宽限额。
+
+- 解锁时新建一条 `risk_cycle`：新周期 `initial_peak_equity = max(当前权益, 当日基线)`；读取峰值时只取该周期初始峰值与该周期内 checkpoint 峰值的最大值，并保证不低于当日基线（避免 `peak_below_baseline` 引出 `UNKNOWN_LOCKED` 永久死锁）。
+- 旧周期的峰值、回撤、`lock_reason` 与触发信号**只归档只读**：`risk_cycle` 表只有 INSERT，没有 UPDATE/DELETE；审计另写 `grid_risk_cycle_unlock:<cycle_id>`，含触发决策、锁定/恢复时刻、cutoff、对账摘要与账户身份。
+- 信号屏障：`risk_cycle_unlock_cutoff_ms = max(锁定时刻, 触发信号时间-1, 既有 cutoff)`，`signal_cutoff_ms()` 取 `stop` / `position_recovery` / `risk_cycle_unlock` 三类 cutoff 的最大值。因此只放行本次触发信号，锁定前与锁定期间的旧信号全部被挡住。
+- **当日 15 USDT 日亏基线不重置**：`baseline` 仍按北京时间日从 `equity_checkpoint` 取，新周期只重置峰值口径。
+- 账本中既有 83 条历史决策不重放、不改写；迁移与解锁都不动 `execution_cursor`、不改既有 checkpoint 行。
+- 解锁成功后发飞书通知（新周期 ID、旧峰值、回撤、日亏、触发信号时间、cutoff）；通知失败只记 warning，**不回滚**已提交的解锁。
+- `GRID_AUTO_UNLOCK_RISK_CYCLE` 默认 `true`；设为 `false` 即 kill switch，回到「全部风险锁人工解锁」；非法取值启动报错。
+
+## 账本 schema 5→6 迁移与回滚
+
+部署前先备份 SQLite 库（`.sqlite3` 与 `-wal` / `-shm` 一起备份，或先 checkpoint 再整库复制），确认备份可读后再迁移。
+
+```sh
+python -m strategies.grid.execution.store --db-path /app/data/grid_execution.sqlite3
+```
+
+- 迁移幂等：`CREATE TABLE IF NOT EXISTS risk_cycle`、幂等补 `equity_checkpoint.cycle_id` 列、最后把 `schema_meta.version` 置为 `6`。既有 v5/v6 库可重复执行；其他版本直接 `execution schema version mismatch` 退出。
+- 迁移不改既有 `equity_checkpoint` 行、不推进 `execution_cursor`、不改 `engine_state` 与 `lock_reason`（`LOCKED` 保持 `LOCKED`）。
+- **必须先迁移再启动/升级，且同批进行**：信号生产者（`grid-strategy` 复用 `DecisionStore`）与 `grid-executor` 同一镜像，新镜像只接受 v6、旧镜像只接受 v5，混版会直接启动失败。部署脚本 **step 3.5** 已在 `up -d` 之前用新镜像执行同一条迁移命令（含维护禁用态下一次性容器读写挂载的路径），这是既有 [schema-migrate-before-up](../knowledge/issues/Binance_quantitative_trading-20261009-schema-migrate-before-up.md) 教训的落地口径。
+- 回滚步骤：停执行器 → 备份 v6 库 → 二选一（`UPDATE schema_meta SET value='5' WHERE key='version'`，或直接回滚到迁移前备份）→ 拉起旧镜像。`risk_cycle` 表与 `equity_checkpoint.cycle_id` 列可保留，旧代码忽略即可。
+- 回滚代价：旧代码回到全表历史峰值口径，峰值重新压回历史峰值 `303.35221400`，账户会立刻再次 `LOCKED`（当日 15 USDT 日亏基线同样不重置）。回滚只用于恢复代码，不是解除锁定的手段。
+
+## 2026-12-31 风险周期解锁本地验证
+
+- 新增 `tests/test_grid_execution/test_risk_cycle_unlock.py` 34 项，`test_risk_tracker.py` / `test_store.py` 补充 13 项，合计新增/补充 47 个用例（实现摘要记为 55 项，本机按 `--collect-only` 与实跑核对为 47 项，以实测为准）。
+- 覆盖：v5→v6 迁移（全新库、v5 升级保留历史、幂等、未知版本拒绝）、解锁原语成功与回滚矩阵（状态/原因不符、账户未结清、旧轮次缺失或未闭、坏触发信号、金额/时刻/摘要变化）、cutoff 挡旧信号只放行触发信号、flag 解析与非法值报错、`_waiting_for_operator` 放行纯回撤锁、读恢复事件 drain（含 drain 不彻底）、失败退避节流、读不可用上抛、通知失败不回滚、解锁后技术锁不得二次自动解锁、重启后识别周期并挡掉旧信号、新周期内重新累计回撤。
+- 本机实测 `tests/test_grid_execution`：`740 passed, 1 skipped`（2026-12-31）。
+- 以上仅本地验证：**未部署、未执行生产库迁移、未 push**；不构成上线、实盘或自然周期验收结论。
 
 ## 子账户从 PM 切到经典合约
 

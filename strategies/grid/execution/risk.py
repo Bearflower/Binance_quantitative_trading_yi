@@ -73,6 +73,10 @@ class RiskAssessment:
     daily_loss_usdt: Optional[Decimal] = None
     drawdown_usdt: Optional[Decimal] = None
     next_peak_equity_usdt: Optional[Decimal] = None
+    # v6 新增：正常返回路径填充，供自动解锁风险周期使用；UNKNOWN_LOCKED 分支保持 None。
+    equity_usdt: Optional[Decimal] = None
+    peak_equity_usdt: Optional[Decimal] = None
+    baseline_equity_usdt: Optional[Decimal] = None
 
 
 def assess_risk(evidence: RiskEvidence, limits: RiskLimits) -> RiskAssessment:
@@ -123,4 +127,5 @@ def assess_risk(evidence: RiskEvidence, limits: RiskLimits) -> RiskAssessment:
         reasons.append("drawdown_usdt")
     return RiskAssessment(
         RiskStatus.EXIT_LOCKED if reasons else RiskStatus.ALLOW,
-        tuple(reasons), daily_loss, drawdown, next_peak)
+        tuple(reasons), daily_loss, drawdown, next_peak,
+        equity, peak, baseline)

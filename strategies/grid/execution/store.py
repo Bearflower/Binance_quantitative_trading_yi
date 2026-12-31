@@ -14,9 +14,10 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 from strategies.grid.market_state import MarketState
+from strategies.grid.execution.policy import TRADABLE_STATES
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 POSITION_MISMATCH_LOCK = "position does not match journal fills"
@@ -35,6 +36,17 @@ CLEANUP_LOCKS = frozenset((
     "locked position unavailable", "locked position protection uncertain",
 ))
 
+# 信号 cutoff 屏障 key 集合（stop / 技术锁恢复 / 风险周期解锁三类），
+# 在 _pending_rows 的 SQL 与 signal_cutoff_ms() 之间共用，避免两处硬编码不一致。
+SIGNAL_CUTOFF_KEYS = (
+    "stop_signal_cutoff_ms", "position_recovery_cutoff_ms", "risk_cycle_unlock_cutoff_ms",
+)
+
+
+def _cutoff_key_clause() -> str:
+    """生成 SQL IN(...) 占位子句；常量固定，无注入风险。"""
+    return ",".join("?" for _ in SIGNAL_CUTOFF_KEYS)
+
 
 def _connect(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), timeout=10, isolation_level=None)
@@ -44,6 +56,30 @@ def _connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _ensure_risk_cycle_schema(conn) -> None:
+    """幂等确保 v6 新增结构存在（risk_cycle 表 + equity_checkpoint.cycle_id 列）。
+
+    适用于全新库建表与 v5→v6 升级两条路径；已存在时不产生副作用。
+    """
+    conn.execute("""CREATE TABLE IF NOT EXISTS risk_cycle (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        opened_at_ms INTEGER NOT NULL,
+        initial_peak_equity TEXT NOT NULL,
+        prev_peak_equity TEXT NOT NULL,
+        prev_drawdown_usdt TEXT NOT NULL,
+        prev_lock_reason TEXT NOT NULL,
+        trigger_decision_id TEXT NOT NULL,
+        trigger_calculated_at_ms INTEGER NOT NULL,
+        audit_summary TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS risk_cycle_opened ON risk_cycle(opened_at_ms,id)")
+    # 先判列存在再 ADD COLUMN，保证迁移幂等；现存行的 cycle_id 保持 NULL（继承周期）。
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(equity_checkpoint)").fetchall()}
+    if "cycle_id" not in columns:
+        conn.execute("ALTER TABLE equity_checkpoint ADD COLUMN cycle_id INTEGER")
+
+
 def migrate(path) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -51,11 +87,10 @@ def migrate(path) -> None:
     try:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        row = conn.execute("SELECT value FROM schema_meta WHERE key='version'").fetchone()
-        if row and row[0] != str(SCHEMA_VERSION):
+        version_row = conn.execute("SELECT value FROM schema_meta WHERE key='version'").fetchone()
+        existing = version_row[0] if version_row is not None else None
+        if existing not in (None, "5", str(SCHEMA_VERSION)):
             raise RuntimeError("execution schema version mismatch")
-        conn.execute("INSERT OR IGNORE INTO schema_meta(key,value) VALUES('version',?)",
-                     (str(SCHEMA_VERSION),))
         conn.execute("""CREATE TABLE IF NOT EXISTS decisions (
             decision_id TEXT PRIMARY KEY,
             calculated_at_ms INTEGER NOT NULL,
@@ -137,6 +172,13 @@ def migrate(path) -> None:
             transfer_fingerprint TEXT NOT NULL,
             created_at_ms INTEGER NOT NULL
         )""")
+        # v6 新增结构：risk_cycle 表 + equity_checkpoint.cycle_id 列。
+        # 对 v5 库：在同一事务内升级，不改动既有 equity_checkpoint 行、不推进 cursor、
+        # 不改动 engine_state/lock_reason（LOCKED 保持 LOCKED）。
+        _ensure_risk_cycle_schema(conn)
+        if existing != str(SCHEMA_VERSION):
+            conn.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES('version',?)",
+                         (str(SCHEMA_VERSION),))
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -263,12 +305,14 @@ class DecisionStore:
                 raise RuntimeError("execution cursor has no decision")
             cursor_rowid = current[0]
         # A producer can publish an already calculated signal after stop settlement.
-        sql = """SELECT * FROM decisions WHERE rowid>? AND calculated_at_ms >
+        # cutoff key 集合包含 stop / position_recovery / risk_cycle_unlock 三类屏障，
+        # 确保旧周期锁定前/锁期间的旧信号绝不重放。
+        sql = f"""SELECT * FROM decisions WHERE rowid>? AND calculated_at_ms >
             COALESCE((SELECT MAX(CAST(value AS INTEGER)) FROM schema_meta
-                      WHERE key IN ('stop_signal_cutoff_ms','position_recovery_cutoff_ms')),0) ORDER BY rowid"""
+                      WHERE key IN ({_cutoff_key_clause()})),0) ORDER BY rowid"""
         if limit is not None:
-            return self.conn.execute(sql + " LIMIT ?", (cursor_rowid, limit)).fetchall()
-        return self.conn.execute(sql, (cursor_rowid,)).fetchall()
+            return self.conn.execute(sql + " LIMIT ?", (cursor_rowid, *SIGNAL_CUTOFF_KEYS, limit)).fetchall()
+        return self.conn.execute(sql, (cursor_rowid, *SIGNAL_CUTOFF_KEYS)).fetchall()
 
     def pending_decisions(self) -> list[dict]:
         result = []
@@ -739,15 +783,193 @@ class DecisionStore:
 
     def record_equity_checkpoint(self, day_beijing: str, baseline_equity,
                                  equity, peak_equity, observed_at_ms: int,
-                                 *, verified: bool, transfer_fingerprint: str) -> None:
+                                 *, verified: bool, transfer_fingerprint: str,
+                                 cycle_id: Optional[int] = None) -> None:
         for value in (baseline_equity, equity, peak_equity):
             if Decimal(str(value)) <= 0:
                 raise ValueError("invalid equity checkpoint")
         self.conn.execute("""INSERT INTO equity_checkpoint
             (day_beijing,baseline_equity,baseline_verified,equity,peak_equity,
-             transfer_fingerprint,created_at_ms) VALUES(?,?,?,?,?,?,?)""",
+             transfer_fingerprint,created_at_ms,cycle_id) VALUES(?,?,?,?,?,?,?,?)""",
             (day_beijing, str(baseline_equity), int(verified), str(equity),
-             str(peak_equity), transfer_fingerprint, observed_at_ms))
+             str(peak_equity), transfer_fingerprint, observed_at_ms, cycle_id))
+
+    # ------------------------------------------------------------------
+    # v6 风险周期（risk_cycle）查询与原子解锁原语
+    # ------------------------------------------------------------------
+
+    def current_risk_cycle(self) -> Optional[dict]:
+        """返回最新创建的（id 最大）risk_cycle 字典或 None。
+
+        按 id 而非 opened_at_ms 排序，避免时钟回拨导致取错周期。
+        """
+        row = self.conn.execute(
+            "SELECT * FROM risk_cycle ORDER BY id DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def risk_cycle_peak(self, cycle_id: int) -> Optional[Decimal]:
+        """返回该 cycle 内 equity_checkpoint 最大 peak_equity（Decimal）或 None。
+
+        取原始文本行再转 Decimal，避免 MAX(CAST AS NUMERIC) 浮点精度损失，
+        与 risk_tracker 旧全表峰值查询的精确口径保持一致。
+        """
+        row = self.conn.execute(
+            "SELECT peak_equity FROM equity_checkpoint WHERE cycle_id=? "
+            "ORDER BY CAST(peak_equity AS NUMERIC) DESC LIMIT 1", (cycle_id,)).fetchone()
+        if row is None or row["peak_equity"] is None:
+            return None
+        try:
+            value = Decimal(str(row["peak_equity"]))
+        except (ValueError, ArithmeticError):
+            return None
+        return value if value.is_finite() else None
+
+    def risk_lock_origin(self) -> Optional[dict]:
+        """读取 grid_lock_origin JSON；缺失返回 None。"""
+        row = self.conn.execute(
+            "SELECT value FROM schema_meta WHERE key='grid_lock_origin'").fetchone()
+        if row is None:
+            return None
+        try:
+            origin = json.loads(row[0])
+        except (ValueError, TypeError):
+            return None
+        return origin if isinstance(origin, dict) else None
+
+    def latest_decision(self) -> Optional[dict]:
+        """返回最新 rowid 的决策（解析 payload、_validate、附 decision_id/config_hash）。"""
+        row = self.conn.execute(
+            "SELECT * FROM decisions ORDER BY rowid DESC LIMIT 1").fetchone()
+        if row is None:
+            return None
+        payload = json.loads(row["payload_json"])
+        _validate(payload)
+        payload["decision_id"] = row["decision_id"]
+        payload["config_hash"] = row["config_hash"]
+        return payload
+
+    def signal_cutoff_ms(self) -> int:
+        """返回 schema_meta 中三类 cutoff key 的最大值（缺失按 0 处理）。"""
+        rows = self.conn.execute(
+            f"SELECT CAST(value AS INTEGER) AS v FROM schema_meta "
+            f"WHERE key IN ({_cutoff_key_clause()})", SIGNAL_CUTOFF_KEYS).fetchall()
+        return max((row["v"] for row in rows if row["v"] is not None), default=0)
+
+    def unlock_risk_cycle(self, *, lock_at_ms: int, lock_reason: str,
+                          new_peak_equity, prev_peak_equity, prev_drawdown_usdt,
+                          daily_loss_usdt, trigger_decision_id: str,
+                          trigger_calculated_at_ms: int, audit_summary: str,
+                          recovered_at_ms: int, expected_journal_digest=None) -> int:
+        """原子解锁风险周期：归档旧周期证据 → 新建风险周期 → engine_state 置 FLAT → 写 cutoff 屏障 → 写审计。
+
+        返回新 risk_cycle 的 id；任何校验失败 rollback + raise，不产生部分写入。
+        注意：此原语内部用受控 UPDATE 绕过 set_engine_state 的"LOCKED 需显式解锁"保护；
+        普通路径仍应通过 set_engine_state，不得滥用此原语。
+        """
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            state = self.engine_state()
+            # 校验 1：engine_state 必须处于 LOCKED、lock_reason 精确匹配、updated_at_ms == lock_at_ms。
+            if (state["state"] != "LOCKED"
+                    or state["lock_reason"] != lock_reason
+                    or state["updated_at_ms"] != lock_at_ms):
+                raise RuntimeError("engine state does not match locked risk cycle")
+            # 校验 2：无 active epoch、无普通/条件挂单、无保护、旧轮次已关闭。
+            epoch = self.latest_epoch()
+            if (self.active_epoch_id() is not None
+                    or self.active_orders() or self.active_protections()
+                    or epoch is None or epoch["status"] != "CLOSED"):
+                raise RuntimeError("account is not flat for risk cycle unlock")
+            # 校验 3：触发信号必须存在且 rowid > 当前 cursor rowid，时间严格大于 lock 时刻与既有 cutoff。
+            cursor = self.cursor()
+            cursor_rowid = 0
+            if cursor is not None:
+                cur = self.conn.execute(
+                    "SELECT rowid FROM decisions WHERE decision_id=?", (cursor,)).fetchone()
+                if cur is None:
+                    raise RuntimeError("execution cursor has no decision")
+                cursor_rowid = cur[0]
+            trig = self.conn.execute(
+                "SELECT rowid FROM decisions WHERE decision_id=?", (trigger_decision_id,)).fetchone()
+            if trig is None:
+                raise RuntimeError("trigger decision not found in journal")
+            if trig[0] <= cursor_rowid:
+                raise RuntimeError("trigger decision is not newer than cursor")
+            if trigger_calculated_at_ms <= lock_at_ms:
+                raise RuntimeError("trigger decision is not newer than lock")
+            existing_cutoff = self.signal_cutoff_ms()
+            if trigger_calculated_at_ms <= existing_cutoff:
+                raise RuntimeError("trigger decision is not newer than existing cutoff")
+            # 校验 4：账本逐笔对账一致。
+            if expected_journal_digest is not None:
+                if self.recovery_journal_digest() != expected_journal_digest:
+                    raise RuntimeError("journal digest changed during risk cycle unlock")
+            # 校验 5：new_peak_equity > 0 且为有限 Decimal。
+            new_peak = Decimal(str(new_peak_equity))
+            if not new_peak.is_finite() or new_peak <= 0:
+                raise ValueError("new peak equity must be finite and positive")
+            # 校验 6：旧周期证据入参必须为有限 Decimal 且非负，避免 str(None) 入库。
+            def _nonneg(name, value):
+                try:
+                    parsed = Decimal(str(value))
+                except (ValueError, ArithmeticError):
+                    raise ValueError(f"{name} must be a finite Decimal")
+                if not parsed.is_finite() or parsed < 0:
+                    raise ValueError(f"{name} must be finite and non-negative")
+                return parsed
+            prev_peak = _nonneg("prev_peak_equity", prev_peak_equity)
+            prev_drawdown = _nonneg("prev_drawdown_usdt", prev_drawdown_usdt)
+            daily_loss = _nonneg("daily_loss_usdt", daily_loss_usdt)
+            # 校验 7：恢复时刻必须严格晚于锁定时刻。
+            if recovered_at_ms <= lock_at_ms:
+                raise ValueError("recovered_at_ms must be newer than lock_at_ms")
+            # 校验 8：触发决策必须是可用于开仓的业务信号（非平仓/无效），
+            # 避免原语被误用为用平仓/无效信号解锁。
+            trig_row = self.conn.execute(
+                "SELECT payload_json FROM decisions WHERE decision_id=?", (trigger_decision_id,)).fetchone()
+            trig_payload = json.loads(trig_row[0])
+            if (trig_payload.get("state") not in TRADABLE_STATES
+                    or trig_payload.get("executable") is not True):
+                raise RuntimeError("trigger decision is not a tradable executable signal")
+            feasibility = trig_payload.get("feasibility") or {}
+            if feasibility.get("feasible") is not True:
+                raise RuntimeError("trigger decision is not feasible")
+            # 写入 1：归档旧周期证据（只 INSERT，不 UPDATE/DELETE）。
+            row = self.conn.execute("""INSERT INTO risk_cycle
+                (opened_at_ms,initial_peak_equity,prev_peak_equity,prev_drawdown_usdt,
+                 prev_lock_reason,trigger_decision_id,trigger_calculated_at_ms,
+                 audit_summary,created_at_ms) VALUES(?,?,?,?,?,?,?,?,?)""",
+                (recovered_at_ms, str(new_peak), str(prev_peak_equity),
+                 str(prev_drawdown_usdt), lock_reason, trigger_decision_id,
+                 trigger_calculated_at_ms, audit_summary, recovered_at_ms))
+            cycle_id = row.lastrowid
+            # 写入 2：engine_state 置 FLAT，清 lock_reason（受控 UPDATE，绕过 set_engine_state 保护）。
+            self.conn.execute("""UPDATE engine_state
+                SET state='FLAT',lock_reason=NULL,updated_at_ms=? WHERE id=1""",
+                (recovered_at_ms,))
+            # 写入 3：cutoff = max(锁定时刻, 触发信号 calculated_at_ms - 1, 既有 cutoff)。
+            # 必须 < trigger_calculated_at_ms，以允许触发信号本身通过 _pending_rows 的严格 >。
+            cutoff = max(lock_at_ms, trigger_calculated_at_ms - 1, existing_cutoff)
+            if cutoff >= trigger_calculated_at_ms:
+                raise RuntimeError("computed cutoff must be below trigger time")
+            self.conn.execute("""INSERT OR REPLACE INTO schema_meta(key,value)
+                VALUES('risk_cycle_unlock_cutoff_ms',?)""", (str(cutoff),))
+            # 写入 4：审计记录。
+            audit = dict(cycle_id=cycle_id, prev_peak_equity=str(prev_peak_equity),
+                         prev_drawdown_usdt=str(prev_drawdown_usdt),
+                         daily_loss_usdt=str(daily_loss_usdt), lock_reason=lock_reason,
+                         trigger_decision_id=trigger_decision_id,
+                         trigger_calculated_at_ms=trigger_calculated_at_ms,
+                         lock_at_ms=lock_at_ms, recovered_at_ms=recovered_at_ms,
+                         cutoff=cutoff, journal_digest=expected_journal_digest,
+                         new_cycle_id=cycle_id)
+            self.conn.execute("INSERT INTO schema_meta(key,value) VALUES(?,?)",
+                              (f"grid_risk_cycle_unlock:{cycle_id}", json.dumps(audit)))
+            self.conn.execute("COMMIT")
+            return cycle_id
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            raise
 
 
 class ExecutionLock:

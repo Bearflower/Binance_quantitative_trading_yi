@@ -16,7 +16,6 @@ class RiskTracker:
         self.store = store
         self.exchange = exchange
         self.limits = limits
-        self._historical_peak = None
 
     async def assess(self, now_ms: int) -> RiskAssessment:
         day = beijing_day(now_ms)
@@ -99,18 +98,31 @@ class RiskTracker:
                 verified = bool(checkpoint["baseline_verified"])
                 baseline = Decimal(checkpoint["baseline_equity"])
                 peak = Decimal(checkpoint["peak_equity"])
-            # Historical verified peaks survive Beijing-day rollover and restarts.
-            if self._historical_peak is None:
+            # v6：峰值口径按当前风险周期切分，不再使用全表历史峰值缓存。
+            cycle = self.store.current_risk_cycle()
+            if cycle is not None:
+                # 新周期同日已有旧 checkpoint，其 peak_equity 仍可能是旧历史峰值，
+                # 绝不可用于新周期峰值；只取 cycle.initial_peak 与该 cycle 内 checkpoints 的最大值。
+                cycle_peak = self.store.risk_cycle_peak(cycle["id"])
+                peak = Decimal(cycle["initial_peak_equity"])
+                if cycle_peak is not None:
+                    peak = max(peak, cycle_peak)
+                # P0-1 双保险：新周期 peak 必须 >= 当日 baseline，否则下次 assess_risk
+                # 会返回 UNKNOWN_LOCKED("peak_below_baseline") 导致永久死锁。
+                # baseline 仅在有效 >0 时纳入，避免混入旧 checkpoint/continuity/全表历史峰值。
+                if baseline is not None and baseline.is_finite() and baseline > 0:
+                    peak = max(peak, baseline)
+            else:
+                # 继承首周期/旧库：保持既有口径——checkpoint peak + continuity peak
+                # + 全表 baseline_verified=1 最大 peak_equity。
+                if peak is not None and continuity:
+                    peak = max(peak, Decimal(continuity["peak"]))
                 historical_peak = self.store.conn.execute(
                     "SELECT peak_equity FROM equity_checkpoint WHERE baseline_verified=1 "
                     "ORDER BY CAST(peak_equity AS NUMERIC) DESC LIMIT 1"
                 ).fetchone()
-                if historical_peak is not None:
-                    self._historical_peak = Decimal(historical_peak[0])
-            if peak is not None and self._historical_peak is not None:
-                peak = max(peak, self._historical_peak)
-            if peak is not None and continuity:
-                peak = max(peak, Decimal(continuity["peak"]))
+                if peak is not None and historical_peak is not None:
+                    peak = max(peak, Decimal(historical_peak[0]))
             evidence = RiskEvidence(
                 observed_at_ms=now_ms, baseline_day=day,
                 baseline_equity_usdt=baseline, peak_equity_usdt=peak,
@@ -120,10 +132,13 @@ class RiskTracker:
             )
             result = assess_risk(evidence, self.limits)
             if result.status != RiskStatus.UNKNOWN_LOCKED:
+                # 当日 baseline 仍按北京时间日从 equity_checkpoint 取，不因新周期重置放宽；
+                # 新周期只把峰值口径重置为当前权益。cycle_id 随当前周期写入。
                 self.store.record_equity_checkpoint(
                     day, baseline, equity, result.next_peak_equity_usdt,
-                    now_ms, verified=True, transfer_fingerprint=(continuity["manifest_sha256"] if continuity and day == continuity["day"] else "none"))
-                self._historical_peak = result.next_peak_equity_usdt
+                    now_ms, verified=True,
+                    transfer_fingerprint=(continuity["manifest_sha256"] if continuity and day == continuity["day"] else "none"),
+                    cycle_id=(cycle["id"] if cycle is not None else None))
                 tap.grid_point(self.store,self.exchange,self.limits,evidence,result)
             return result
         except ExchangeReadUnavailable:

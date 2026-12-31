@@ -91,6 +91,20 @@ class PositionLockRecovery:
                    and Decimal(fill["quantity"]) == event.quantity and Decimal(fill["price"]) == event.price
                    for fill in self.store.fills(event.client_order_id))
 
+    async def verify_identity(self) -> str:
+        """核对当前交易所账本身份与 schema_meta.account_identity 绑定一致。
+
+        返回 origin_identity；缺失绑定或不一致抛 UnownedRecoveryActivity。
+        供 check（技术锁恢复）与 _maybe_auto_unlock_risk_cycle（风险周期解锁）共用，
+        避免两处重复同一段身份比对逻辑。
+        """
+        origin_identity = await self.exchange.journal_identity()
+        binding = self.store.conn.execute(
+            "SELECT value FROM schema_meta WHERE key='account_identity'").fetchone()
+        if binding is None or binding[0] != origin_identity:
+            raise UnownedRecoveryActivity("account identity differs during grid recovery")
+        return origin_identity
+
     async def check(self, state, risk, stream, now_ms):
         if not self.can_recover(state) or not stream.ready or risk.status != RiskStatus.ALLOW:
             self._first = None
@@ -112,11 +126,7 @@ class PositionLockRecovery:
             if not stream.ready:
                 self._first = None
                 return
-            origin_identity = await self.exchange.journal_identity()
-            binding = self.store.conn.execute(
-                "SELECT value FROM schema_meta WHERE key='account_identity'").fetchone()
-            if binding is None or binding[0] != origin_identity:
-                raise UnownedRecoveryActivity("account identity differs during grid recovery")
+            origin_identity = await self.verify_identity()
             if state["lock_reason"] in SETTLED_TECHNICAL_LOCKS:
                 await self._verify_terminal_protections(epoch)
             journal_digest = self.store.recovery_journal_digest()

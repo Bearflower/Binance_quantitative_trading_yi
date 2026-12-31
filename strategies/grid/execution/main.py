@@ -27,9 +27,9 @@ from .quota_wait import QuotaWait
 from .exposure import projected_exposure, validate_exposure
 from .fills import FillCoordinator, TradeUpdate
 from .planner import HardLimits, PlanLimitExceeded, build_plan
-from .policy import EXIT_STATES, TRADABLE_STATES
-from .position_recovery import PositionLockRecovery
-from .risk import RiskLimits, RiskStatus
+from .policy import EXIT_STATES, TRADABLE_STATES, grid_signal_usable, grid_candles_current
+from .position_recovery import PositionLockRecovery, RecoveryEvidenceError, UnownedRecoveryActivity
+from .risk import RiskAssessment, RiskLimits, RiskStatus
 from .risk_tracker import RiskTracker
 from .store import DecisionStore, ExecutionLock
 from .signal_receipt import SignalReceiptWriter
@@ -41,6 +41,8 @@ from strategies.grid.realtime.delivery import WebhookSingleSender
 logger = logging.getLogger(__name__)
 LOCK_ALERT_REPEAT_SECONDS = 24 * 60 * 60
 QUIET_ACCOUNT_CHECK_SECONDS = 30
+# 风险周期自动解锁失败后的内存节流秒数，避免每 5 秒重复调用 trade_history/order_history。
+UNLOCK_RETRY_SECONDS = 30
 
 
 class ExecutorService:
@@ -63,6 +65,12 @@ class ExecutorService:
             from .trailing import TrailingController
             self.engine.trailing = TrailingController(self.engine)
         self.trailing = self.engine.trailing
+        # 纯回撤风险周期自动解锁开关：默认 true（部署即生效），保留 false kill switch。
+        auto_unlock = env.get('GRID_AUTO_UNLOCK_RISK_CYCLE', 'true').strip().lower()
+        if auto_unlock not in ('true', 'false'):
+            raise ValueError('GRID_AUTO_UNLOCK_RISK_CYCLE must be true or false')
+        self.auto_unlock_risk_cycle = (auto_unlock == 'true')
+        self._unlock_throttle_until = 0.0
         self.position_recovery = PositionLockRecovery(store, exchange)
         self.read_recovery = self.engine.read_recovery
         self.stream_recovery = StreamRecovery(self.trailing) if self.trailing else None
@@ -781,6 +789,9 @@ class ExecutorService:
                         self.engine._lock("risk: " + ",".join(risk.reasons))
                     else:
                         await self.position_recovery.check(state, risk, self.stream, int(time.time() * 1000))
+                elif self._is_auto_unlock_lock(state):
+                    # 纯回撤锁：走新风险周期自动解锁，而非技术锁恢复路径。
+                    await self._maybe_auto_unlock_risk_cycle(state, risk, now_ms)
                 self._write_heartbeat(int(time.time() * 1000))
                 return
             # Established exit intents reduce exposure and must not depend on
@@ -948,10 +959,174 @@ class ExecutorService:
                     await self.engine.exit_all(epoch)
             self._write_heartbeat(now_ms)
 
+    def _is_auto_unlock_lock(self, state) -> bool:
+        """判断当前锁是否满足"纯 drawdown_usdt 回撤锁"自动解锁的前置条件。
+
+        flag 开启 && state.state == LOCKED && lock_reason 精确为 "risk: drawdown_usdt"
+        && schema_meta.grid_lock_origin.reason 也为 "risk: drawdown_usdt"（缺失 origin 则 fail-closed）。
+        """
+        # 用 getattr 兼容测试/异常构造的 ExecutorService 对象缺少该属性的情况。
+        if not getattr(self, 'auto_unlock_risk_cycle', False):
+            return False
+        if state["state"] != "LOCKED" or state["lock_reason"] != "risk: drawdown_usdt":
+            return False
+        # store 为测试 SimpleNamespace 且无 risk_lock_origin 时安全 fail-closed，
+        # 避免破坏现有 LOCKED 测试。
+        origin_getter = getattr(self.store, 'risk_lock_origin', None)
+        if origin_getter is None:
+            return False
+        origin = origin_getter()
+        if not origin or origin.get("reason") != "risk: drawdown_usdt":
+            return False
+        return True
+
     def _waiting_for_operator(self):
         state = self.store.engine_state()
+        # 纯回撤自动解锁锁不进入外层等待循环，否则 stream_task 永不启动、
+        # stream.ready 永不成立，导致无法解锁。其他风险锁（daily_usdt、
+        # account_transfer、UNKNOWN_LOCKED、混合原因、operator、技术锁）保持原等待行为。
         return (state["state"] == "LOCKED" and self.store.active_epoch_id() is None
-                and not self.position_recovery.can_recover(state))
+                and not self.position_recovery.can_recover(state)
+                and not self._is_auto_unlock_lock(state))
+
+    async def _maybe_auto_unlock_risk_cycle(self, state, risk, now_ms: int):
+        """纯 drawdown_usdt 锁：出现锁后新鲜可执行开仓信号时自动解锁并新建风险周期。
+
+        严格短路：任何前置条件不满足一律保持 LOCKED，不 ack 信号、不改 cursor。
+        """
+        # 内存节流，避免每 5 秒重复调用 trade_history/order_history。
+        now = time.monotonic()
+        if now < getattr(self, "_unlock_throttle_until", 0.0):
+            return
+        try:
+            # 1. flag 开启 && _is_auto_unlock_lock 已由调用方保证；再次核验。
+            if not self._is_auto_unlock_lock(state):
+                return
+            # 2. state active_epoch None 等已由调用方保证；再次核验。
+            if self.store.active_epoch_id() is not None:
+                return
+            # 3. 用户流就绪；读恢复仍在进行中则直接等待。
+            if not self.stream.ready:
+                return
+            if self.read_recovery.active():
+                return
+            # P1-2：锁定期若有读恢复事件落盘，LOCKED 分支提前 return 导致 events()
+            # 永不 drain，自动解锁会永远卡在 not events()。这里用 epoch=None 的既有
+            # 安全路径（只 normalize + 记录成交 + ack，不下单不交易）drain 一次。
+            if self.read_recovery.events():
+                try:
+                    drained = await self._replay_read_events(None)
+                except Exception as exc:
+                    logger.warning("grid risk cycle unlock drain read events failed: %s", exc)
+                    self._unlock_throttle_until = now + UNLOCK_RETRY_SECONDS
+                    return
+                if not drained or self.read_recovery.events():
+                    self._unlock_throttle_until = now + UNLOCK_RETRY_SECONDS
+                    return
+            # 4. risk 判定：EXIT_LOCKED 且 reasons 仅 drawdown_usdt，日亏未达上限，权益/峰值有效。
+            if not isinstance(risk, RiskAssessment):
+                return
+            if risk.status != RiskStatus.EXIT_LOCKED:
+                return
+            if tuple(risk.reasons) != ("drawdown_usdt",):
+                return
+            if (risk.daily_loss_usdt is None
+                    or risk.daily_loss_usdt >= self.risk_tracker.limits.max_daily_loss_usdt):
+                return
+            if risk.equity_usdt is None or risk.peak_equity_usdt is None:
+                return
+            if risk.equity_usdt <= 0 or risk.peak_equity_usdt <= 0:
+                return
+            # 5. 取最新决策，必须新鲜可执行、可用于开仓。
+            decision = self.store.latest_decision()
+            if decision is None:
+                return
+            lock_at_ms = state["updated_at_ms"]
+            if decision["calculated_at_ms"] <= lock_at_ms:
+                return
+            if decision["calculated_at_ms"] <= self.store.signal_cutoff_ms():
+                return
+            if not grid_signal_usable(decision, now_ms):
+                return
+            if not grid_candles_current(decision, now_ms):
+                return
+            # 6. 旧轮次必须存在且已关闭（空仓且从未开过网格则 fail-closed）。
+            epoch = self.store.latest_epoch()
+            if epoch is None or epoch["status"] != "CLOSED":
+                return
+            # 7. 复用 _verify_flat 做空仓 + 逐笔对账核验；证据异常 → warning 并保持 LOCKED。
+            try:
+                await self.position_recovery._verify_flat(epoch, now_ms)
+            except (RecoveryEvidenceError, UnownedRecoveryActivity) as exc:
+                logger.warning("grid risk cycle unlock deferred: %s", exc)
+                self._unlock_throttle_until = now + UNLOCK_RETRY_SECONDS
+                return
+            # 8. 账户身份一致（复用 PositionLockRecovery.verify_identity，避免重复对账逻辑）。
+            try:
+                origin_identity = await self.position_recovery.verify_identity()
+            except UnownedRecoveryActivity as exc:
+                logger.warning("grid risk cycle unlock aborted: %s", exc)
+                self._unlock_throttle_until = now + UNLOCK_RETRY_SECONDS
+                return
+            # 9. 账本逐笔对账摘要。
+            digest = self.store.recovery_journal_digest()
+            # 10. 调用原子解锁原语。
+            # P0-1：新周期 initial_peak 取 max(当前权益, 当日基线)，确保 peak >= baseline，
+            # 避免下次 assess_risk 返回 UNKNOWN_LOCKED("peak_below_baseline") 永久死锁。
+            baseline = risk.baseline_equity_usdt if risk.baseline_equity_usdt is not None else risk.equity_usdt
+            new_peak = max(risk.equity_usdt, baseline)
+            origin = self.store.risk_lock_origin()
+            origin_at_ms = origin.get("at_ms") if origin else lock_at_ms
+            audit_summary = json.dumps(dict(
+                trigger_decision_id=decision["decision_id"],
+                trigger_calculated_at_ms=decision["calculated_at_ms"],
+                trigger_state=decision.get("state"),
+                trigger_executable=decision.get("executable"),
+                account_identity=origin_identity,
+                lock_reason=state["lock_reason"],
+                lock_at_ms=origin_at_ms,
+            ), sort_keys=True)
+            recovered_at_ms = int(time.time() * 1000)
+            cycle_id = self.store.unlock_risk_cycle(
+                lock_at_ms=lock_at_ms,
+                lock_reason=state["lock_reason"],
+                new_peak_equity=new_peak,
+                prev_peak_equity=risk.peak_equity_usdt,
+                prev_drawdown_usdt=risk.drawdown_usdt,
+                daily_loss_usdt=risk.daily_loss_usdt,
+                trigger_decision_id=decision["decision_id"],
+                trigger_calculated_at_ms=decision["calculated_at_ms"],
+                audit_summary=audit_summary,
+                recovered_at_ms=recovered_at_ms,
+                expected_journal_digest=digest,
+            )
+            # 11. 成功：记录日志，清空 risk 缓存，下一 tick 按新周期重算 ALLOW 并走正常开仓。
+            cutoff = self.store.signal_cutoff_ms()
+            logger.info(
+                "grid risk cycle unlocked: cycle_id=%s prev_peak=%s drawdown=%s trigger=%s",
+                cycle_id, risk.peak_equity_usdt, risk.drawdown_usdt, decision["decision_id"])
+            # P1-9：解锁成功后发飞书通知；通知失败不影响已提交的解锁。
+            try:
+                await self.alert_sender(
+                    f"✅ 【ETHUSDT 网格】风险周期自动解锁\n"
+                    f"新周期ID: {cycle_id}\n"
+                    f"旧峰值: {risk.peak_equity_usdt}\n"
+                    f"回撤: {risk.drawdown_usdt} USDT\n"
+                    f"日亏: {risk.daily_loss_usdt} USDT\n"
+                    f"触发信号: {decision['decision_id']}\n"
+                    f"信号时间: {decision['calculated_at_ms']}\n"
+                    f"cutoff屏障: {cutoff}")
+            except Exception as notify_exc:
+                logger.warning("grid risk cycle unlock notify failed: %s", notify_exc)
+            self._risk_result = None
+            self._last_risk_ms = 0
+        except ExchangeReadUnavailable:
+            # 读不可用：按现有语义向上抛，由 tick/protected boundary 处理。
+            raise
+        except Exception as exc:
+            # 任何意外都保持 LOCKED，不产生部分写入。
+            logger.warning("grid risk cycle unlock failed: %s: %s", type(exc).__name__, exc)
+            self._unlock_throttle_until = now + UNLOCK_RETRY_SECONDS
 
     async def run_forever(self):
         while True:
