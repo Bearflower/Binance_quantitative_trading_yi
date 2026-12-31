@@ -6,7 +6,7 @@ id: Binance_quantitative_trading-20261231-grid-risk-cycle-auto-unlock
 日期: 2026-12-31
 标签: [grid, 风控, 回撤锁, risk_cycle, 自动解锁, schema迁移, fail-closed]
 任务标识: grid_risk_cycle_unlock_2026-12-31
-状态: 已采纳（已实现，本机 740 passed / 1 skipped）
+状态: 已采纳（已部署，schema 6 已迁移；生产未触发解锁）
 审查: 待审查
 ---
 
@@ -52,13 +52,13 @@ id: Binance_quantitative_trading-20261231-grid-risk-cycle-auto-unlock
 - **`unlock_risk_cycle` 是受限原语**：它内部用受控 `UPDATE` 绕过 `set_engine_state` 的「`LOCKED` 需显式解锁」保护，仅供本自动路径与严格校验后调用；普通状态迁移仍必须走 `set_engine_state`。
 - **仅覆盖 drawdown 锁**：日亏锁、账户划转锁、未知原因锁、operator 锁与技术锁的解锁流程与人工审计要求不变。
 - **迁移是硬前置**：schema 5→6 必须先迁移后启动，且 `grid-strategy`（信号生产者复用 `DecisionStore`）与 `grid-executor` 同镜像同批，混版会启动失败；迁移本身不改既有 checkpoint、不推进游标、不改 `engine_state`/`lock_reason`。
-- **未部署**：本决策只说明已实现的代码与本地验证，不代表已上线、已迁移生产库或已产生真实自动解锁事件。
+- **已部署但未触发解锁**：`b6ea618b` 首发（`deploy_id=00015002`）因维护禁用态未拉取新 grid 镜像，生产仍 v5；`d51a68e5`（`deploy_id=00015101`）在禁用态分支补 `docker pull` 后，镜像与账本 v6 均已落地。当前生产仍 `LOCKED`、`risk_cycle` 0 行、grid 组件禁用，自动解锁尚无真实样本。
 
 ## 验证与证据
 
 - 新增 `tests/test_grid_execution/test_risk_cycle_unlock.py` 34 项 + `test_risk_tracker.py` / `test_store.py` 补充 13 项，合计 47 个用例；`tests/test_grid_execution` 本机 `740 passed, 1 skipped`（2026-12-31）。
 - 代码位置：[store.py](../../../strategies/grid/execution/store.py) 的 `_ensure_risk_cycle_schema` / `migrate` / `unlock_risk_cycle`；[risk_tracker.py](../../../strategies/grid/execution/risk_tracker.py) 的周期峰值分支；[main.py](../../../strategies/grid/execution/main.py) 的 `_is_auto_unlock_lock` / `_waiting_for_operator` / `_maybe_auto_unlock_risk_cycle`；[position_recovery.py](../../../strategies/grid/execution/position_recovery.py) 的 `verify_identity`；[docker-compose.yml](../../../docker-compose.yml) 与 [.env.example](../../../.env.example) 的 `GRID_AUTO_UNLOCK_RISK_CYCLE`。
-- 部署口径：[ETHUSDT 独立子账户订单网格执行器](../../deployment/grid-order-executor.md)（自动运行门禁、风险周期、schema 5→6 迁移与回滚、2026-12-31 本地验证）。
+- 部署口径：[ETHUSDT 独立子账户订单网格执行器](../../deployment/grid-order-executor.md)（自动运行门禁、风险周期、schema 5→6 迁移与回滚、2026-12-31 本地验证与部署记录）。
 
 **AI 归纳，仅供参考：** 「峰值只增不减 + 单一历史口径」和「锁只能人工解」叠在一起时，人工解锁在数学上无效——必须先让口径可周期化，再谈解锁。
 

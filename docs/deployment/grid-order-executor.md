@@ -76,12 +76,18 @@ python -m strategies.grid.execution.store --db-path /app/data/grid_execution.sql
 - 回滚步骤：停执行器 → 备份 v6 库 → 二选一（`UPDATE schema_meta SET value='5' WHERE key='version'`，或直接回滚到迁移前备份）→ 拉起旧镜像。`risk_cycle` 表与 `equity_checkpoint.cycle_id` 列可保留，旧代码忽略即可。
 - 回滚代价：旧代码回到全表历史峰值口径，峰值重新压回历史峰值 `303.35221400`，账户会立刻再次 `LOCKED`（当日 15 USDT 日亏基线同样不重置）。回滚只用于恢复代码，不是解除锁定的手段。
 
-## 2026-12-31 风险周期解锁本地验证
+**生产迁移已执行（2026-12-31）**：`ghcr.io/bearflower/trading-grid:latest` 已更新为 `sha256:5b9f2ca4…`（2026-12-31 00:38:55 UTC 构建）。生产账本 `/root/trading_system/data/grid/grid_execution_classic_89160896.sqlite3` 已由部署脚本 step 3.5 迁移到 `schema_meta.version=6`，`risk_cycle` 表与 `equity_checkpoint.cycle_id` 列均存在；迁移后 `engine_state` 仍为 `LOCKED` / `risk: drawdown_usdt`（`updated_at_ms=1797975092995`），`risk_cycle` 行数 0，`risk_cycle_unlock_cutoff_ms` 尚未写入，历史峰值仍为 `303.35221400`。即迁移只扩结构，不改锁、不改峰值、不推进游标。
+
+## 2026-12-31 本地验证与部署记录
 
 - 新增 `tests/test_grid_execution/test_risk_cycle_unlock.py` 34 项，`test_risk_tracker.py` / `test_store.py` 补充 13 项，合计新增/补充 47 个用例（实现摘要记为 55 项，本机按 `--collect-only` 与实跑核对为 47 项，以实测为准）。
 - 覆盖：v5→v6 迁移（全新库、v5 升级保留历史、幂等、未知版本拒绝）、解锁原语成功与回滚矩阵（状态/原因不符、账户未结清、旧轮次缺失或未闭、坏触发信号、金额/时刻/摘要变化）、cutoff 挡旧信号只放行触发信号、flag 解析与非法值报错、`_waiting_for_operator` 放行纯回撤锁、读恢复事件 drain（含 drain 不彻底）、失败退避节流、读不可用上抛、通知失败不回滚、解锁后技术锁不得二次自动解锁、重启后识别周期并挡掉旧信号、新周期内重新累计回撤。
 - 本机实测 `tests/test_grid_execution`：`740 passed, 1 skipped`（2026-12-31）。
-- 以上仅本地验证：**未部署、未执行生产库迁移、未 push**；不构成上线、实盘或自然周期验收结论。
+- 部署记录（均已 push 并部署成功）：
+  - `b6ea618b`（feat：网格自动新风险周期解锁）→ Actions run `52871597524`（`run_number=336`、`run_attempt=2`），`deploy_id=00015002`。当次维护禁用态未拉取新 grid 镜像，生产账本仍为 v5。
+  - `d51a68e5`（fix：部署禁用态先拉取最新 grid 镜像再执行账本迁移，禁用态分支新增 `docker pull`）→ Actions run `52873474803`，`deploy_id=00015101`。此后 `trading-grid:latest` 更新为 `sha256:5b9f2ca4…`，账本迁移到 v6（见上节）。
+- 部署后生产现状（2026-12-31 核对）：账本 `LOCKED` / `risk: drawdown_usdt`、`risk_cycle` 0 行、无风险周期 cutoff、历史峰值仍 `303.35221400`；grid 五个交易组件仍禁用、`grid-executor` 容器未运行，**自动解锁尚未触发，无真实解锁样本**。
+- 结论边界：schema 6 与代码已上线，结构、开关与锁身份已核对；但「自动解锁」当前只有本地用例证据，不构成实盘解锁验收，日亏基线、风险限额与看门狗门禁均未因本次上线放宽。
 
 ## 子账户从 PM 切到经典合约
 

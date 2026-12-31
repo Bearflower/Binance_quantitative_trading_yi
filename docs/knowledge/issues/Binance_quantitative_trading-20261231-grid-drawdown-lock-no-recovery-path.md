@@ -6,7 +6,7 @@ id: Binance_quantitative_trading-20261231-grid-drawdown-lock-no-recovery-path
 日期: 2026-12-31
 标签: [bug, grid, 回撤锁, risk_cycle, 用户流, 历史峰值, fail-closed, schema迁移]
 任务标识: grid_risk_cycle_unlock_2026-12-31
-状态: 已实现（本机 740 passed / 1 skipped），未部署
+状态: 已部署（schema 6 已迁移），生产未触发解锁
 审查: 待审查
 ---
 
@@ -38,7 +38,8 @@ id: Binance_quantitative_trading-20261231-grid-drawdown-lock-no-recovery-path
 - 本机测试：新增 `tests/test_grid_execution/test_risk_cycle_unlock.py` 34 项，`test_risk_tracker.py` / `test_store.py` 补充 13 项，合计 47 个用例；`tests/test_grid_execution` 实跑 `740 passed, 1 skipped`（2026-12-31）。
 - 覆盖：v5→v6 迁移（全新库 / v5 升级保留历史 / 幂等 / 未知版本拒绝）、解锁成功与回滚矩阵、cutoff 只放行触发信号、`_waiting_for_operator` 放行纯回撤锁、读恢复 drain（含不彻底）、失败退避、读不可用上抛、通知失败不回滚、解锁后技术锁不得二次自动解锁、重启后识别周期并挡旧信号、新周期内重新累计回撤。
 - 代码位置：[main.py](../../../strategies/grid/execution/main.py) 的 `_is_auto_unlock_lock` / `_waiting_for_operator` / `_maybe_auto_unlock_risk_cycle`；[store.py](../../../strategies/grid/execution/store.py) 的 `_ensure_risk_cycle_schema` / `unlock_risk_cycle` / `signal_cutoff_ms`；[risk_tracker.py](../../../strategies/grid/execution/risk_tracker.py) 的周期峰值分支；[position_recovery.py](../../../strategies/grid/execution/position_recovery.py) 的 `verify_identity`。
-- **未部署、未执行生产库 v5→v6 迁移、未 push**；生产侧 `303.35221400` / `273.28803709` 与 83 条决策为现场事实，文档侧未独立复跑生产库。
+- 部署与生产核对（2026-12-31）：`b6ea618b`（feat，Actions run `52871597524`，`deploy_id=00015002`）部署成功，但维护禁用态未拉取新 grid 镜像，生产账本仍 v5；`d51a68e5`（fix：禁用态先 `docker pull` 再跑账本迁移，Actions run `52873474803`，`deploy_id=00015101`）部署成功后，`trading-grid:latest` 为 `sha256:5b9f2ca4…`（2026-12-31 00:38:55 UTC 构建），账本 `/root/trading_system/data/grid/grid_execution_classic_89160896.sqlite3` 已 `version=6`，`risk_cycle` 表与 `equity_checkpoint.cycle_id` 存在；`engine_state` 仍 `LOCKED` / `risk: drawdown_usdt`（`updated_at_ms=1797975092995`），`risk_cycle` 0 行、无 `risk_cycle_unlock_cutoff_ms`、峰值仍 `303.35221400`。
+- 剩余缺口：grid 五个交易组件仍禁用、`grid-executor` 容器未运行，**自动解锁未触发，无真实解锁样本**；生产侧 `303.35221400` / `273.28803709` 与 83 条决策为现场事实，文档侧未独立复跑生产库。
 
 ## 适用范围与修订
 
