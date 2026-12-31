@@ -57,6 +57,7 @@ id: Binance_quantitative_trading-20261231-grid-risk-cycle-auto-unlock
 ## 验证与证据
 
 - 新增 `tests/test_grid_execution/test_risk_cycle_unlock.py` 34 项 + `test_risk_tracker.py` / `test_store.py` 补充 13 项，合计 47 个用例；`tests/test_grid_execution` 本机 `740 passed, 1 skipped`（2026-12-31）。
+- 生产核对（2026-12-31）：`trading-grid:latest` = `sha256:5b9f2ca4…`（2026-12-31 00:38:55 UTC 构建）；账本 `/root/trading_system/data/grid/grid_execution_classic_89160896.sqlite3` 已 `version=6`，`risk_cycle` 表与 `equity_checkpoint.cycle_id` 存在；`engine_state` 仍 `LOCKED` / `risk: drawdown_usdt`（`updated_at_ms=1797975092995`），`risk_cycle` 0 行、无 `risk_cycle_unlock_cutoff_ms`、峰值仍 `303.35221400`。
 - 代码位置：[store.py](../../../strategies/grid/execution/store.py) 的 `_ensure_risk_cycle_schema` / `migrate` / `unlock_risk_cycle`；[risk_tracker.py](../../../strategies/grid/execution/risk_tracker.py) 的周期峰值分支；[main.py](../../../strategies/grid/execution/main.py) 的 `_is_auto_unlock_lock` / `_waiting_for_operator` / `_maybe_auto_unlock_risk_cycle`；[position_recovery.py](../../../strategies/grid/execution/position_recovery.py) 的 `verify_identity`；[docker-compose.yml](../../../docker-compose.yml) 与 [.env.example](../../../.env.example) 的 `GRID_AUTO_UNLOCK_RISK_CYCLE`。
 - 部署口径：[ETHUSDT 独立子账户订单网格执行器](../../deployment/grid-order-executor.md)（自动运行门禁、风险周期、schema 5→6 迁移与回滚、2026-12-31 本地验证与部署记录）。
 

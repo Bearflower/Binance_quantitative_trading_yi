@@ -76,7 +76,7 @@ python -m strategies.grid.execution.store --db-path /app/data/grid_execution.sql
 - 回滚步骤：停执行器 → 备份 v6 库 → 二选一（`UPDATE schema_meta SET value='5' WHERE key='version'`，或直接回滚到迁移前备份）→ 拉起旧镜像。`risk_cycle` 表与 `equity_checkpoint.cycle_id` 列可保留，旧代码忽略即可。
 - 回滚代价：旧代码回到全表历史峰值口径，峰值重新压回历史峰值 `303.35221400`，账户会立刻再次 `LOCKED`（当日 15 USDT 日亏基线同样不重置）。回滚只用于恢复代码，不是解除锁定的手段。
 
-**生产迁移已执行（2026-12-31）**：`ghcr.io/bearflower/trading-grid:latest` 已更新为 `sha256:5b9f2ca4…`（2026-12-31 00:38:55 UTC 构建）。生产账本 `/root/trading_system/data/grid/grid_execution_classic_89160896.sqlite3` 已由部署脚本 step 3.5 迁移到 `schema_meta.version=6`，`risk_cycle` 表与 `equity_checkpoint.cycle_id` 列均存在；迁移后 `engine_state` 仍为 `LOCKED` / `risk: drawdown_usdt`（`updated_at_ms=1797975092995`），`risk_cycle` 行数 0，`risk_cycle_unlock_cutoff_ms` 尚未写入，历史峰值仍为 `303.35221400`。即迁移只扩结构，不改锁、不改峰值、不推进游标。
+**生产迁移已执行（2026-12-31）**：`ghcr.io/bearflower/trading-grid:latest` 已更新为 `sha256:5b9f2ca4…`（2026-12-31 00:38:55 UTC 构建）。生产账本（宿主路径 `/root/trading_system/data/grid/grid_execution_classic_89160896.sqlite3`，容器内路径以 `GRID_EXECUTION_DB` / `GRID_EXECUTION_HANDOFF_DB` 为准）已由部署脚本 step 3.5 迁移到 `schema_meta.version=6`，`risk_cycle` 表与 `equity_checkpoint.cycle_id` 列均存在；迁移后 `engine_state` 仍为 `LOCKED` / `risk: drawdown_usdt`（`updated_at_ms=1797975092995`），`risk_cycle` 行数 0，`risk_cycle_unlock_cutoff_ms` 尚未写入，历史峰值仍为 `303.35221400`。即迁移只扩结构，不改锁、不改峰值、不推进游标。
 
 ## 2026-12-31 本地验证与部署记录
 
