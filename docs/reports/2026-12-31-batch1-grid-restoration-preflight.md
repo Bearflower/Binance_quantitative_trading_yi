@@ -141,3 +141,37 @@
 1. §3「峰值/回撤按新风险周期重置」属业务规则变化，**需用户明确接受**后方可作为验收结论。
 2. §6 恢复演练**尚未执行**；真实启动交易组件需用户单独最终确认。
 3. §4 预检结论具时效性，正式恢复交易前必须复跑。
+
+## 8. 用户确认结论（2026-12-31）
+
+### 8.1 03 风险周期规则：用户已接受新口径
+
+- 用户明确「**接受新口径**」：日亏 **15 USDT** / 最大回撤 **30 USDT** 阈值**保持不变**；
+- 峰值与回撤在**每个新风险周期**按当前权益**重置**（`cycle_id` 写入 `equity_checkpoint`，`risk_tracker` 以当前周期峰值计算）；
+- 结论：**03 业务验收完成**（原 §3「待用户明确接受」条目已闭合）。
+
+### 8.2 05 恢复方式：用户选择「先做非交易演练」
+
+- 保持**五组件全部禁用**、**未启动执行器**、**不产生真实交易**；本次仅做非交易侧验证。
+- 非交易侧本地验证已完成，合计 **448 passed**：
+
+| 范围 | 结果 |
+|---|---|
+| `tests/test_grid_realtime` | passed |
+| `tests/test_grid_dashboard` | passed |
+| `test_grid_semi_order_gate.py` | passed |
+| `test_grid_margin_fail_closed.py` | passed |
+| `test_dynamic_grid_params.py` | passed |
+| 合计 | **448 passed** |
+
+- 已知环境问题（1 项）：`test_runtime_health` 的 isolated health 用例失败，与本机 Python 3.9 / 隔离环境相关，**记录为已知环境问题**，非网格逻辑缺陷。
+- 生产前置**只读**核实（未做任何写操作）：
+
+| 项目 | 核实结果 |
+|---|---|
+| 运行中的网格容器 | 仅 `grid-custody-122`、`grid-watch-122` |
+| 单写权锁文件 | `/root/trading_system/data/grid/grid_execution.lock` 存在 |
+| 账本状态 | `LOCKED`、`risk_cycle=0` |
+| grid 镜像 | `983b9d61d68b` |
+
+- 后续**真正启用任一组件仍须单独确认**，并按 §6 的回退条件执行（`docker compose stop` 各组件 / 切回 `maintenance-disabled-97` profile）。
