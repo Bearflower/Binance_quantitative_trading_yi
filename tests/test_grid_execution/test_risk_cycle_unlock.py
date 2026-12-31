@@ -1057,3 +1057,133 @@ async def test_finalize_gate_aborts_on_risk_lock_origin_change(tmp_path):
     assert store.engine_state()["state"] == "LOCKED"
     assert store.current_risk_cycle() is None
     store.close()
+
+
+# ---------------------------------------------------------------------------
+# 7. P0-01 最后竞态回归（对照 between.py 两反例）
+#    校验 0：BEGIN IMMEDIATE 后重查最新决策；校验 9：effective_now 取事务内真实时钟。
+# ---------------------------------------------------------------------------
+
+def test_unlock_rejects_when_new_decision_superseded_trigger(tmp_path):
+    """校验 0：触发后、拿写锁前另一连接插入新决策 → 最新决策已不是 trigger。
+
+    复刻 between.py 的 exit 反例：先让一条 NORMAL_STRONG_TREND 新决策成为最新，
+    再用原 trigger_id 调 unlock_risk_cycle。store 层校验 0 必须 raise
+    （不再是最新决策），rollback 后仍 LOCKED、无周期/cutoff/审计、cursor 未动。
+    """
+    store, ctx = build_locked_store(tmp_path / "p001-exit.sqlite3")
+    # 在调用 unlock 前先发布一条更新的退出类决策，使其成为 rowid 最大的最新决策。
+    superseded_id = _publish(store, ctx["trigger_ts"] + 62_000,
+                             state="NORMAL_STRONG_TREND")
+    assert store.latest_decision()["decision_id"] == superseded_id
+    now_ms = ctx["trigger_ts"] + 60_000
+    with patch("time.time", lambda: now_ms / 1000):
+        with pytest.raises(RuntimeError, match="no longer the latest decision"):
+            store.unlock_risk_cycle(**_unlock_kwargs(ctx, now_ms=now_ms))
+    assert_still_locked(store, ctx)
+    store.close()
+
+
+def test_unlock_rejects_when_clock_advances_past_candle_age(tmp_path):
+    """校验 9：调用方 now_ms 仍在窗口内，但事务内真实时钟已推进到 K 线过期。
+
+    复刻 between.py 的 time 反例：传 now_ms=trigger_ts+60000（fresh），同时 patch
+    time.time 到 trigger_ts+1741000（15m K 线超 30min 有效期）。effective_now =
+    max(now_ms, 真实时钟) = 过期时刻 → grid_candles_current 失败 → raises + 回滚。
+    """
+    store, ctx = build_locked_store(tmp_path / "p001-time.sqlite3")
+    fresh_ms = ctx["trigger_ts"] + 60_000
+    expired_ms = ctx["trigger_ts"] + 1_741_000
+    with patch("time.time", lambda: expired_ms / 1000):
+        with pytest.raises(RuntimeError, match="klines are no longer current"):
+            store.unlock_risk_cycle(**_unlock_kwargs(ctx, now_ms=fresh_ms))
+    assert_still_locked(store, ctx)
+    store.close()
+
+
+def test_unlock_accepts_future_synthetic_now_despite_real_clock(tmp_path):
+    """校验 9 正向：合成 now_ms（未来时间）直调 store 不被真实时钟误杀。
+
+    effective_now = max(now_ms, 真实时钟)；测试用 now_ms=trigger_ts+60000，真实
+    时钟可能更早或更晚，取大值仍在 90min/30min 窗口内 → 解锁成功，FLAT + 周期落库。
+    这保证既有合成 now_ms 直测不被引入 effective_now 的改动误杀。
+    """
+    store, ctx = build_locked_store(tmp_path / "p001-normal.sqlite3")
+    now_ms = ctx["trigger_ts"] + 60_000
+    cycle_id = store.unlock_risk_cycle(**_unlock_kwargs(ctx, now_ms=now_ms))
+    assert cycle_id == 1
+    assert store.engine_state()["state"] == "FLAT"
+    assert store.current_risk_cycle() is not None
+    store.close()
+
+
+async def test_between_scenario_exit_keeps_locked_via_commit_hook(tmp_path):
+    """service 层复刻 between.py exit：commit 钩子内用另一连接 publish 新退出信号。
+
+    gate 通过后、store.unlock_risk_cycle 拿到写锁前，另一连接插入 NORMAL_STRONG_TREND。
+    store 校验 0 拦截 → service 捕获异常保持 LOCKED，无周期落库。
+    """
+    store, ctx = build_locked_store(tmp_path / "between-exit.sqlite3")
+    trigger_ts = ctx["trigger_ts"]
+    now_ms = trigger_ts + 60_000
+    orig = store.unlock_risk_cycle
+    db_path = tmp_path / "between-exit.sqlite3"
+
+    def commit_hook(*args, **kwargs):
+        # 模拟 gate 之后、BEGIN IMMEDIATE 之前另一连接落库新退出信号。
+        s2 = DecisionStore(db_path)
+        _publish(s2, trigger_ts + 62_000, state="NORMAL_STRONG_TREND")
+        s2.close()
+        return orig(*args, **kwargs)
+
+    store.unlock_risk_cycle = commit_hook
+    service = build_auto_unlock_service(store)
+    with patch("time.time", lambda: now_ms / 1000):
+        await service._maybe_auto_unlock_risk_cycle(
+            store.engine_state(), _risk_assessment(), now_ms)
+    assert store.engine_state()["state"] == "LOCKED"
+    assert store.current_risk_cycle() is None
+    assert store.cursor() == ctx["old_id"]
+    store.close()
+
+
+async def test_between_scenario_time_keeps_locked_via_commit_hook(tmp_path):
+    """service 层复刻 between.py time：commit 钩子内时钟跳到 K 线过期时刻。
+
+    now_ms 传 fresh（trigger_ts+60000），但 store 内 effective_now 取真实时钟
+    （patch 到 trigger_ts+1741000）→ 15m K 线超 30min → 校验 9 拦截 → 仍 LOCKED。
+    """
+    store, ctx = build_locked_store(tmp_path / "between-time.sqlite3")
+    trigger_ts = ctx["trigger_ts"]
+    fresh_ms = trigger_ts + 60_000
+    clock = [fresh_ms]
+    orig = store.unlock_risk_cycle
+
+    def commit_hook(*args, **kwargs):
+        # gate 之后、调用原语之前时钟前进到 K 线过期。
+        clock[0] = trigger_ts + 1_741_000
+        return orig(*args, **kwargs)
+
+    store.unlock_risk_cycle = commit_hook
+    service = build_auto_unlock_service(store)
+    with patch("time.time", lambda: clock[0] / 1000):
+        await service._maybe_auto_unlock_risk_cycle(
+            store.engine_state(), _risk_assessment(), fresh_ms)
+    assert store.engine_state()["state"] == "LOCKED"
+    assert store.current_risk_cycle() is None
+    assert store.cursor() == ctx["old_id"]
+    store.close()
+
+
+async def test_between_scenario_normal_unlocks_via_commit_hook(tmp_path):
+    """service 层复刻 between.py normal 基线：无污染 → 最终复核通过 → 解锁 FLAT。"""
+    store, ctx = build_locked_store(tmp_path / "between-normal.sqlite3")
+    trigger_ts = ctx["trigger_ts"]
+    now_ms = trigger_ts + 60_000
+    service = build_auto_unlock_service(store)
+    with patch("time.time", lambda: now_ms / 1000):
+        await service._maybe_auto_unlock_risk_cycle(
+            store.engine_state(), _risk_assessment(), now_ms)
+    assert store.engine_state()["state"] == "FLAT"
+    assert store.current_risk_cycle() is not None
+    store.close()

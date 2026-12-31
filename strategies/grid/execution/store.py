@@ -872,9 +872,25 @@ class DecisionStore:
         重新核验触发决策仍新鲜可用（grid_signal_usable）且周期 K 线仍有效
         （grid_candles_current）。该复核是事务内的最后一道并发屏障，闭合"对账期间信号
         变陈旧/被新退出信号覆盖"的窗口。
+
+        两道事务内屏障（2026-12-31 闭合 P0-01 最后竞态）：
+        校验 0：拿到写锁后立即重查最新决策，必须仍是 trigger_decision_id——闭合
+        "_finalize_unlock_gate 通过之后、BEGIN IMMEDIATE 之前"被另一连接插入新
+        NORMAL_STRONG_TREND/退出类决策的窗口；否则 rollback，不产生任何写入。
+        校验 9：用事务内实际当前时钟 effective_now = max(now_ms, time.time()*1000)
+        做新鲜度/K 线复核——闭合"gate 通过之后、调用本原语之前时钟前进使 15m K 线
+        超 30min 有效期"的窗口；生产时钟推进到过期会被拦截，而既有测试用合成
+        now_ms（未来时间）直调本原语不会被真实时钟误杀。
         """
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            # 校验 0（P0-01 最后竞态）：拿到写锁后第一时间确认触发决策仍是最新决策。
+            # 必须在任何读取/写入之前执行，确保"复核时刻"与"事务起点"一致；新退出
+            # 信号一旦落库，rowid 更大，本查询即不匹配 → RuntimeError → rollback。
+            latest_row = self.conn.execute(
+                "SELECT decision_id FROM decisions ORDER BY rowid DESC LIMIT 1").fetchone()
+            if latest_row is None or latest_row[0] != trigger_decision_id:
+                raise RuntimeError("trigger decision is no longer the latest decision")
             state = self.engine_state()
             # 校验 1：engine_state 必须处于 LOCKED、lock_reason 精确匹配、updated_at_ms == lock_at_ms。
             if (state["state"] != "LOCKED"
@@ -941,13 +957,15 @@ class DecisionStore:
             feasibility = trig_payload.get("feasibility") or {}
             if feasibility.get("feasible") is not True:
                 raise RuntimeError("trigger decision is not feasible")
-            # 校验 9（P0-1 并发屏障）：在 INSERT 之前用调用方传入的 fresh now_ms
-            # 重新核验触发决策仍新鲜可用且周期 K 线仍有效。此复核闭合"步骤 3-8 校验后、
-            # 提交前"的窗口——期间可能有新退出信号落库、15m 行情过期。不满足即
-            # RuntimeError 触发 rollback，不产生部分写入。
-            if not grid_signal_usable(trig_payload, now_ms):
+            # 校验 9（P0-1 并发屏障，2026-12-31 加固）：在 INSERT 之前用事务内实际
+            # 当前时钟 effective_now 重新核验触发决策仍新鲜可用且周期 K 线仍有效。
+            # effective_now = max(调用方 now_ms, 事务内真实墙钟)：生产时钟在 gate
+            # 之后推进到过期会被真实时钟拦截；既有测试用合成 now_ms（未来时间）
+            # 直调本原语时，effective_now 仍取 now_ms，不会被真实时钟误杀。
+            effective_now = max(int(now_ms), int(time.time() * 1000))
+            if not grid_signal_usable(trig_payload, effective_now):
                 raise RuntimeError("trigger decision is no longer fresh or tradable")
-            if not grid_candles_current(trig_payload, now_ms):
+            if not grid_candles_current(trig_payload, effective_now):
                 raise RuntimeError("trigger decision klines are no longer current")
             # 写入 1：归档旧周期证据（只 INSERT，不 UPDATE/DELETE）。
             row = self.conn.execute("""INSERT INTO risk_cycle
