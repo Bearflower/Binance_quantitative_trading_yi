@@ -19,6 +19,14 @@ def fingerprint(c):
         h.update(line.encode()+b'\0')
     return h.hexdigest()
 
+def publication_time(ts, written, payload_ts, previous, end):
+    # DecisionStore.publish timestamps the INSERT after BEGIN IMMEDIATE.
+    # Bound this read-only proof by the writer's 10 second SQLite timeout.
+    need(all(type(t) is int for t in (ts, written, payload_ts, previous, end))
+         and previous < ts == payload_ts <= written <= end
+         and written-ts <= 10000, 'decision time')
+    return written
+
 def verify(old,live,begin,end,amount):
     need(0<begin<end and not live.in_transaction,'time')
     c=sqlite3.connect(':memory:')
@@ -45,13 +53,13 @@ def verify(old,live,begin,end,amount):
         prev=begin-1
         for n,(idx,key,ts,raw,cfg,written) in enumerate(c.execute('select rowid,* from decisions where rowid>? order by rowid',(high,)),1):
             j=json.loads(raw)
-            need(idx==high+n and cfg==config and type(ts)==int and prev<ts<=end and ts==written==j['calculated_at_ms'],'decision time/config')
+            need(idx==high+n and cfg==config,'decision index/config')
+            prev=publication_time(ts,written,j['calculated_at_ms'],prev,end)
             need(canonical(j)==raw and key=='grid-'+hashlib.sha256((raw+cfg).encode()).hexdigest()[:32],'decision digest')
             need(j['symbol']=='ETHUSDT' and j['state'] in ('PRICE_EMERGENCY','TREND_CONFIRMED_1H','EXTREME_STRONG_TREND','NORMAL_STRONG_TREND'),'not exit')
             need(j['executable'] is True and not (j.get('feasibility') or {}).get('feasible'),'action')
             for tf,limit in [('15m',1800000),('1h',5400000),('4h',18000000)]:
                 need(0<ts-j['last_closed_kline_ms'][tf]<=limit,'candles')
-            prev=ts
         c.execute('delete from decisions where rowid>?',(high,))
         sql="select value from schema_meta where key='signal_execution_receipt_v1'"
         a,=old.execute(sql).fetchone()

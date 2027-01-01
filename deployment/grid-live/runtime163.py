@@ -40,9 +40,8 @@ def init():
     need(g['lock_identity'](lock)==m['pin']['lock'],'lock identity')
     need(all(doc(pin)[k]==v for k,v in m['pin'].items()),'monitor binding')
 def inventory():
-    for name,s in m['old'].items():
-        a=info(name)
-        need(identity(a)==s and s[3]=='no' and a['State']['Status']=='exited','old owner')
+    import retired165
+    retired165.verify(sys.modules[__name__])
     out={}
     for name,s in m['active'].items():
         a=info(s[0]);need(identity(a)==s,'container drift')

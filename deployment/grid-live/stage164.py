@@ -12,7 +12,7 @@ def stage(destination):
     source = BASE.parents[1] / 'strategies/grid/execution/risk.py'
     files = {name: (BASE/name).read_bytes() for name in (
         'recover163.py', 'ledger163.py', 'runtime163.py', 'first163.py',
-        'checkpoint163.py', 'position164.py', 'grid-live163.service')}
+        'checkpoint163.py', 'position164.py', 'retired165.py', 'grid-live163.service')}
     files['risk164.py'] = source.read_bytes()
     if hashlib.sha256(files['risk164.py']).hexdigest() != RISK_SHA:
         raise ValueError('risk version')
