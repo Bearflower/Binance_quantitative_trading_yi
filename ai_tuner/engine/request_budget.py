@@ -321,6 +321,13 @@ class RequestBudget:
             self._changed = asyncio.Event()
 
 
+# Optional short-lived read telemetry. Do not log URLs, parameters or identifiers.
+try:
+    _REST_AUDIT_END = int(os.getenv("REST_GET_AUDIT_UNTIL", "0"))
+except ValueError:
+    _REST_AUDIT_END = 0
+
+
 class _BudgetedRequests:
     _trade_lookup_exempt = False
 
@@ -333,7 +340,13 @@ class _BudgetedRequests:
         try:
             await super()._admit_egress(endpoint, params)
         except egress_budget.Deferred as exc:
-            raise BudgetYieldError(-1003, '跨服务配额让路，保留缺口') from exc
+            # Only report known route names. Never log URLs, query strings or identifiers.
+            route = endpoint.rsplit('/', 1)[-1] if isinstance(endpoint, str) else ''
+            if route not in {'allAlgoOrders', 'positionRisk', 'userTrades', 'income',
+                             'account', 'accountConfig', 'openOrders', 'openAlgoOrders',
+                             'order', 'algoOrder', 'balance', 'dual', 'time'}:
+                route = 'other'
+            raise BudgetYieldError(-1003, f'跨服务配额让路，保留缺口 route={route} reason={type(exc).__name__}') from exc
 
     async def _request(self, method, endpoint, params=None, signed=True, **kwargs):
         operation = super()._request(method, endpoint, params, signed, **kwargs)
@@ -401,6 +414,12 @@ class _BudgetedRequests:
         budget.observe(params.response.status, params.response.headers)
         if params.method == 'GET':
             _publish_shared(budget)
+            if time.time() < _REST_AUDIT_END:
+                leaf = params.url.path.rsplit('/', 1)[-1]
+                if leaf not in {'allAlgoOrders', 'userTrades', 'income', 'account', 'positionRisk',
+                                'accountConfig', 'order', 'algoOrder', 'time', 'openOrders', 'openAlgoOrders'}:
+                    leaf = 'other'
+                logger.info('rest_get_observed', route=leaf, http_status=params.response.status)
         scope = _GET_TRANSPORT_SCOPE.get()
         if (scope and scope[2] is not None and params.method == 'GET'
                 and params.response.status == 200 and not params.response.history

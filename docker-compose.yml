@@ -223,6 +223,7 @@ services:
     env_file:
       - .env
     environment:
+      - BINANCE_PUBLIC_MARKET_WS=${BINANCE_PUBLIC_MARKET_WS:-1}
       - STRATEGY_NAME=btc_eth
       - TRADE_ACCOUNT_ID=${TRADE_ACCOUNT_ID:-default}
       - TRADING_PORTFOLIO=four-v1
@@ -262,6 +263,7 @@ services:
     env_file:
       - .env
     environment:
+      - BINANCE_PUBLIC_MARKET_WS=${BINANCE_PUBLIC_MARKET_WS:-1}
       - STRATEGY_NAME=btc_eth_aggressive
       - TRADE_ACCOUNT_ID=${TRADE_ACCOUNT_ID:-default}
       - TRADING_PORTFOLIO=four-v1
@@ -406,6 +408,7 @@ services:
     env_file:
       - .env
     environment:
+      - BINANCE_PUBLIC_MARKET_WS=${BINANCE_PUBLIC_MARKET_WS:-1}
       - STRATEGY_NAME=new_coin
       - TRADE_ACCOUNT_ID=${TRADE_ACCOUNT_ID:-default}
       - TRADING_PORTFOLIO=four-v1
@@ -447,6 +450,7 @@ services:
     env_file:
       - .env
     environment:
+      - BINANCE_PUBLIC_MARKET_WS=${BINANCE_PUBLIC_MARKET_WS:-1}
       - STRATEGY_NAME=grid
       - TRADE_ACCOUNT_ID=${TRADE_ACCOUNT_ID:-default}
       - GRID_EXECUTION_HANDOFF_DB=${GRID_EXECUTION_DB:-/app/data/grid_execution.sqlite3}
@@ -526,6 +530,7 @@ services:
     restart: "no"
     command: ["python", "-m", "strategies.grid.execution.main"]
     environment:
+      - BINANCE_PUBLIC_MARKET_WS=${BINANCE_PUBLIC_MARKET_WS:-1}
       - GRID_EXECUTION_MODE=${GRID_EXECUTION_MODE:-off}
       - GRID_SUBACCOUNT_MODE=${GRID_SUBACCOUNT_MODE:-pm}
       - GRID_SUBACCOUNT_API_KEY=${GRID_SUBACCOUNT_API_KEY:-}

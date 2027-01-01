@@ -107,7 +107,7 @@ async def test_rolling_cutover_window_observes_late_income(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_bridges_wallet_change_only_with_audited_anchors(monkeypatch, tmp_path):
+async def test_dashboard_uses_only_classic_since_cutover(monkeypatch, tmp_path):
     from tests.test_accounting.anchor_samples import samples, pin_samples
     from pathlib import Path
     from datetime import date
@@ -123,14 +123,13 @@ async def test_dashboard_bridges_wallet_change_only_with_audited_anchors(monkeyp
     pin_samples(tmp_path, monkeypatch, review, captures)
     scope._db_manager = SimpleNamespace(
         fetch_one=AsyncMock(return_value={"total_equity": "100"}),
-        fetch_all=AsyncMock(return_value=rows))
+        fetch_all=AsyncMock(return_value=[{"total_equity": "50"}]))
     result = await scope.get_account_returns("yearly")
-    assert result["yield"] == 32 and result["period_pnl"] is None
+    assert result["yield"] == 20 and result["period_pnl"] == "10.00"
+    assert result["classic_start_date"] == "2025-12-25"
+    scope._db_manager.fetch_one.assert_not_awaited()
+    assert scope._db_manager.fetch_all.await_args.args[3:] == (date(2025,12,25),)*2
     scope._db_manager.fetch_all.return_value = []
-    assert (await scope.get_account_returns("yearly"))["yield_unavailable"] is True
-    scope._db_manager.fetch_all.return_value = rows
-    review["purposes"] = ["dashboard_history"]
-    pin_samples(tmp_path, monkeypatch, review, captures)
     denied = await scope.get_account_returns("yearly")
     assert denied["yield_unavailable"] and denied["equity"] == "60" and denied["yield"] is None
 

@@ -136,7 +136,8 @@ def test_order_map_legacy_and_new_are_equivalent(cutover_env):
 
 
 @pytest.mark.asyncio
-async def test_fetch_links_request_count_drops_with_fill_windows(cutover_env, tmp_path, monkeypatch):
+@pytest.mark.parametrize("batch_windows", [0, 6])
+async def test_fetch_links_request_count_drops_with_fill_windows(cutover_env, tmp_path, monkeypatch, batch_windows):
     """旧全窗口请求数 vs 新按成交窗口请求数：无成交窗口不发请求。"""
     from shared.accounting import classic_attribution as ca
     from shared import egress_budget as quota
@@ -171,7 +172,7 @@ async def test_fetch_links_request_count_drops_with_fill_windows(cutover_env, tm
     }
     with quota.main_attribution():
         new_links = await ca._read_link_batches(
-            fake_client, symbols, start_ms, end_ms, batch_windows=6,
+            fake_client, symbols, start_ms, end_ms, batch_windows=batch_windows,
             account=account, cutover_ms=1767225600000,
             fill_times_by_symbol=fill_times_by_symbol,
             fill_watermark_ms=end_ms, exchange_now_ms=end_ms)
@@ -315,6 +316,7 @@ async def test_middle_window_cache_hit_preserves_sorted_window_order(cutover_env
     mid_right = mid_left + W
     ca._LINK_CACHE[(("default"), mode, endpoint, "S0USDT", mid_left, mid_right, 1000, eff_cutover)] = {
         "rows": [dict(links_full[1])], "terminal": True, "observed_ms": end_ms,
+        "fill_mark": (fill_times_by_symbol["S0USDT"][1],),
     }
     with quota.main_attribution():
         links_hole = await run()

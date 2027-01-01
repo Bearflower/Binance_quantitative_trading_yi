@@ -75,7 +75,7 @@ async def test_pending_reports_preserve_max_weight_and_cooldown(db, monkeypatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('exc,count', [
-    (sqlite3.OperationalError('database is locked'), 3),
+    (sqlite3.OperationalError('database is locked'), 4),
     (sqlite3.OperationalError('disk I/O error'), 1),
     (sqlite3.DatabaseError('database disk image is malformed'), 1),
     (ValueError('sensitive fixture detail'), 1),
@@ -121,3 +121,31 @@ async def test_admission_is_never_replayed(db, monkeypatch):
     with pytest.raises(q.Deferred):
         await q.admit(30)
     assert costs == [30]
+
+
+def test_preflight_uses_snapshot_and_real_admission_rechecks(db):
+    with closing(sqlite3.connect(db)) as writer:
+        writer.execute('BEGIN IMMEDIATE')
+        writer.execute('UPDATE policy SET blocked=?', (q._now()+60,))
+        q._update(db, 1, False, check_only=True)
+        assert writer.execute('SELECT count(*) FROM usage').fetchone()[0] == 0
+        writer.commit()
+        with pytest.raises(q.Deferred):
+            q._update(db, 1, False)
+
+
+def test_check_filters_expired_lanes_without_deleting(db, monkeypatch):
+    monkeypatch.setattr(q, '_now', lambda: 200.75)
+    with closing(sqlite3.connect(db)) as c:
+        for sec, last in ((100,100.2), (140,140.5)):
+            c.execute('INSERT INTO usage VALUES(?,1000,0,?)', (sec,last))
+            c.execute('INSERT INTO lanes VALUES(?,500,500)', (sec,))
+        c.commit()
+        q._update(db, 600, False, check_only=True)
+        with pytest.raises(q.Deferred):
+            q._update(db, 601, False, check_only=True)
+        assert c.execute('SELECT count(*) FROM usage').fetchone()[0] == 2
+        assert c.execute('SELECT count(*) FROM lanes').fetchone()[0] == 2
+        q._update(db, 600, False)
+        assert c.execute('SELECT sum(cost) FROM usage').fetchone()[0] == 600
+        assert c.execute('SELECT count(*) FROM lanes').fetchone()[0] == 0

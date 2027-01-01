@@ -5,6 +5,7 @@
 """
 import asyncio
 import math
+import os
 import time
 import uuid
 from typing import Dict, List, Optional, Any
@@ -349,6 +350,12 @@ class BinanceClient:
         else:
             self.base_url = "https://fapi.binance.com"
         
+        self._market_streams = None
+        # Identity-pinned grid roles retain their original environment across restarts.
+        ws_default = "1" if os.getenv("STRATEGY_NAME") == "grid" else "0"
+        if not testnet and not base_url and os.getenv("BINANCE_PUBLIC_MARKET_WS", ws_default) == "1":
+            from .public_market_ws import MarketStreams
+            self._market_streams = MarketStreams(os.getenv("STRATEGY_NAME", ""))
         self.rate_limiter = RateLimiter()
         self.session: Optional[aiohttp.ClientSession] = None
         self.trade_logger = None  # 统一交易记录器，由外部注入
@@ -438,6 +445,9 @@ class BinanceClient:
             )
     
     async def close(self):
+        streams = getattr(self, "_market_streams", None)
+        if streams is not None:
+            await streams.close()
         if self.session and not self.session.closed:
             await self.session.close()
 
@@ -476,6 +486,12 @@ class BinanceClient:
           → `_request_read`，按配置对瞬时错误重试（沿用既有重试语义）。
         - 下单 POST 始终使用写路径，结果未知时只按原客户端标识查证。
         """
+        streams = getattr(self, "_market_streams", None)
+        if (streams is not None and method == "GET" and signed is False and not self.testnet
+                and self.base_url in ("https://fapi.binance.com", "https://papi.binance.com")):
+            quote = streams.read(endpoint, params)
+            if quote is not None:
+                return quote
         if not is_api_retry_enabled() and endpoint not in _ORDER_WRITE_ENDPOINTS:
             return await self._request_read(method, endpoint, params, signed)
 

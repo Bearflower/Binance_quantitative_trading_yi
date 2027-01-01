@@ -283,3 +283,24 @@ async def test_cross_cutover_does_not_show_unverified_classic_amount(monkeypatch
     actual = await service._ledger_report(start, end, report_type="weekly")
     assert actual["cutover_income_gap"] == {"start_ms": cutover - 100, "end_ms": cutover}
     assert actual.get("verified_classic_income") is None
+
+
+@pytest.mark.asyncio
+async def test_classic_capital_query_excludes_pre_switch_equity(monkeypatch):
+    from types import SimpleNamespace
+    from dashboard.backend.services import exchange_ledger as ledger
+    cut = datetime(2026, 11, 25, 4, tzinfo=timezone.utc)
+    data = dict(report(), classic_cutover_ms=ledger._ms(cut), publication_status="published",
+                start_ms=ledger._ms(cut-timedelta(days=5)), end_ms=ledger._ms(cut+timedelta(days=5)))
+    svc = Service()
+    svc._db_manager = SimpleNamespace(fetch_all=AsyncMock(return_value=[]))
+    monkeypatch.setattr(ledger, "realized_income_metrics", lambda *a, **kw: a[1])
+    monkeypatch.setenv("TRADE_ACCOUNT_ID", "main")
+    assert await svc._realized_performance(data, []) == {}
+    svc._db_manager.fetch_all.assert_awaited_once()
+    sql, account, cutoff, start, _ = svc._db_manager.fetch_all.await_args.args
+    assert "classic_daily" in sql and start == cut.date() and cutoff == ledger._ms(cut)
+    svc._db_manager.fetch_all.reset_mock()
+    data["end_ms"] = ledger._ms(cut-timedelta(days=1))
+    assert await svc._realized_performance(data, []) == {}
+    svc._db_manager.fetch_all.assert_not_awaited()

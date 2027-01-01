@@ -218,7 +218,11 @@ def _update(path, cost, priority, report=0, until=0, *, check_only=False):
     with closing(_open(path)) as db, db:
         if db.execute('PRAGMA journal_mode').fetchone() != ('wal',):
             raise ValueError('共享时钟日志模式异常')
-        db.execute('BEGIN IMMEDIATE')
+        # A preflight is advisory only. WAL readers use one snapshot without
+        # competing for the writer slot. Every debit still rechecks atomically.
+        if check_only:
+            db.execute('PRAGMA query_only=ON')
+        db.execute('BEGIN' if check_only else 'BEGIN IMMEDIATE')
         [(version, identity, limit, reserved, blocked)] = db.execute(
             'SELECT * FROM policy LIMIT 2').fetchall()
         _policy(limit, reserved)
@@ -234,8 +238,11 @@ def _update(path, cost, priority, report=0, until=0, *, check_only=False):
             raise ValueError('共享时钟身份或禁令异常')
         now = _now()
         stamp = int(now)
-        db.execute('DELETE FROM usage WHERE second < ?', (stamp-WINDOW,))
-        rows = db.execute('SELECT * FROM usage ORDER BY second DESC LIMIT ?', (WINDOW+2,)).fetchall()
+        first_second = stamp - WINDOW
+        if not check_only:
+            db.execute('DELETE FROM usage WHERE second < ?', (first_second,))
+        rows = db.execute('SELECT * FROM usage WHERE second >= ? ORDER BY second DESC LIMIT ?',
+                          (first_second, WINDOW+2)).fetchall()
         boundary_expiry = stamp + 1
         if version == 3:
             # A row with an exchange observation always retains its whole
@@ -254,8 +261,9 @@ def _update(path, cost, priority, report=0, until=0, *, check_only=False):
             if rows and rows[-1][0] == stamp-WINDOW and rows[-1][2] == 0:
                 boundary_expiry = oldest_charge + WINDOW
                 if now >= boundary_expiry:
-                    db.execute('DELETE FROM lanes WHERE second=?', (stamp-WINDOW,))
-                    db.execute('DELETE FROM usage WHERE second=?', (stamp-WINDOW,))
+                    first_second += 1
+                    if not check_only:
+                        db.execute('DELETE FROM usage WHERE second=?', (stamp-WINDOW,))
                     rows.pop()
         local = peak = 0
         R = s_R = 0
@@ -311,8 +319,11 @@ def _update(path, cost, priority, report=0, until=0, *, check_only=False):
         # asyncio.to_thread propagates both contexts, including temporary UID reads.
         headroom = 0 if priority else reserved
         if version in (2, 3):
-            db.execute('DELETE FROM lanes WHERE second < ?', (stamp-WINDOW,))
-            facts, attr = db.execute('SELECT coalesce(sum(facts),0),coalesce(sum(attribution),0) FROM lanes').fetchone()
+            if not check_only:
+                db.execute('DELETE FROM lanes WHERE second < ?', (first_second,))
+            facts, attr = db.execute(
+                'SELECT coalesce(sum(facts),0),coalesce(sum(attribution),0) FROM lanes WHERE second >= ?',
+                (first_second,)).fetchone()
             if (type(facts) is not int or type(attr) is not int or min(facts, attr) < 0
                     or facts + attr > local):
                 raise ValueError('invalid reserved lane accounting')
@@ -696,14 +707,14 @@ def _flush(path):
         # Never replay admission, a debit or an HTTP call. Keep _PENDING visible
         # and release _GUARD while SQLite waits, including for incoming bans.
         started = time.monotonic()
-        for attempt in range(1, 4):
+        for attempt in range(1, 5):
             try:
                 _update(path, 0, False, used, until)
             except Exception as exc:
                 elapsed = time.monotonic() - started
                 delay = .01 * attempt
                 busy = _report_busy(exc)
-                if (busy and attempt < 3
+                if (busy and attempt < 4
                         and elapsed + delay + _BUSY_SECONDS < _FLUSH_SECONDS):
                     time.sleep(delay)
                     continue

@@ -364,6 +364,7 @@ class ReturnsData(BaseModel):
     yield_: Optional[float] = Field(None, alias="yield", description="净值变动率（%，未剔除出入金）")
     yield_text: str = Field("--", description="收益率展示文本")
     yield_unavailable: bool = Field(False, description="收益率是否不可用")
+    classic_start_date: Optional[str] = Field(None, description="跨切换期时实际采用的经典账户起始日")
     period_start_equity: Optional[str] = Field(None, description="期初净资产")
     period_pnl: Optional[str] = Field(None, description="期初至今净值变动（未剔除出入金）")
     snapshot_date: str = Field(..., description="快照日期")

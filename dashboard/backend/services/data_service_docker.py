@@ -20,7 +20,7 @@ from shared.readonly_client import ReadOnlyBinanceClient as BinanceClient
 from shared.binance_account_mode import verify_trading_mode
 from shared.accounting.collector_recovery import verify_collector_ledger, collector_flat_observation
 from shared.accounting.account_cutover import classic_cutover_ms
-from shared.accounting.equity_bridge import classic_daily_equity, classic_position_owner, money, read_financial_anchors
+from shared.accounting.equity_bridge import classic_daily_equity, classic_position_owner, money
 from shared.trade_logger import TradeLogger
 from shared.performance_metrics import annualized_sharpe, max_drawdown_ratio
 from shared.strategy_ids import PERFORMANCE_STRATEGY_IDS
@@ -939,7 +939,7 @@ class DataService(ExchangeLedgerDashboardMixin):
 
         逻辑：
           1. 取今日净资产（get_account_equity 的 total_equity）。
-          2. 根据 period 查 public.equity_snapshot 对应期初快照：
+          2. 按当前账户模式查期初快照，经典账户最早取切换日：
              - daily: 昨日 snapshot_date
              - weekly: 本周一 snapshot_date
              - monthly: 本月1号 snapshot_date
@@ -972,8 +972,11 @@ class DataService(ExchangeLedgerDashboardMixin):
         # （如历史快照积累前）一律标记不可用，避免错误地把"最早一条"当期初而算错净盈亏。
         period_start_equity = None
         start_date = self._get_period_start_date(period)
+        truncated = cut_date is not None and start_date < cut_date
+        if truncated:
+            start_date = cut_date
         try:
-            if cut_date and start_date >= cut_date:
+            if cut_date:
                 rows = await classic_daily_equity(self._db_manager, cutover, start_date, start_date)
                 row = rows[0] if rows else None
             else:
@@ -1010,16 +1013,7 @@ class DataService(ExchangeLedgerDashboardMixin):
 
         # 4. 收益率计算
         pnl = f"{equity_float - period_start_equity:.2f}"
-        if cut_date and start_date < cut_date:
-            try:
-                pm_final, classic_open = await read_financial_anchors(
-                    self._db_manager, cutover, purpose="dashboard_returns")
-            except Exception:
-                return self._build_returns_unavailable(period, equity_str, "缺少已核对的账户切换权益锚点")
-            payout = (float(pm_final) / period_start_equity * equity_float / float(classic_open) - 1) * 100
-            pnl = None  # 旧账户权益以 USD 计，经典钱包以 USDT 计，绝对差额不能直接合计。
-        else:
-            payout = (equity_float - period_start_equity) / period_start_equity * 100
+        payout = (equity_float - period_start_equity) / period_start_equity * 100
         payout_round = round(payout, 1)
         text = f"+{payout_round:.1f}%" if payout_round > 0 else f"{payout_round:.1f}%"
 
@@ -1031,6 +1025,7 @@ class DataService(ExchangeLedgerDashboardMixin):
             "yield_unavailable": False,
             "period_start_equity": f"{period_start_equity:.2f}",
             "period_pnl": pnl,
+            "classic_start_date": start_date.isoformat() if truncated else None,
             "snapshot_date": datetime.now(BEIJING_TZ).date().isoformat(),
         }
 
@@ -2743,31 +2738,20 @@ class DataService(ExchangeLedgerDashboardMixin):
     async def _account_equity_series(self, start, end):
         # 切换日缺少经典日终快照时留空，不用旧账户快照充当新钱包净值。
         classic = getattr(self._binance_client, "use_unified_account", True) is False
-        cutover = classic_cutover_ms() if classic else None
-        if classic and cutover is None:
-            return []
-        cut_day = datetime.fromtimestamp(cutover / 1000, BEIJING_TZ).date() if cutover else None
-        old_end = min(end, cut_day - timedelta(days=1)) if cut_day else end
-        pm = await self._db_manager.fetch_all(
+        if classic:
+            cutover = classic_cutover_ms()
+            if not cutover:
+                return []
+            cut_day = datetime.fromtimestamp(cutover / 1000, BEIJING_TZ).date()
+            start = max(start, cut_day)
+            if start > end:
+                return []
+            return await classic_daily_equity(self._db_manager, cutover, start, end)
+        return await self._db_manager.fetch_all(
             "SELECT snapshot_date,total_equity FROM public.equity_snapshot "
             "WHERE snapshot_date >= $1 AND snapshot_date <= $2 ORDER BY snapshot_date",
-            start, old_end,
-        ) if start <= old_end else []
-        if cut_day is None or end < cut_day:
-            return pm
-        recent = await classic_daily_equity(self._db_manager, cutover, max(start, cut_day), end)
-        if not pm:
-            return recent
-        if not recent:
-            return []
-        try:
-            pm_final, classic_open = await read_financial_anchors(
-                self._db_manager, cutover, purpose="dashboard_history")
-        except Exception:
-            logger.warning("未能核验切换权益凭据，仅保留经典期净值")
-            return recent
-        return [dict(row, total_equity=money(row["total_equity"]) * classic_open / pm_final)
-                for row in pm] + list(recent)
+            start, end,
+        ) if start <= end else []
 
     async def _build_account_daily_returns(
         self, start_date, end_date,

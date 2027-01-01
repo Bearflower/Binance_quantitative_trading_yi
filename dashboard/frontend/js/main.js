@@ -601,7 +601,9 @@ async function loadReturns(period, generation) {
             yieldEl.className = 'returns-value ' + (pnlValue >= 0 ? 'positive' : 'negative');
             if (startEl) startEl.textContent = data.period_start_equity != null ? formatUsdt(data.period_start_equity) : '--';
             if (pnlEl) pnlEl.textContent = data.period_pnl != null ? formatUsdt(data.period_pnl) : '--';
-            if (hintEl) hintEl.textContent = data.snapshot_date ? `快照日期 ${data.snapshot_date}` : '';
+            if (hintEl) hintEl.textContent = data.classic_start_date
+                ? `仅统计经典账户，自 ${data.classic_start_date} 起`
+                : (data.snapshot_date ? `快照日期 ${data.snapshot_date}` : '');
         }
     } catch (error) {
         if (generation !== loadGeneration) return;

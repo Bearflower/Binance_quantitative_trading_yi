@@ -30,8 +30,7 @@ from scripts.reconcile_income_attribution import (
 # 值：{rows: 已处理的链接行列表, terminal: 全部行终态, observed_ms: 观测时刻}。
 # 冻结条件（全部满足）：right <= min(fill 覆盖水位, 交易所 now) - 6d；
 #   窗口内每行 actualOrderId>0 且 algoStatus 已终态。
-# 含当前 end_ms 的开放窗口永不冻结、每次重抓。终态闭合窗口的行不会再变，因此
-# 只需按冻结条件判定是否命中，无需摘要比对（无 payload_sha256 字段）。
+# 开放窗口和已闭合窗口均需比对成交时间序列，补录导致序列变化时重抓。
 _LINK_CACHE: dict = {}
 
 # algo 单的终态集合（不再变化）。Binance allAlgoOrders 的 algoStatus 取值。
@@ -212,7 +211,9 @@ async def _read_link_batches(client, symbols, start_ms, end_ms, batch_windows, *
     # fill_times_by_symbol 缺失或异常 → fail-safe 回退旧全窗口语义（不 fail-open 到少请求）。
     # 这里必须完全复刻旧实现：batch_windows 为 0 时一次抓全部 symbols；否则每 symbol
     # 一次 check_link_batch + _fetch_links([symbol])，保持调用次数与预检语义一致。
-    if not batch_windows or fill_times_by_symbol is None:
+    # A successful full preflight is not a reason to discard verified fill
+    # windows. Keep unscoped/manual callers out of the shared account cache.
+    if fill_times_by_symbol is None or not account or cutover_ms is None:
         if not batch_windows:
             return await _fetch_links(client, symbols, start_ms, end_ms)
         from shared.egress_budget import check_link_batch
@@ -252,7 +253,8 @@ async def _read_link_batches(client, symbols, start_ms, end_ms, batch_windows, *
             closed = _window_closed(right_i, fill_watermark_ms, exchange_now_ms)
             cache_key = (account, mode, endpoint, symbol, left_i, right_i, 1000, eff_cutover)
             cached = _LINK_CACHE.get(cache_key)
-            if closed and cached and cached["terminal"]:
+            if (closed and cached and cached["terminal"]
+                    and cached.get("fill_mark") == mark):
                 buckets[index] = list(cached["rows"])
                 continue
             if not closed:
@@ -265,7 +267,7 @@ async def _read_link_batches(client, symbols, start_ms, end_ms, batch_windows, *
                     buckets[index] = list(open_cached["rows"])
                     continue
             to_fetch.add(index)
-        if to_fetch:
+        if to_fetch and batch_windows:
             await check_link_batch(len(to_fetch))
         # on_window 回调：把本轮实抓到的窗口行按索引落桶，并写入冻结缓存（仅闭合且终态时）。
         def _cache_window(sym, idx, w_left, w_right, window_rows,
@@ -281,6 +283,7 @@ async def _read_link_batches(client, symbols, start_ms, end_ms, batch_windows, *
                         "rows": list(window_rows),
                         "terminal": True,
                         "observed_ms": _now_ms,
+                        "fill_mark": fill_marks[idx],
                     }
                 else:
                     open_key = (_account, mode, endpoint, sym, w_left, 'open', _eff_cutover)

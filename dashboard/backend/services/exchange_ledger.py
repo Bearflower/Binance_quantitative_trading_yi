@@ -124,23 +124,24 @@ class ExchangeLedgerDashboardMixin:
         if (report.get('publication_status') == 'published'
                 and report.get('account_coverage_complete') and start < end):
             try:
-                equity_rows = await self._db_manager.fetch_all(
-                    'SELECT snapshot_date, total_equity, '
-                    "(updated_at::date = snapshot_date AND updated_at::time >= TIME '15:30' "
-                    "AND updated_at::time < TIME '15:31') AS scheduled_utc "
-                    'FROM public.equity_snapshot '
-                    'WHERE snapshot_date >= $1 AND snapshot_date < $2 ORDER BY snapshot_date',
-                    start - timedelta(days=1), end - timedelta(days=1))
                 cutover = report.get("classic_cutover_ms")
-                if cutover and report["end_ms"] >= cutover:
+                if cutover:
                     from shared.accounting.equity_bridge import classic_daily_equity
                     cut_day = datetime.fromtimestamp(cutover / 1000, BEIJING).date()
-                    # 切换日的全天收益不能使用前一日 PM 权益作分母。
-                    equity_rows = [r for r in equity_rows if r["snapshot_date"] + timedelta(days=1) < cut_day]
-                    recent = await classic_daily_equity(self._db_manager, cutover,
-                                                         max(start - timedelta(days=1), cut_day),
-                                                         end - timedelta(days=1))
-                    equity_rows.extend(recent)
+                    # Keep published income intact. No PM denominators or
+                    # pre-switch capital for a full day spanning cutover.
+                    first = max(start - timedelta(days=1), cut_day)
+                    last = end - timedelta(days=1)
+                    equity_rows = (await classic_daily_equity(self._db_manager, cutover, first, last)
+                                   if first <= last else [])
+                else:
+                    equity_rows = await self._db_manager.fetch_all(
+                        'SELECT snapshot_date, total_equity, '
+                        "(updated_at::date = snapshot_date AND updated_at::time >= TIME '15:30' "
+                        "AND updated_at::time < TIME '15:31') AS scheduled_utc "
+                        'FROM public.equity_snapshot '
+                        'WHERE snapshot_date >= $1 AND snapshot_date < $2 ORDER BY snapshot_date',
+                        start - timedelta(days=1), end - timedelta(days=1))
                 account_capital = {row['snapshot_date'] + timedelta(days=1): row['total_equity']
                                    for row in equity_rows}
                 if yearly:

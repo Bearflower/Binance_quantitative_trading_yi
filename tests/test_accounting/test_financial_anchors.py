@@ -147,18 +147,21 @@ async def test_wrong_side_even_when_all_times_match(tmp_path, monkeypatch, idx):
         await read(rows)
 
 
-async def test_history_retains_only_classic_without_history_scope(tmp_path, monkeypatch):
+async def test_dashboard_history_only_uses_classic_even_with_approved_anchors(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "dashboard/backend"))
     from dashboard.backend.services.data_service_docker import DataService
     rows, review, captures = samples()
     service = DataService()
     service._binance_client = SimpleNamespace(use_unified_account=False)
     start, end = STAMP.date() - timedelta(days=2), STAMP.date() + timedelta(days=2)
-    old = [dict(snapshot_date=start, total_equity=220)]
     recent = [dict(snapshot_date=end, total_equity=60)]
-    service._db_manager = SimpleNamespace(fetch_all=AsyncMock(side_effect=[old, recent, rows] * 2))
-    pin_samples(tmp_path, monkeypatch, review, captures)
-    assert await service._account_equity_series(start, end) == [dict(snapshot_date=start, total_equity=100), *recent]
-    review["purposes"] = ["dashboard_returns"]
+    service._db_manager = SimpleNamespace(fetch_all=AsyncMock(return_value=recent))
     pin_samples(tmp_path, monkeypatch, review, captures)
     assert await service._account_equity_series(start, end) == recent
+    query, account, cutover, first, last = service._db_manager.fetch_all.await_args.args
+    assert "classic_daily" in query and (account, cutover, first, last) == ("main", CUT, STAMP.date(), end)
+    assert await service._account_equity_series(start, STAMP.date()-timedelta(days=1)) == []
+    service._db_manager.fetch_all.assert_awaited_once()
+    service._binance_client.use_unified_account = True
+    await service._account_equity_series(start, end)
+    assert "public.equity_snapshot" in service._db_manager.fetch_all.await_args.args[0]
