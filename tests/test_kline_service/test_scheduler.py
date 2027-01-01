@@ -497,3 +497,29 @@ async def test_ws_committed_bar_rotating_audit_and_stale_fallback():
     assert collector.collect_klines.await_count == 2
     assert collector.store_klines.await_count == 2
     assert ("OLDUSDT", "1h") not in collector.ws_stored_opens
+
+
+@pytest.mark.asyncio
+async def test_verified_restart_audits_once_and_pauses_on_deferral(monkeypatch):
+    from services.kline_service.core import egress_budget
+    from services.kline_service.core.scheduler import TaskScheduler
+    pair = ("ETHUSDT", "1h")
+    collector = AsyncMock()
+    collector.verified_opens = {}
+    scheduler = TaskScheduler(collector, "websocket", [pair])
+    scheduler.attach_stream(MagicMock())
+    check = AsyncMock(side_effect=egress_budget.Deferred("cooldown"))
+    monkeypatch.setattr(egress_budget, "_admission", check)
+    with patch("services.kline_service.core.scheduler.datetime") as clock:
+        for n in range(10, 20):
+            collector.verified_opens[pair] = n * 3600000
+            clock.now.return_value.timestamp.return_value = (n + 1) * 3600 + 7
+            await scheduler._sample_validate_recent()
+        check.assert_awaited_once_with(1, priority=False, check_only=True)
+        collector.collect_klines.assert_not_awaited()
+        assert not scheduler._sampled_opens
+        collector.verified_opens.clear()
+        scheduler.reconcile_pairs.append(("BTCUSDT", "1h"))
+        await scheduler._sample_validate_recent()
+        assert check.await_count == 2
+        collector.collect_klines.assert_not_awaited()

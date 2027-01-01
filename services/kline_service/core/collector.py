@@ -60,6 +60,7 @@ class KlineCollector:
         self.strict_errors = strict_errors
 
         self.ws_stored_opens = {}
+        self.verified_opens = {}
         self.running = False
         self.stats = {
             "total_collected": 0,
@@ -627,7 +628,11 @@ class KlineCollector:
             else:
                 summary["dynamic_checked"] += 1
             try:
+                self.verified_opens.pop((symbol, interval), None)
                 result = await self.backfill_gap(symbol, interval)
+                if (result.get("verified") is True and not result.get("skipped")
+                        and type(result.get("gap_end")) is int):
+                    self.verified_opens[symbol, interval] = result["gap_end"]
                 if result.get("gap_bars", 0) > 0:
                     summary["backfilled"] += 1
                     summary["filled_bars"] += int(result.get("inserted", 0))

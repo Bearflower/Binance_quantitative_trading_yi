@@ -436,8 +436,12 @@ class TaskScheduler:
         stored = getattr(self.collector, "ws_stored_opens", None)
         if not isinstance(stored, dict):
             stored = {}
-        for pair in set(stored) - active:
-            stored.pop(pair, None)
+        verified = getattr(self.collector, "verified_opens", None)
+        if not isinstance(verified, dict):
+            verified = {}
+        for evidence in (stored, verified):
+            for pair in set(evidence) - active:
+                evidence.pop(pair, None)
         skipped = requested = 0
         self._sampled_opens = {
             pair: start for pair, start in self._sampled_opens.items() if pair in active
@@ -454,12 +458,23 @@ class TaskScheduler:
                 if self._sampled_opens.get((symbol, interval), -1) >= start:
                     continue
                 pair = (symbol, interval)
-                if stored.get(pair) == start:
+                # A restart loses in-memory WS receipts. A completed integrity
+                # scan of this exact close also qualifies, unlike a skipped table.
+                if stored.get(pair) == start or verified.get(pair) == start:
                     # Spread audits across symbols and rotate deterministically across bars.
                     slot = zlib.crc32(symbol.encode()) % 10
                     if (start - offset) // step % 10 != slot:
                         skipped += 1
                         continue
+                if self.kline_stream is not None:
+                    from . import egress_budget
+                    try:
+                        # A check is never a debit or transport authorization.
+                        # Gap repair has its own independent schedule.
+                        await egress_budget._admission(1, priority=False, check_only=True)
+                    except egress_budget.Deferred as exc:
+                        logger.info(f"收盘抽查等待下轮，配额预检={type(exc).__name__}")
+                        break
                 requested += 1
                 end = start + step - 1
                 bars = await self.collector.collect_klines(
@@ -473,7 +488,7 @@ class TaskScheduler:
             except Exception as e:
                 logger.warning(f"WS 抽样校验失败：{symbol} {interval} - {e}")
 
-        logger.info(f"收盘校验 WS已入库免查={skipped} REST请求={requested}")
+        logger.info(f"收盘校验 已核验免查={skipped} REST请求={requested}")
 
     async def _refresh_registry_cache(self):
         """周期重载注册表内存缓存（refresh_active 内部已做异常兜底并保留旧缓存）"""
