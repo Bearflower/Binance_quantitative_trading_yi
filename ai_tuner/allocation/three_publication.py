@@ -13,7 +13,7 @@ from shared.accounting.report_reader import read_monthly_economic_report
 from ai_tuner.monitor import sampler
 from ai_tuner.monitor.classic_account_risk import risk_allows_allocation
 from .classic_publication import CST, _attribution_ready, _entries, risk_policy_digest
-from shared.accounting.monthly_math import digest
+from shared.accounting.monthly_math import approved_rule, digest
 from shared.accounting.monthly_receipt import build, seal
 
 MODE = 'three_strategy_v1'
@@ -111,7 +111,65 @@ def january_permitted(policy, period, proofs):
             and proofs == JANUARY['policies'])
 
 
+FEBRUARY = '2027-02'
+FEBRUARY_ENV = 'FEBRUARY_SETTLEMENT_PIN'
+
+
+def settlement_scope(period):
+    january = os.getenv('JANUARY_SETTLEMENT_PIN')
+    february = os.getenv(FEBRUARY_ENV)
+    if january is not None:
+        check(february is None and period == '2027-01' and january == JANUARY_PIN,
+              'outside_approved_january')
+    if period == FEBRUARY or february is not None:
+        check(period == FEBRUARY and february and len(february) == 64
+              and all(c in '0123456789abcdef' for c in february), 'outside_approved_february')
+    return january, february
+
+
+async def _february_manifest(conn, policy):
+    """Derive the review candidate only. This function never grants permission."""
+    check(policy and policy.account_id == ACCOUNT and policy.automatic_allocation is True
+          and policy.revision == JANUARY['revision']
+          and policy.receipt_sha256 == JANUARY['history'], 'february_history_changed')
+    proofs = {}
+    for sid in sorted(MAIN):
+        previous = await conn.fetchrow("""SELECT * FROM trading.strategy_risk_policy
+            WHERE account_id=$1 AND strategy_id=$2 AND revision=6""", ACCOUNT, sid)
+        check(previous and risk_policy_digest(previous) == JANUARY['policies'][sid],
+              'february_predecessor_changed')
+        row = await conn.fetchrow(ACTIVE_POLICY, ACCOUNT, sid)
+        check(row and row['account_id'] == ACCOUNT and row['strategy_id'] == sid
+              and row['revision'] == 7 and row['freeze_allocation'] is True
+              and row['allow_add'] is False and row['mode'] in ('reduced', 'capped')
+              and all(row[k] == previous[k] for k in ('mode', 'multiplier', 'ratio_cap', 'entry_ceiling'))
+              and amount(row['entry_ceiling']) <= amount(policy.payload['entry_risk_ceilings_usdt'][sid])
+              and row['effective_at'] > previous['effective_at']
+              and row['expires_at'] > row['effective_at']
+              and row['expires_at'] - row['effective_at'] <= timedelta(days=31),
+              'february_policy_changed')
+        proofs[sid] = risk_policy_digest(row)
+    return dict(period=FEBRUARY, account=ACCOUNT, method=MODE, history=policy.receipt_sha256,
+                history_revision=policy.revision, revision=7, policies=proofs,
+                rule=digest(approved_rule()), retired_in_pool='0')
+
+
+async def preview_february(conn):
+    """Read a consistent snapshot and return a draft for independent approval."""
+    async with conn.transaction(isolation='repeatable_read', readonly=True):
+        policy = await read_history_acceptance(conn, ACCOUNT, now=await clock(conn))
+        manifest = await _february_manifest(conn, policy)
+        return dict(status='DRAFT_NOT_AUTHORIZED', manifest=manifest, candidate_sha256=digest(manifest))
+
+
+ACTIVE_POLICY = """SELECT p.* FROM trading.strategy_risk_policy p
+    JOIN trading.strategy_risk_active a USING(account_id,strategy_id,revision)
+    WHERE p.account_id=$1 AND p.strategy_id=$2 AND p.effective_at <= clock_timestamp()
+    AND p.expires_at > clock_timestamp()"""
+
+
 async def authorize(conn, policy, period=None):
+    pin, february = settlement_scope(period)
     from scripts.ops.four_strategy import INVENTORY
     retired = await conn.fetchrow(INVENTORY, ACCOUNT)
     check(retired and all(retired[key]==0 for key in
@@ -119,19 +177,20 @@ async def authorize(conn, policy, period=None):
     caps = policy.payload['allocation_ceilings_usdt']
     entry = policy.payload['entry_risk_ceilings_usdt']
     check(set(caps) == {*MAIN, 'hrs'} == set(entry), 'approval_scope')
+    if february is not None:
+        manifest = await _february_manifest(conn, policy)
+        check(digest(manifest) == february, 'february_pin_mismatch')
+        return manifest['policies']
     proofs = {}
-    pin = os.getenv("JANUARY_SETTLEMENT_PIN")
     for sid in sorted(MAIN):
-        row = await conn.fetchrow("""SELECT p.* FROM trading.strategy_risk_policy p
-            JOIN trading.strategy_risk_active a USING(account_id,strategy_id,revision)
-            WHERE p.account_id=$1 AND p.strategy_id=$2 AND p.effective_at <= clock_timestamp()
-            AND p.expires_at > clock_timestamp()""", ACCOUNT, sid)
+        row = await conn.fetchrow(ACTIVE_POLICY, ACCOUNT, sid)
         check(row and row['mode'] in ('reduced','capped') and row['allow_add'] is False
               and amount(row['entry_ceiling']) <= amount(entry[sid]), 'entry_policy_invalid')
         proofs[sid] = risk_policy_digest(row)
         if pin is not None:
             check(row['revision'] == 6 and row['freeze_allocation'] is True, 'january_policy_changed')
         elif row['freeze_allocation'] is not False:
+            check(row['revision'] != 7, 'revision_seven_requires_february_scope')
             override = policy.payload.get('allocation_freeze_overrides', {}).get(sid, {})
             check(row['freeze_allocation'] is True and override.get('revision') == row['revision']
                   and override.get('policy_sha256') == proofs[sid], 'unapproved_freeze')
@@ -158,9 +217,7 @@ async def settle(conn, jobs, risk):
     left = (right-timedelta(days=1)).replace(day=1)
     source = left.strftime('%Y-%m')
     check(local.day <= 3 and period >= '2027-01', 'outside_settlement_window')
-    if 'JANUARY_SETTLEMENT_PIN' in os.environ:
-        check(period == '2027-01' and os.getenv('JANUARY_SETTLEMENT_PIN') == JANUARY_PIN,
-              'outside_approved_january')
+    settlement_scope(period)
     existing = await conn.fetch("SELECT id,entries,status FROM public.capital_allocation "
         "WHERE left(month::text,7)=$1 LIMIT 2",period)
     policy = await read_history_acceptance(conn,ACCOUNT,now=now)
