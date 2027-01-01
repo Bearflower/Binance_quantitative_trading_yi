@@ -44,9 +44,15 @@ SELECT json_build_object(
  'reasons',(SELECT p->'reasons' FROM last_point),
  'dd',(SELECT p->>'max_drawdown_ratio' FROM last_point),
  'limit',(SELECT p->>'limit_ratio' FROM last_point)) FROM day;
-SELECT json_build_object('month',month,'state',status,'entries',
+SELECT json_build_object('month',left(month::text,7),'state',status,
+ 'receipt_count',(SELECT count(*) FROM trading.monthly_settlement_receipt r
+   WHERE r.account_id='default' AND r.period=left(c.month::text,7) AND r.allocation_id=c.id),
+ 'copies',(SELECT count(*) FROM public.capital_allocation z WHERE left(z.month::text,7)=left(c.month::text,7)),
+ 'entry_count',jsonb_array_length(c.entries::jsonb),
+ 'retired',(SELECT json_agg(x->>'retired_in_pool') FROM jsonb_array_elements(c.entries::jsonb) x),
+ 'entries',
  (SELECT json_object_agg(x->>'strategy_id',x->>'allocated_amount') FROM jsonb_array_elements(entries::jsonb) x))
- FROM public.capital_allocation WHERE status='active' ORDER BY id DESC LIMIT 1;
+ FROM public.capital_allocation c WHERE status='active' ORDER BY id DESC LIMIT 1;
 SELECT coalesce(json_object_agg(strategy_id,json_build_object('mode',mode,'expires',expires_at,
  'effective',effective_at,'frozen',freeze_allocation,'add',allow_add,'cap',entry_ceiling)), '{}')
  FROM trading.strategy_risk_active JOIN trading.strategy_risk_policy USING(account_id,strategy_id,revision)
@@ -159,8 +165,9 @@ def cycles(lines, now):
 
 def fact_report(now):
     # Stream one day. Bound memory regardless of the number of SQL debug lines.
-    cmd=['timeout','35','docker','logs','--since',str(now//1000-86400),
-         '--until',str(now//1000),'trading_system-execution-facts']
+    cmd=['timeout','35','journalctl','-q','--no-pager','-o','cat',
+         'CONTAINER_NAME=trading_system-execution-facts',
+         '--since','@'+str(now//1000-86400),'--until','@'+str(now//1000)]
     with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True) as p:
         try:
             result=cycles(p.stdout,now)
@@ -182,17 +189,6 @@ def job_status(lines):
                 status[key]='调度完成' if line.rstrip().endswith('executed successfully') else '调度异常'
     return ('昨日'+'，'.join(label+' '+status[k] for k,label in jobs.items()),
             any(v!='调度完成' for v in status.values()))
-
-
-def jobs_report(now):
-    start=(now-dt.timedelta(days=1)).replace(hour=10,minute=0,second=0,microsecond=0)
-    cmd=['timeout','20','docker','logs','--since',str(int(start.timestamp())),
-         '--until',str(int(start.timestamp())+5400),'ai-tuner']
-    with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True) as p:
-        result=job_status(p.stdout)
-        if p.wait()!=0:
-            raise ValueError('scheduler query failed')
-        return result
 
 
 JOB_JOURNAL = Path('/root/trading_system/logs/ai_tuner/ai-tuner-jobs.jsonl')
@@ -235,6 +231,28 @@ def journal_job_status(rows, now):
     return ('昨日' + '，'.join(labels), any(not item.endswith('调度完成') for item in labels))
 
 
+def recovered_trial(root, now):
+    import hashlib
+    slot=(now.astimezone(TZ)-dt.timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0)
+    day=slot.date().isoformat()
+    try:
+        record=json.loads((root/'recovery'/(day+'.json')).read_bytes())
+        if (record.get('day')!=day or record.get('phase')!='done' or record.get('account')!='default'
+                or record.get('strategy')!='btc_eth_aggressive' or type(record.get('attempt'))!=int
+                or record['attempt'] not in (2,3)):
+            return None
+        target=root/'reports'/slot.astimezone(dt.timezone.utc).strftime('daily-%Y%m%dT%H%M%SZ')/'btc_eth_aggressive.json'
+        raw=target.read_bytes()
+        report=json.loads(raw)
+        if (hashlib.sha256(raw).hexdigest()==record['report_sha256']
+                and dt.datetime.fromisoformat(report['window_end'])==slot
+                and dt.datetime.fromisoformat(report['window_start'])==slot-dt.timedelta(days=1)
+                and re.fullmatch('[A-Z_]{2,40}',report['status'])):
+            return report['status']
+    except (KeyError,ValueError,TypeError,AttributeError,OSError):
+        return None
+
+
 def jobs_report(now, journal=JOB_JOURNAL):
     paths = [Path(journal)] + [Path(str(journal) + f'.{i}') for i in range(1, 4)]
     rows = []
@@ -255,7 +273,24 @@ def jobs_report(now, journal=JOB_JOURNAL):
     if not found:
         return ('昨日' + '，'.join(f'{label} 回执缺失，待核查'
                                  for label in JOURNAL_JOBS.values()), True)
-    return journal_job_status(rows, now)
+    note, warn = journal_job_status(rows, now)
+    if journal == JOB_JOURNAL and warn:
+        recovered = recovered_trial(Path(journal).parent / 'reduced_trial', now)
+        if recovered:
+            note += '。日评估补跑产物已核验，保留原调度异常。评估结果 '+recovered
+    if journal == JOB_JOURNAL and '缺结束记录' in note:
+        start = (now - dt.timedelta(days=1)).replace(hour=10,minute=5,second=0,microsecond=0)
+        try:
+            query = subprocess.run(['journalctl','-q','--no-pager','-o','cat',
+                'CONTAINER_NAME=ai-tuner','--since','@'+str(int(start.timestamp())),
+                '--until','@'+str(int(start.timestamp())+3600),
+                '--grep','[Ss]cheduler has been shut down|[Ss]hutting down|调度器已停止',
+                '-n','1'], capture_output=True, timeout=8)
+            if query.returncode == 0 and query.stdout.strip():
+                note += '。同期有退出记录，核对评估产物，禁止将提交当完成'
+        except (OSError,subprocess.TimeoutExpired):
+            note += '。退出记录核查失败'
+    return note, warn
 
 
 def risk_gaps(risk):
@@ -695,6 +730,16 @@ def policy(plan,policies,now):
     warnings=[]
     extra=set(entries)-set(NAMES)
     legacy_hrs=None
+    previous=(now.date().replace(day=1)-dt.timedelta(days=1)).strftime('%Y-%m')
+    waiting=(now.day==1 and (now.hour,now.minute)<(9,30)
+             and plan.get('month')==previous and plan.get('state')=='active'
+             and set(NAMES)<=set(entries) and now.strftime('%Y-%m')>='2027-01'
+             and (not extra or (previous=='2026-12' and extra=={'hrs'}
+                                 and Decimal(str(entries['hrs']))==Decimal('52.36'))))
+    if waiting:
+        warnings.append('09:30 首次结算待核验，下列仅为上月历史额度，不作为本月授权。')
+        if extra:
+            legacy_hrs=entries['hrs']
     if (str(plan.get('month'))==now.strftime('%Y-%m') and set(NAMES)<=set(entries)
             and extra=={'hrs'}):
         try:
@@ -702,10 +747,23 @@ def policy(plan,policies,now):
                 legacy_hrs=entries['hrs']
         except (InvalidOperation,ValueError):
             pass
-    if (str(plan.get('month'))!=now.strftime('%Y-%m') or not set(NAMES)<=set(entries)
+    if (not waiting and str(plan.get('month'))!=now.strftime('%Y-%m') or not set(NAMES)<=set(entries)
             or (extra and legacy_hrs is None)):
         warnings.append('待复核计划月份或策略范围')
     rows=[f"主账户计划 {plan.get('month','缺失')}，网格独立。额度与开仓许可分开核对。"]
+    if plan.get('month')==now.strftime('%Y-%m') and plan['month']>='2027-01':
+        if (plan.get('receipt_count')!=1 or plan.get('copies')!=1 or plan.get('entry_count')!=3
+                or set(entries)!=set(NAMES)):
+            warnings.append('结算回执、分配记录或三策略范围异常')
+        else:
+            try:
+                amounts=sorted(Decimal(v) for v in plan['retired'])
+                expected=Decimal('52.36') if plan['month']=='2027-01' else Decimal('0')
+                if amounts!=[0,0,expected]:
+                    raise ValueError()
+                rows.append('本期结算回执 1 条。'+('HRS 52.36 USDT 已计入资金池一次。' if expected else '无退役额度重复计入。'))
+            except (KeyError,TypeError,ValueError,InvalidOperation):
+                warnings.append('退役额度计入次数或金额异常')
     for key,label in NAMES.items():
         item=policies.get(key)
         if not item or entries.get(key) is None:
@@ -779,10 +837,14 @@ def trading(entries,now,data):
     add('成交与收入采集',*data.get('facts',unknown))
     try:
         capital=policy(plan,policies,now)
-    except (KeyError,TypeError,ValueError):
+    except (KeyError,TypeError,ValueError,InvalidOperation):
         capital=unknown
     add('月度资金与风控授权',*capital)
-    add('收益与利润提取',*existing('profit'))
+    profit,profit_warn=existing('profit')
+    if 'PM 期末' in profit and '经典期初' in profit and '不计算' in profit:
+        profit_warn=True
+        profit+='\n核对两端权益原始凭据、审核清单及摘要绑定。缺证时不生成提取建议。'
+    add('收益与利润提取',profit,profit_warn)
     alerts='、'.join(k for k,_,w in sections if w)
     msg=[f'【交易系统每日巡检汇总】{now:%Y-%m-%d %H:%M} 北京时间',
          '核心待核查项 '+(alerts or '未发现异常'),'统计来自本地交易账本，保护单覆盖需另行核验。']
@@ -791,7 +853,13 @@ def trading(entries,now,data):
     msg.append('\n\n━━━━━━━━━━ 研究附录（不参与实盘放行）')
     msg.append('MCTPS 方向研究\n'+(shadow or '未取得独立影子明细'))
     for key in ('btc_xau','xau'):
-        msg.append(key.upper()+' '+entries.get(key,{}).get('summary','')+'\n'+existing(key)[0])
+        summary=entries.get(key,{}).get('summary','')
+        if key=='btc_xau' and summary=='正常':
+            summary='采集正常，收益和回撤是否达标见下文'
+        body=existing(key)[0]
+        if key=='xau' and ('行情注册已失效' in body or '行情注册缺失' in body):
+            body+='\nXAUUSDT 按固定标的采集。动态注册状态单列，实时覆盖见核心行情，历史异常仍须核查。'
+        msg.append(key.upper()+' '+summary+'\n'+body)
     return '\n'.join(msg)
 
 

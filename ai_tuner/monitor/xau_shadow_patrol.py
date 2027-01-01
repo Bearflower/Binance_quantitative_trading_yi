@@ -168,14 +168,34 @@ class XAUShadowPatrol:
             OBSERVATION_START, OBSERVATION_END, now - timedelta(days=1), now,
         )
         dup = int((continuity or {}).get("duplicate_hours") or 0)
-        lines.append(f"校准版跨 run 重复小时: {dup}（历史基线 6）")
+        lines.append(f"原观察期校准版跨 run 重复小时: {dup}（历史基线 6）")
         recent = (continuity or {}).get("recent_duplicates")
         if recent is None and (dup or not continuity):
             issues.append("跨 run 重复事件时间未核验")
         elif recent:
             issues.append(f"过去24小时新增跨 run 重复事件涉及 {recent} 小时")
         elif dup > 6:
-            issues.append("历史跨 run 重复超出基线，过去24小时无新增")
+            issues.append("历史跨 run 重复超出基线，原观察期过去24小时无新增")
+        # The old review window is frozen. Never add newer duplicates to its
+        # baseline, or silently drop evidence after the review ended.
+        if now > OBSERVATION_END:
+            later = await self.db.fetch_one(
+                "SELECT count(*) AS duplicate_hours, "
+                "count(*) FILTER (WHERE last_event >= $3) AS recent_duplicates "
+                "FROM (SELECT scheduled_at,max(evaluated_at) AS last_event "
+                "FROM research.shadow_decision_events WHERE symbol='XAUUSDT' "
+                "AND profile_id='xau_calibrated' AND scheduled_at >= $1 "
+                "AND scheduled_at < $2 AND evaluated_at < $2 "
+                "GROUP BY scheduled_at HAVING count(*) > 1) slots",
+                OBSERVATION_END, now, now - timedelta(days=1))
+            latest = (later or {}).get("recent_duplicates")
+            total = (later or {}).get("duplicate_hours")
+            if type(total) is not int or type(latest) is not int or not 0 <= latest <= total:
+                issues.append("观察期后重复事件未核验")
+            else:
+                lines.append(f"观察期后重复小时 {total}，近24小时新增 {latest}（不并入历史基线）")
+                if total:
+                    issues.append(f"观察期后重复 {total} 小时，近24小时新增 {latest}")
         gap_row = await self.db.fetch_one(
             "SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE slot.scheduled_at >= $3) AS recent_gaps "
             "FROM generate_series($1::timestamptz, $2::timestamptz, "
@@ -219,7 +239,7 @@ class XAUShadowPatrol:
             days = (expires - now).total_seconds() / 86400
             lines.append(f"行情注册: {registration['status']}, 到期 {expires:%Y-%m-%d %H:%M} UTC, 剩余 {days:.1f} 天")
             if registration["status"] != "active" or days <= 0:
-                issues.append("行情注册已失效")
+                issues.append("动态行情注册已失效，固定采集另核，不能据此判定断流")
             elif days < 7:
                 lines.append("续期提醒: 需人工授权；一次续期仍需核对能否覆盖 12-23 观察终点")
         else:

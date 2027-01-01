@@ -288,7 +288,7 @@ class ProfitExtractionJob:
             logger.info("profit_reconstruction_blocked", reason=str(exc))
             return dict(action="skip", reason="reconstruction_evidence_blocked", detail=str(exc))
 
-    async def _run_reconstructed_locked(self,conn,account_info,initial_capital,receipt,receipt_sha,account,cutover):
+    async def _run_reconstructed_locked(self,conn,account_info,initial_capital,receipt,receipt_sha,account,cutover, *, preview=False):
         from ai_tuner.allocation.profit_reconstruction import ReconstructionBlocked, assess, number
         row = await conn.fetchrow(
             "SELECT payload FROM trading.classic_account_risk_point "
@@ -336,6 +336,9 @@ class ProfitExtractionJob:
             available=account_info.get("availableBalance"),
             ratio=self.extraction_cfg.get("extract_ratio", .5),
             minimum=self.extraction_cfg.get("min_extract_usdt", 10))
+        if preview:
+            # Read-only deployment verification must never claim a week or move a peak.
+            return {"action": "preview", "reason": result["reason"]}
         # Preserve every observed upper peak, including on skips; CAS-free monotone SQL.
         # A new reviewed receipt also inherits all prior peaks for this account/cutover.
         await conn.execute(

@@ -91,7 +91,7 @@ check_project_status() {
             # 检查每个匹配的容器
             while IFS= read -r CONTAINER_NAME; do
                 CONTAINER_STATUS=$(docker inspect --format '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null)
-                CONTAINER_HEALTH=$(docker inspect --format '{{.State.Health.Status}}' "$CONTAINER_NAME" 2>/dev/null || echo "unknown")
+                CONTAINER_HEALTH=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$CONTAINER_NAME" 2>/dev/null || echo "unknown")
                 
                 if [[ "$CONTAINER_STATUS" == "running" ]]; then
                     if [[ "$CONTAINER_NAME" == "grid-custody-122" || "$CONTAINER_NAME" == "grid-watch-122" ]]; then
@@ -102,7 +102,11 @@ check_project_status() {
                         else
                             record_result "ERROR" "HRS 盘口观察器心跳或待采状态异常：$CONTAINER_NAME"
                         fi
-                    elif [[ "$CONTAINER_HEALTH" == "healthy" || "$CONTAINER_HEALTH" == "unknown" ]]; then
+                    elif [[ "$CONTAINER_HEALTH" == none && "$CONTAINER_NAME" =~ ^grid-live162-grid-(strategy|realtime)-1$ && "${TRADING_PORTFOLIO:-legacy}" == four-v1 ]]; then
+                        record_result OK "进程运行：$CONTAINER_NAME（无 Docker 健康探针，业务状态见五组件联合核验）"
+                    elif [[ "$CONTAINER_HEALTH" == none ]]; then
+                        record_result WARN "容器运行，无 Docker 健康探针：$CONTAINER_NAME"
+                    elif [[ "$CONTAINER_HEALTH" == "healthy" ]]; then
                         record_result "OK" "Docker 容器运行正常：$CONTAINER_NAME"
                     elif [[ "$CONTAINER_HEALTH" == "unhealthy" ]]; then
                         record_result "ERROR" "Docker 容器运行但状态异常：$CONTAINER_NAME (状态：unhealthy)"
@@ -487,6 +491,18 @@ filter_expected_order_lookup_debug() {
 }
 
 # 函数：检查 Docker 日志错误
+inspection_log_stream() {
+    local driver
+    if [[ "${TRADING_PORTFOLIO:-legacy}" == four-v1 && "$1" =~ ^(trading_system-.*|grid-live162-.*|ai-tuner(-funding-schedule)?|main-risk-sampler)$ ]]; then
+        driver=$(docker inspect --format '{{.HostConfig.LogConfig.Type}}' "$1" 2>/dev/null) || return 1
+        if [[ "$driver" == journald ]]; then
+            timeout 45 journalctl -q --no-pager -o cat "CONTAINER_NAME=$1" --since '24 hours ago'
+            return $?
+        fi
+    fi
+    docker logs --since 24h "$1" 2>&1
+}
+
 check_docker_logs() {
     echo "检查 Docker 日志错误..."
     
@@ -544,7 +560,7 @@ check_docker_logs() {
                             #    仍保留其他 ERROR/FATAL/PANIC，尤其是锁超时与连接失败。
                             ignore_pattern="${pg_timestamp}${pg_session}\[local\][[:space:]]+ERROR:|${pg_prefix}ERROR:.*(${known_errors})|${pg_prefix}FATAL:[[:space:]]+role \"postgres\" does not exist|${pg_prefix}ERROR:[[:space:]]+canceling statement due to user request"
                             if ! ALL_ERRORS=$(
-                                docker logs --since 24h "$CONTAINER_NAME" 2>&1 | sed "s/${ESC_CHAR}\[[0-9;]*[a-zA-Z]//g" | grep -E "${pg_prefix}(ERROR|FATAL|PANIC):[[:space:]]"
+                                inspection_log_stream "$CONTAINER_NAME" | sed "s/${ESC_CHAR}\[[0-9;]*[a-zA-Z]//g" | grep -E "${pg_prefix}(ERROR|FATAL|PANIC):[[:space:]]"
                                 status=("${PIPESTATUS[@]}")
                                 (( status[0] == 0 && status[1] == 0 && status[2] <= 1 ))
                             ); then
@@ -559,7 +575,7 @@ check_docker_logs() {
                             if [[ "${TRADING_PORTFOLIO:-legacy}" == four-v1 &&
                                   "$CONTAINER_NAME" == trading_system-execution-facts ]]; then
                                 if ! ALL_ERRORS=$(
-                                    docker logs --since 24h "$CONTAINER_NAME" 2>&1 | sed "s/${ESC_CHAR}\[[0-9;]*[a-zA-Z]//g" | grep -Ei 'error|^INFO:[[:space:]]+[^[:space:]]+[[:space:]]+-[[:space:]]+"[^"]* HTTP/[0-9.]+"[[:space:]]+5[0-9]{2}([[:space:]]|$)' | grep -vE '^INFO:[[:space:]]+[^[:space:]]+[[:space:]]+-[[:space:]]+"[^"]* HTTP/[0-9.]+"[[:space:]]+[1-4][0-9]{2}([[:space:]]|$)' | python3 "$SCRIPT_DIR/morning_split.py" trim-cycles
+                                    inspection_log_stream "$CONTAINER_NAME" | sed "s/${ESC_CHAR}\[[0-9;]*[a-zA-Z]//g" | grep -Ei 'error|^INFO:[[:space:]]+[^[:space:]]+[[:space:]]+-[[:space:]]+"[^"]* HTTP/[0-9.]+"[[:space:]]+5[0-9]{2}([[:space:]]|$)' | grep -vE '^INFO:[[:space:]]+[^[:space:]]+[[:space:]]+-[[:space:]]+"[^"]* HTTP/[0-9.]+"[[:space:]]+[1-4][0-9]{2}([[:space:]]|$)' | python3 "$SCRIPT_DIR/morning_split.py" trim-cycles
                                     status=("${PIPESTATUS[@]}")
                                     (( status[0] == 0 && status[1] == 0 && status[2] <= 1 &&
                                        status[3] <= 1 && status[4] == 0 ))
@@ -568,7 +584,14 @@ check_docker_logs() {
                                     continue
                                 fi
                             else
-                            ALL_ERRORS=$(docker logs --since 24h "$CONTAINER_NAME" 2>&1 | sed "s/${ESC_CHAR}\[[0-9;]*[a-zA-Z]//g" | grep -Ei 'error|^INFO:[[:space:]]+[^[:space:]]+[[:space:]]+-[[:space:]]+"[^"]* HTTP/[0-9.]+"[[:space:]]+5[0-9]{2}([[:space:]]|$)' | grep -vE '^INFO:[[:space:]]+[^[:space:]]+[[:space:]]+-[[:space:]]+"[^"]* HTTP/[0-9.]+"[[:space:]]+[1-4][0-9]{2}([[:space:]]|$)')
+                            if ! ALL_ERRORS=$(
+                                inspection_log_stream "$CONTAINER_NAME" | sed "s/${ESC_CHAR}\[[0-9;]*[a-zA-Z]//g" | grep -Ei 'error|^INFO:[[:space:]]+[^[:space:]]+[[:space:]]+-[[:space:]]+"[^"]* HTTP/[0-9.]+"[[:space:]]+5[0-9]{2}([[:space:]]|$)' | grep -vE '^INFO:[[:space:]]+[^[:space:]]+[[:space:]]+-[[:space:]]+"[^"]* HTTP/[0-9.]+"[[:space:]]+[1-4][0-9]{2}([[:space:]]|$)'
+                                status=("${PIPESTATUS[@]}")
+                                (( status[0] == 0 && status[1] == 0 && status[2] <= 1 && status[3] <= 1 ))
+                            ); then
+                                record_result ERROR "容器 $CONTAINER_NAME 日志无法完整读取"
+                                continue
+                            fi
                             fi
                             ;;
                     esac

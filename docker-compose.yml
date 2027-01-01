@@ -768,7 +768,15 @@ services:
       - BINANCE_EGRESS_BUDGET_DB=/app/data/egress/egress.db
       - KLINE_SERVICE_URL=${KLINE_SERVICE_URL}
       - DIGEST_OUTBOX_DIR=/app/logs/digest/outbox
+      - PROFIT_RECONSTRUCTION_RECEIPT=/app/profit_reconstruction/receipt.json
+      - PROFIT_RECONSTRUCTION_SHA256=941da6c1384700acb66e57ef64b32d8b1eb4f6c768c6eccdf96035e529672854
     volumes:
+      - type: bind
+        source: /root/trading_system/.releases/profit-reconstruction-evidence-941da6c1384700ac
+        target: /app/profit_reconstruction
+        read_only: true
+        bind:
+          create_host_path: false
       - ./data/egress123:/app/data/egress
       # 仅挂载调优覆盖层；镜像已烘焙当前策略配置与回放核心，避免宿主旧源码覆盖容器代码。
       - ./strategies/btc_eth/tuning_overrides:/app/strategies/btc_eth/tuning_overrides:rw

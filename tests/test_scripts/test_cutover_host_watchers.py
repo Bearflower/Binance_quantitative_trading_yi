@@ -85,10 +85,10 @@ def test_checked_dependencies_and_current_predecessors(tmp_path):
     # 本轮改动文件的 AI_SOURCES 必须是生产宿主旧版本哈希（升级前置条件），
     # 不能填成候选文件哈希，否则 inspect 会报「宿主已有新修订」阻断发布。
     production_old = {
-        'morning_split': '77d82797',
-        'container_inventory': 'cbe6aa7d',
+        'morning_split': 'c3e003ea',
+        'container_inventory': 'eb3d8ca2',
         'mtpcs_entry_probe': 'de789e84',
-        'mtpcs_observation': 'a5f15063',
+        'mtpcs_observation': 'ac79c403',
         'mtpcs_order_archive': '83e56fd9',
         'mtpcs_shadow_summary': '587c623a',
     }

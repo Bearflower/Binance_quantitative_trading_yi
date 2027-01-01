@@ -279,6 +279,29 @@ def inspect_labs(active, path):
     return normal, len(labs), historical_failures, problems
 
 
+# Separate from release/rollback assets. A renamed or restarted container
+# must never inherit the original experiment's disposition.
+GRID_EXPERIMENTS = {
+    **{'grid-shadow3-'+job: 0 for job in ('check','preflight','seed')},
+    **{'gridlocked157-'+job+'-reserve': 0 for job in ('projector','notifier')},
+    **{'grid-observe156-'+job: 137 for job in ('signal','realtime','projector','notifier')},
+    **{'grid-observe156b-'+job: 137 for job in ('signal','realtime')},
+}
+
+
+def grid_retirement(item):
+    name=item['Name'].lstrip('/')
+    if name not in GRID_EXPERIMENTS:
+        return None
+    state=item['State']
+    if (state.get('Status')!='exited' or state.get('Running') is not False
+            or state.get('OOMKilled') is not False or state.get('Error')!=''
+            or state.get('ExitCode')!=GRID_EXPERIMENTS[name]
+            or item['HostConfig']['RestartPolicy']['Name']!='no'):
+        return None
+    return [item['Id'],item['Image'],command_sha256(item),state['FinishedAt'],state['ExitCode']]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
@@ -317,9 +340,18 @@ def main() -> int:
                 try:
                     old = json.loads((live / 'manifest.json').read_bytes())['old']
                     checked = []
+                    pins_path=Path('/root/inspection/grid-retired166.json')
+                    pins=json.loads(pins_path.read_bytes()) if pins_path.exists() else {}
+                    if not isinstance(pins,dict) or set(pins)-set(GRID_EXPERIMENTS):
+                        raise ValueError('invalid inspection pins')
                     for item in active:
                         name = item['Name'].lstrip('/')
-                        if (name in old and old[name][:4] == [item['Id'],item['Name'],item['Image'],'no']
+                        if name in pins and pins[name] and pins[name]==grid_retirement(item):
+                            print('notice', f'历史临时实例 {name} 已退出，退出码 {pins[name][-1]}，未自动重启', sep='\t')
+                        elif name in pins:
+                            checked.append(item)
+                            issues.append('历史临时实例身份或状态变化 '+name)
+                        elif (name in old and old[name][:4] == [item['Id'],item['Name'],item['Image'],'no']
                                 and item['State']['Status'] == 'exited'
                                 and item['HostConfig']['RestartPolicy']['Name'] == 'no'):
                             print('notice', '网格已停止的回退实例 '+name+'，不自动启动', sep='\t')

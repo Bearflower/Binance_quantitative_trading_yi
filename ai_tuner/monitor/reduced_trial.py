@@ -901,9 +901,26 @@ def register_reduced_trial_jobs(scheduler: Any, evaluator: ReducedTrialEvaluator
     """Register bounded calendar jobs; these callbacks cannot mutate policy."""
     if config.get("enabled") is not True:
         return
+    from shared.live_portfolio import four_live
     zone = config.get("timezone", "Asia/Shanghai")
+    daily = evaluator.run_daily
+    if (four_live() and getattr(evaluator, "strategies", ()) == ("btc_eth_aggressive",)
+            and evaluator.account == "default" and zone == "Asia/Shanghai"
+            and config.get("daily_cron", "15 10 * * *") == "15 10 * * *"):
+        from ai_tuner.monitor.daily_recovery import evaluate
+
+        async def daily():
+            return await evaluate(evaluator)
+
+        async def recover():
+            return await evaluate(evaluator, resume=True)
+
+        scheduler.add_job(recover, trigger=CronTrigger.from_crontab("3-58/5 10-11 * * *", timezone=zone),
+                          id="reduced_trial_resume", replace_existing=True, coalesce=True,
+                          max_instances=1, misfire_grace_time=60)
+
     for cadence, method, default in (
-        ("daily", evaluator.run_daily, "15 10 * * *"),
+        ("daily", daily, "15 10 * * *"),
         ("weekly", evaluator.run_weekly, "15 11 * * mon"),
     ):
         trigger = CronTrigger.from_crontab(config.get(cadence + "_cron", default), timezone=zone)

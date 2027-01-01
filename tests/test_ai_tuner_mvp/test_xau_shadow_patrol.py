@@ -123,3 +123,22 @@ async def test_duplicate_window(total, recent, expected):
     result = await XAUShadowPatrol(db, AsyncMock(), now=lambda: now).run_once()
     assert expected in result["message"]
     assert ("新增跨 run 重复事件" in result["message"]) == bool(recent)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("post,recent", [(7,0),(7,1),(7,None)])
+async def test_post_window_duplicate_is_separate(post,recent):
+    now=datetime(2027,1,1,1,0,tzinfo=UTC)
+    db=FakeDB(now)
+    original=db.fetch_one
+    async def read(query,*args):
+        if 'AS last_event' in query:
+            assert args[0]==datetime(2026,12,23,9,tzinfo=UTC)
+            return dict(duplicate_hours=post,recent_duplicates=recent)
+        if 'duplicate_hours' in query:
+            return dict(duplicate_hours=11,recent_duplicates=0)
+        return await original(query,*args)
+    db.fetch_one=read
+    report=await XAUShadowPatrol(db,AsyncMock(),now=lambda:now).run_once()
+    assert '11（历史基线 6）' in report['message']
+    assert ('观察期后重复事件未核验' if recent is None else f'观察期后重复 7 小时，近24小时新增 {recent}') in report['message']

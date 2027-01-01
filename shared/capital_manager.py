@@ -330,7 +330,11 @@ class CapitalManager:
                 unavailable(type(exc).__name__)
                 return False
             if limit is None:
-                unavailable('MissingAllocation')
+                if trace.get('stage') == 'awaiting_monthly_settlement':
+                    logger.warning("当月首轮结算尚未到时，不沿用上月额度、不因额度减仓，独立保护继续",
+                                   strategy_id=self.strategy_id, stage=trace['stage'])
+                else:
+                    unavailable('MissingAllocation')
                 return False
         else:
             limit, source = await self.get_effective_margin_limit()
@@ -379,6 +383,17 @@ class CapitalManager:
             "WHERE left(month::text, 7) = $1 AND status = 'active' "
             "ORDER BY created_at DESC LIMIT 1", month)
         if not row:
+            # Reporting only. Never use a prior allocation to grant risk or close positions.
+            now = datetime.now(_CST)
+            if (trace is not None and applies(month, self.strategy_id)
+                    and month == now.strftime('%Y-%m') and now.day == 1
+                    and (now.hour, now.minute) < (9, 30)):
+                prior_attempt = await self.db.fetch_one(
+                    "SELECT 1 WHERE EXISTS (SELECT 1 FROM public.capital_allocation "
+                    "WHERE left(month::text,7)=$1) OR EXISTS (SELECT 1 FROM "
+                    "trading.monthly_settlement_receipt WHERE account_id='default' AND period=$1)", month)
+                if not prior_attempt:
+                    trace['stage'] = 'awaiting_monthly_settlement'
             return None, SOURCE_NONE
         if trace is not None:
             trace['stage'] = 'approval'

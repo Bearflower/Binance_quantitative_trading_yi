@@ -249,6 +249,10 @@ def render(entries, shadow, errors, archive=None):
         allowed = aligned.get("allowed", 0)
         lines.append(f"激进版方向一致性 · 通过 {allowed}，拦截 {sum(aligned.values()) - allowed}")
         lines.extend(overheat_lines(shadow.get("overheat_study")))
+        if shadow.get("retired"):
+            if errors:
+                lines.append("读取告警 · " + "、".join(errors))
+            return "\n".join(lines)
         lines.extend(("", f"还要等多久 · 各组以 {FIRST_LOOK} 笔结算作初看，"
                       f"近7天有 {shadow.get('recent_complete_days', 0)} 个完整观察日"))
         for variant, name in STRATEGIES.items():
