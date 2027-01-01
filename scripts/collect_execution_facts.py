@@ -180,16 +180,17 @@ class CoveragePreservingSink:
 
 
 class CollectorExporter(ExecutionFactExporter):
-    """Tag only recognized transport/ban failures, never generic parser errors."""
+    """Tag only recognized deferrals and transport/ban failures, never generic parser errors."""
     async def _try_fetch_page(self, api_call_coro, **kwargs):
         import aiohttp
         from shared.binance_api import BinanceAPIError
+        from shared.egress_budget import Deferred
         transient = False
         async def request():
             nonlocal transient
             try:
                 return await api_call_coro
-            except (asyncio.TimeoutError, aiohttp.ClientConnectionError):
+            except (Deferred, asyncio.TimeoutError, aiohttp.ClientConnectionError):
                 transient = True
                 raise
             except BinanceAPIError as exc:

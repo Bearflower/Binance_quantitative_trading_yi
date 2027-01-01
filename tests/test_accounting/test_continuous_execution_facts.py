@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from shared.egress_budget import Deferred
+
 
 def module():
     return importlib.import_module('scripts.continuous_execution_facts')
@@ -226,8 +228,9 @@ async def test_hung_pool_admission_is_bounded():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('error,kept', [(TimeoutError(),True),(ValueError('invalid native response'),False)])
-async def test_only_known_transport_failures_preserve_complete_cursor(error,kept):
+@pytest.mark.parametrize('error,kept', [(asyncio.TimeoutError(), True), (Deferred('quota'), True),
+                                         (ValueError('invalid native response'), False)])
+async def test_only_known_transient_failures_preserve_complete_cursor(error,kept):
     from scripts.collect_execution_facts import CoveragePreservingSink, CollectorExporter
     from scripts.export_execution_facts import CursorRecord
     old=CursorRecord('fapi/income','default','REALIZED_PNL',None,1000,

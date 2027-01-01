@@ -47,11 +47,15 @@ def main() -> int:
         ['/usr/bin/docker', 'exec', CONTAINER, 'python', '-c', probe], text=True, timeout=30))
     if type(pm) is not bool:
         raise ValueError("采集器账户模式未知")
+    incomplete = False
     for start_ms, end_ms in windows(datetime.now(timezone.utc), pm=pm, cutover_ms=cutover):
         command = [
             '/usr/bin/docker', 'exec', CONTAINER, 'python', '-m',
             'scripts.collect_execution_facts', '--start-ms', str(start_ms),
             '--end-ms', str(end_ms),
+            # Spread historical reads across minute budgets. The continuous
+            # collector and the shared admission policy retain their own cadence.
+            '--pause-seconds', '4',
         ]
         result = subprocess.run(command, capture_output=True, text=True, timeout=1800)
         print(json.dumps({
@@ -59,9 +63,26 @@ def main() -> int:
             'summary': [line for line in result.stdout.splitlines() if line.startswith('{')][-1:],
             'error_tail': result.stderr.splitlines()[-3:] if result.returncode else [],
         }, ensure_ascii=False), flush=True)
-        if result.returncode:
+        if result.returncode == 2 and summary_is_incomplete(result.stdout, start_ms, end_ms):
+            # Report both periods, preserving failure even if the next succeeds.
+            incomplete = True
+        elif result.returncode:
             return result.returncode
-    return 0
+    return 2 if incomplete else 0
+
+
+def summary_is_incomplete(stdout, start_ms, end_ms):
+    # argparse errors also exit with 2. Continue only for a matching gap report.
+    lines = [line for line in stdout.splitlines() if line.startswith('{')]
+    if not lines:
+        return False
+    try:
+        report = json.loads(lines[-1])
+    except ValueError:
+        return False
+    return (isinstance(report, dict) and report.get('start_ms') == start_ms
+            and report.get('end_ms') == end_ms and report.get('live_window_complete') is False
+            and isinstance(report.get('gaps'), list) and bool(report['gaps']))
 
 
 if __name__ == '__main__':

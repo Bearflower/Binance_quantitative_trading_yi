@@ -168,3 +168,12 @@ def test_monthly_settlement_receipt_ddl_is_idempotent():
         'UNIQUE (allocation_id)',
     ):
         assert fragment in ddl, fragment
+
+
+def test_monthly_publication_inventory_is_packaged_and_imported_at_build():
+    dockerfile = (ROOT / 'ai_tuner/Dockerfile').read_text()
+    copy = 'COPY scripts/ops/four_strategy.py /app/scripts/ops/four_strategy.py'
+    smoke = next(line for line in dockerfile.splitlines()
+                 if line.startswith('RUN python') and 'three_publication' in line)
+    assert 'from scripts.ops.four_strategy import INVENTORY' in smoke
+    assert dockerfile.index(copy) < dockerfile.index(smoke)

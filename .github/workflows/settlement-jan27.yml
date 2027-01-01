@@ -1,0 +1,66 @@
+name: Publish January settlement and fact collector fixes
+on: workflow_dispatch
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: settlement-jan27-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - role: tuner
+            image: trading-ai-tuner
+            source: scripts/ops/four_strategy.py
+            base: ghcr.io/bearflower/trading-ai-tuner@sha256:2634abae60b12d13d22d1ec314a856b64f08dae03de4f85b1806e794e07e074f
+          - role: facts
+            image: trading-hrs
+            source: scripts/collect_execution_facts.py
+            base: ghcr.io/bearflower/trading-hrs@sha256:9e0eaad0e72f1836e0b3849fb0ed68e235377ed1c2c727a9e98de575a2b739c8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare only the reviewed module on each pinned production base
+        run: |
+          install -D -m 644 '${{ matrix.source }}' 'runtime-layer/overlay/${{ matrix.source }}'
+          printf 'GIT_SHA=%s\nDEPLOY_ID=%08X\nBUILD_RUN_ID=%s\nBUILD_RUN_ATTEMPT=%s\n' \
+            "$GITHUB_SHA" "$(( (GITHUB_RUN_NUMBER << 8) | GITHUB_RUN_ATTEMPT ))" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > runtime-layer/overlay/VERSION
+          printf '%s\n' 'ARG BASE' 'FROM ${BASE}' 'COPY overlay/ /app/' > runtime-layer/Dockerfile
+          if [ '${{ matrix.role }}' = facts ]; then
+            printf 'ENV HRS_IMAGE_REVISION=%s\n' "$GITHUB_SHA" >> runtime-layer/Dockerfile
+          fi
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: runtime-layer
+          file: runtime-layer/Dockerfile
+          build-args: BASE=${{ matrix.base }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/bearflower/${{ matrix.image }}:settlement-jan27-${{ matrix.role }}-${{ github.sha }}-r${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify file and imports without network
+        env:
+          IMAGE: ghcr.io/bearflower/${{ matrix.image }}@${{ steps.build.outputs.digest }}
+        run: |
+          docker pull "$IMAGE"
+          file='${{ matrix.source }}'
+          expected=$(sha256sum "$file" | cut -d' ' -f1)
+          actual=$(docker run --rm --network none --entrypoint sha256sum "$IMAGE" "/app/$file" | cut -d' ' -f1)
+          test "$actual" = "$expected"
+          if [ '${{ matrix.role }}' = tuner ]; then
+            check='from scripts.ops.four_strategy import INVENTORY; from ai_tuner.allocation.three_publication import authorize; assert INVENTORY.startswith("SELECT")'
+          else
+            check='from scripts.collect_execution_facts import MonthlyCollectorExporter; from shared.egress_budget import Deferred'
+          fi
+          docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /app/logs:rw,mode=1777 --entrypoint python "$IMAGE" -B -c "$check"
+          echo "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
