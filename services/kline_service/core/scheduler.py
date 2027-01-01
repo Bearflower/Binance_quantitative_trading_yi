@@ -1,6 +1,7 @@
 """定时任务调度器"""
 
 import asyncio
+import zlib
 from typing import List, Dict, Optional
 from datetime import datetime, timedelta
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -429,9 +430,15 @@ class TaskScheduler:
             logger.warning(f"WS 缺口对账任务失败：{e}")
 
     async def _sample_validate_recent(self):
-        """每个订阅只校验最新已收盘的一根，写库成功后才跳过重复抽样。"""
+        """WS 成功入库的终值每十根轮查一根。没有对应终值则保留 REST 兜底。"""
         pairs = self.current_reconcile_pairs()
         active = set(pairs)
+        stored = getattr(self.collector, "ws_stored_opens", None)
+        if not isinstance(stored, dict):
+            stored = {}
+        for pair in set(stored) - active:
+            stored.pop(pair, None)
+        skipped = requested = 0
         self._sampled_opens = {
             pair: start for pair, start in self._sampled_opens.items() if pair in active
         }
@@ -446,6 +453,14 @@ class TaskScheduler:
                 start = freshness.expected_latest_open_ms(interval, now_ms - offset) + offset
                 if self._sampled_opens.get((symbol, interval), -1) >= start:
                     continue
+                pair = (symbol, interval)
+                if stored.get(pair) == start:
+                    # Spread audits across symbols and rotate deterministically across bars.
+                    slot = zlib.crc32(symbol.encode()) % 10
+                    if (start - offset) // step % 10 != slot:
+                        skipped += 1
+                        continue
+                requested += 1
                 end = start + step - 1
                 bars = await self.collector.collect_klines(
                     symbol, interval, start_time=start, end_time=end, limit=1,
@@ -457,6 +472,8 @@ class TaskScheduler:
                 self._sampled_opens[symbol, interval] = start
             except Exception as e:
                 logger.warning(f"WS 抽样校验失败：{symbol} {interval} - {e}")
+
+        logger.info(f"收盘校验 WS已入库免查={skipped} REST请求={requested}")
 
     async def _refresh_registry_cache(self):
         """周期重载注册表内存缓存（refresh_active 内部已做异常兜底并保留旧缓存）"""

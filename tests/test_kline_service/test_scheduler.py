@@ -474,3 +474,26 @@ async def test_ws_sample_rechecks_after_missing_data_or_failed_write():
             await scheduler._sample_validate_recent()
     assert collector.collect_klines.await_count == 3
     assert collector.store_klines.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_ws_committed_bar_rotating_audit_and_stale_fallback():
+    from services.kline_service.core.scheduler import TaskScheduler
+    collector = AsyncMock()
+    pair = ("ETHUSDT", "15m")
+    scheduler = TaskScheduler(collector, "websocket", [pair])
+    collector.ws_stored_opens = {("OLDUSDT", "1h"): 1}
+    step = 900000
+    with patch("services.kline_service.core.scheduler.datetime") as clock:
+        for n in range(10, 21):
+            start = n * step
+            clock.now.return_value.timestamp.return_value = (start + step + 5000) / 1000
+            collector.ws_stored_opens[pair] = start if n < 20 else start - step
+            collector.collect_klines.return_value = [
+                MagicMock(open_time=start, close_time=start + step - 1)]
+            await scheduler._sample_validate_recent()
+            if n == 19:
+                assert collector.collect_klines.await_count == 1
+    assert collector.collect_klines.await_count == 2
+    assert collector.store_klines.await_count == 2
+    assert ("OLDUSDT", "1h") not in collector.ws_stored_opens

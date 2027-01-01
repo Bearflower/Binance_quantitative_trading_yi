@@ -59,6 +59,7 @@ class KlineCollector:
         self.intervals = intervals or ["15m", "1h", "4h", "1d"]
         self.strict_errors = strict_errors
 
+        self.ws_stored_opens = {}
         self.running = False
         self.stats = {
             "total_collected": 0,
@@ -224,7 +225,17 @@ class KlineCollector:
             )
             self.stats["total_errors"] += 1
             return 0
-        return await self.store_klines([kline])
+        # Only a validated, committed WS close may replace a REST sample.
+        # A successful upsert of an existing row also returns zero.
+        try:
+            added = await self.store_klines([kline], fail_on_error=True)
+        except Exception:
+            if self.strict_errors:
+                raise
+            return 0
+        pair = (kline.symbol, kline.interval)
+        self.ws_stored_opens[pair] = max(kline.open_time, self.ws_stored_opens.get(pair, -1))
+        return added
 
     async def latest_kline_row(self, symbol: str, interval: str) -> Optional[Dict]:
         """读取该表最新一行（UTC naive datetime 原样返回）；表不存在或无数据返回 None。"""

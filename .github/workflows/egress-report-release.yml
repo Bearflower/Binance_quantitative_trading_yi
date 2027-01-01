@@ -1,0 +1,66 @@
+name: Publish pinned egress report fixes
+on: workflow_dispatch
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: kline-service
+            base: 0de3ecfd32dc34b1734c630d1e03353015aaa5a01638f8298dc5d1b74c53c35b
+          - image: aggtrade-collector
+            base: 91277fd63c06655d4a56d7caa19b89ea049708a65f15934be253cf55e92d938d
+          - image: user-data-stream
+            base: ceedc78a0e4683178738d482427433afdede1e9c35a6e3db404995fc358b337f
+          - image: hrs
+            base: 0b68bbba434a37ec428eb5cb140fa181e9bc89f83fb5477eac4139b084f7b8b1
+          - image: ai-tuner
+            base: 2634abae60b12d13d22d1ec314a856b64f08dae03de4f85b1806e794e07e074f
+          - image: btc-eth
+            base: c92b027ecff5f1a45155f54f58b19121a8046100cd413e8e6a3fbebbb8cd6fc3
+          - image: btc-eth-aggr
+            base: deb0241a5995aa0076133d27512b85155a7a056b6f217fce33314fbfeea592f3
+          - image: new-coin
+            base: 64f427e39655569fe159887dfb68ccc3207ef5e92415118d03fdea8be4064737
+          - image: grid
+            base: c468994bdde263b3ef4df3ff4f402e9aba0f497f47872eb65ce385faaa51aa4c
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare limited overlay
+        run: |
+          target=shared
+          if [ '${{ matrix.image }}' = kline-service ]; then
+            target=core
+            mkdir -p layer/src/core
+            cp services/kline_service/core/{scheduler,collector}.py layer/src/core/
+          fi
+          install -D -m 644 shared/egress_budget.py layer/src/$target/egress_budget.py
+          (cd layer/src && sha256sum */*.py > egress-release.sha256)
+          printf 'GIT_SHA=%s\nDEPLOY_ID=%08X\nBUILD_RUN_ID=%s\nPARENT=%s\n' "$GITHUB_SHA" "$(( (GITHUB_RUN_NUMBER << 8) | GITHUB_RUN_ATTEMPT ))" "$GITHUB_RUN_ID" '${{ matrix.base }}' > layer/src/VERSION
+          printf '%s\n' 'FROM ghcr.io/bearflower/trading-${{ matrix.image }}@sha256:${{ matrix.base }}' 'COPY src/ /app/' > layer/Dockerfile
+          echo "RUN python -B -c \"import ast; ast.parse(open('/app/$target/egress_budget.py').read())\"" >> layer/Dockerfile
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v5
+        id: build
+        with:
+          context: layer
+          file: layer/Dockerfile
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/bearflower/trading-${{ matrix.image }}:egress-${{ github.sha }}-r${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify packaged files
+        env:
+          IMAGE: ghcr.io/bearflower/trading-${{ matrix.image }}@${{ steps.build.outputs.digest }}
+        run: |
+          docker run --rm --network none --read-only -w /app --entrypoint sha256sum "$IMAGE" -c egress-release.sha256
+          echo "$IMAGE" >> "$GITHUB_STEP_SUMMARY"

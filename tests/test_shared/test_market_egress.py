@@ -58,6 +58,11 @@ if importlib.util.find_spec('databases') is None:
 from core import egress_budget
 from core.binance_client import BinanceClient
 egress_budget._clock_id = lambda: 'loopback'
+# Python 3.9 on macOS measures monotonic time from process startup. The
+# shared fixture clock must start on the parent's axis even after a long suite.
+clock = egress_budget._now
+offset = float(sys.argv[2]) - clock()
+egress_budget._now = lambda: clock() + offset
 async def run():
     client = BinanceClient(sys.argv[1])
     await client.connect()
@@ -71,7 +76,7 @@ asyncio.run(run())
             root = Path(__file__).resolve().parents[2]
             env = dict(os.environ, PYTHONPATH=os.pathsep.join(('.', os.getenv('KLINE_TEST_DEPS', '.'))))
             proc = await asyncio.create_subprocess_exec(
-                sys.executable, '-c', script, url, cwd=root/'services/kline_service', env=env)
+                sys.executable, '-c', script, url, str(egress_budget._now()), cwd=root/'services/kline_service', env=env)
             assert await asyncio.wait_for(proc.wait(), 15) == 0
     finally:
         await runner.cleanup()

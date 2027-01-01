@@ -675,6 +675,16 @@ async def _admit_once(cost, priority, check_only):
             raise Deferred('共享禁令待确认')
 
 
+def _report_busy(exc):
+    """Only SQLite lock contention is transient. Python <3.11 lacks result codes."""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    code = getattr(exc, 'sqlite_errorcode', None)
+    if code is not None:
+        return (code & 255) in (5, 6)  # SQLITE_BUSY, SQLITE_LOCKED and extended codes
+    return str(exc) in ('database is locked', 'database table is locked', 'database is busy')
+
+
 def _flush(path):
     while True:
         with _GUARD:
@@ -682,12 +692,34 @@ def _flush(path):
                 del _PENDING[path]
                 return
             used, until = _BUFFER.pop(path)
-        try:
-            _update(path, 0, False, used, until)
-        except Exception:
-            with _GUARD:
-                _LOCAL_UNTIL[path] = max(_LOCAL_UNTIL.get(path,0), until, _now()+WINDOW)
-            _LOG.warning('共享出口回报失败，暂停本地非保护读取')
+        # Only retry the zero-cost report (max weight and absolute ban expiry).
+        # Never replay admission, a debit or an HTTP call. Keep _PENDING visible
+        # and release _GUARD while SQLite waits, including for incoming bans.
+        started = time.monotonic()
+        for attempt in range(1, 4):
+            try:
+                _update(path, 0, False, used, until)
+            except Exception as exc:
+                elapsed = time.monotonic() - started
+                delay = .01 * attempt
+                busy = _report_busy(exc)
+                if (busy and attempt < 3
+                        and elapsed + delay + _BUSY_SECONDS < _FLUSH_SECONDS):
+                    time.sleep(delay)
+                    continue
+                with _GUARD:
+                    _LOCAL_UNTIL[path] = max(_LOCAL_UNTIL.get(path, 0), until, _now()+WINDOW)
+                # Do not print exception text, SQL, headers, paths or account data.
+                _LOG.warning(
+                    '共享出口回报失败，暂停本地非保护读取 error_type=%s sqlite_code=%s '
+                    'busy=%s attempts=%d elapsed_ms=%d',
+                    type(exc).__name__, getattr(exc, 'sqlite_errorcode', None),
+                    busy, attempt, round(elapsed * 1000))
+            else:
+                if attempt > 1:
+                    _LOG.info('共享出口回报锁等待后写入成功 attempts=%d elapsed_ms=%d',
+                              attempt, round((time.monotonic() - started) * 1000))
+            break
 
 
 def observe(status, headers, *, limited=False):

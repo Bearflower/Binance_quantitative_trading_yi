@@ -557,7 +557,12 @@ async def test_store_kline_stream_delegates_to_store_klines():
     collector.store_klines = AsyncMock(return_value=1)
     result = await collector.store_kline_stream(kline)
     assert result == 1
-    collector.store_klines.assert_awaited_once_with([kline])
+    collector.store_klines.assert_awaited_once_with([kline], fail_on_error=True)
+    assert collector.ws_stored_opens[("BTCUSDT", "1m")] == kline.open_time
+    collector.ws_stored_opens.clear()
+    collector.store_klines.side_effect = RuntimeError("write failed")
+    assert await collector.store_kline_stream(kline) == 0
+    assert not collector.ws_stored_opens
 
 
 @pytest.mark.asyncio
