@@ -433,3 +433,44 @@ class TestTaskScheduler:
             await scheduler._refresh_registry_cache()
 
             mock_registry.refresh_active.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interval,step", [("15m", 900000), ("1h", 3600000),
+                                            ("4h", 14400000), ("1d", 86400000)])
+async def test_ws_sample_closed_once_per_period(interval, step):
+    from services.kline_service.core.scheduler import TaskScheduler
+    collector = AsyncMock()
+    scheduler = TaskScheduler(collector, "websocket", [("ETHUSDT", interval)])
+    start = 18000 * 86400000
+    bar = MagicMock(open_time=start, close_time=start + step - 1)
+    collector.collect_klines.return_value = [bar]
+    collector.store_klines.return_value = 0
+    with patch("services.kline_service.core.scheduler.datetime") as clock:
+        clock.now.return_value.timestamp.return_value = (start + step + 380000) / 1000
+        await scheduler._sample_validate_recent()
+        await scheduler._sample_validate_recent()
+        collector.collect_klines.assert_awaited_once_with(
+            "ETHUSDT", interval, start_time=start, end_time=start + step - 1,
+            limit=1, strict_errors=True)
+        collector.store_klines.assert_awaited_once_with([bar], fail_on_error=True)
+        clock.now.return_value.timestamp.return_value = (start + 2 * step) / 1000
+        await scheduler._sample_validate_recent()
+        assert collector.collect_klines.await_count == 2
+        assert collector.store_klines.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_ws_sample_rechecks_after_missing_data_or_failed_write():
+    from services.kline_service.core.scheduler import TaskScheduler
+    collector = AsyncMock()
+    scheduler = TaskScheduler(collector, "websocket", [("ETHUSDT", "1h")])
+    bar = MagicMock(open_time=3600000, close_time=7199999)
+    collector.collect_klines.side_effect = [[], [bar], [bar]]
+    collector.store_klines.side_effect = [RuntimeError("db"), 1]
+    with patch("services.kline_service.core.scheduler.datetime") as clock:
+        clock.now.return_value.timestamp.return_value = 7350
+        for _ in range(4):
+            await scheduler._sample_validate_recent()
+    assert collector.collect_klines.await_count == 3
+    assert collector.store_klines.await_count == 2

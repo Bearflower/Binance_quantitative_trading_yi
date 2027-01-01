@@ -9,16 +9,15 @@ from apscheduler.triggers.cron import CronTrigger
 from shared.utils.logger import get_logger
 from shared.core.config import normalize_collection_mode
 from .collector import KlineCollector
-from . import hourly_gap, targets
+from . import freshness, hourly_gap, targets
 from .registry import registry
 from .table_name_guard import read_non_negative_int
 
 logger = get_logger(__name__)
 
-# WebSocket 模式定期抽样校验：兜底周期（分钟）与 REST 取数窗口（分钟）
+# WebSocket 模式定期抽样校验：兜底周期（分钟）
 # 与 settings.WS_SAMPLE_VALIDATE_MINUTES 默认值保持一致，集中管理避免魔法数字
 _WS_SAMPLE_VALIDATE_MINUTES_DEFAULT = 5
-_WS_SAMPLE_RECENT_WINDOW_MINUTES = 2
 # WebSocket 模式定期缺口对账周期默认值（分钟），与 settings.WS_RECONCILE_MINUTES 默认一致
 _WS_RECONCILE_MINUTES_DEFAULT = 5
 
@@ -51,6 +50,7 @@ class TaskScheduler:
         self._target_resolver = None
         self.scheduler = AsyncIOScheduler()
         self.tasks = {}
+        self._sampled_opens = {}
 
     def add_job(
         self,
@@ -429,22 +429,34 @@ class TaskScheduler:
             logger.warning(f"WS 缺口对账任务失败：{e}")
 
     async def _sample_validate_recent(self):
-        """WebSocket 模式定期抽样校验：每品种×周期用 REST 取最近已收盘 K 线，
-        经 store_klines 幂等修正（ON CONFLICT 终值更新），不新增 REST 高频采集。
-
-        WS 模式下 scheduler.tasks 为空（不注册 REST 高频 job），故遍历
-        collector 的订阅集合（symbols × intervals）。
-        """
-        for symbol in self.collector.symbols:
-            if not self._symbol_is_active(symbol):
-                continue
-            for interval in self.collector.intervals:
-                try:
-                    await self.collector.collect_recent(
-                        symbol, interval, minutes=_WS_SAMPLE_RECENT_WINDOW_MINUTES
-                    )
-                except Exception as e:
-                    logger.warning(f"WS 抽样校验失败：{symbol} {interval} - {e}")
+        """每个订阅只校验最新已收盘的一根，写库成功后才跳过重复抽样。"""
+        pairs = self.current_reconcile_pairs()
+        active = set(pairs)
+        self._sampled_opens = {
+            pair: start for pair, start in self._sampled_opens.items() if pair in active
+        }
+        now_ms = int(datetime.now().timestamp() * 1000)
+        for symbol, interval in pairs:
+            try:
+                step = freshness.interval_ms(interval)
+                if not step:
+                    raise ValueError(f"未知周期：{interval}")
+                # 周线从 UTC 周一开始，Unix epoch 为周四。
+                offset = 4 * 86_400_000 if interval == "1w" else 0
+                start = freshness.expected_latest_open_ms(interval, now_ms - offset) + offset
+                if self._sampled_opens.get((symbol, interval), -1) >= start:
+                    continue
+                end = start + step - 1
+                bars = await self.collector.collect_klines(
+                    symbol, interval, start_time=start, end_time=end, limit=1,
+                    strict_errors=True,
+                )
+                if len(bars) != 1 or bars[0].open_time != start or bars[0].close_time != end:
+                    raise ValueError(f"缺少预期已收盘 K 线 {start}")
+                await self.collector.store_klines(bars, fail_on_error=True)
+                self._sampled_opens[symbol, interval] = start
+            except Exception as e:
+                logger.warning(f"WS 抽样校验失败：{symbol} {interval} - {e}")
 
     async def _refresh_registry_cache(self):
         """周期重载注册表内存缓存（refresh_active 内部已做异常兜底并保留旧缓存）"""
