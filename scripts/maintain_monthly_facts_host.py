@@ -55,7 +55,7 @@ def main() -> int:
             '--end-ms', str(end_ms),
             # Spread historical reads across minute budgets. The continuous
             # collector and the shared admission policy retain their own cadence.
-            '--pause-seconds', '4',
+            '--pause-seconds', '7',
         ]
         result = subprocess.run(command, capture_output=True, text=True, timeout=1800)
         print(json.dumps({

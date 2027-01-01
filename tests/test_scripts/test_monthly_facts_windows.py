@@ -25,4 +25,4 @@ def test_independent_months_preserve_failure(monkeypatch, code, body, calls, exp
     for call, start in zip(run.call_args_list, ['10', '20']):
         args = call.args[0]
         assert args[args.index('--start-ms') + 1] == start
-        assert args[args.index('--pause-seconds') + 1] == '4'
+        assert args[args.index('--pause-seconds') + 1] == '7'
