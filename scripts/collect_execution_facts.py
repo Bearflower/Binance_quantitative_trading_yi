@@ -210,6 +210,31 @@ class MonthlyCollectorExporter(CollectorExporter):
     def __init__(self, *, writer_db, **kwargs):
         super().__init__(**kwargs)
         self.writer_db = writer_db
+        self.capacity_wait_seconds = 90
+
+    async def _pace_monthly_read(self, endpoint):
+        """Estimate background cost before taking the writer lease, without a debit.
+
+        Never retry a dispatched request. The normal API client still performs
+        mandatory admission, including when this optional wait is exhausted.
+        """
+        from shared import egress_budget as budget
+        if budget.ENV not in os.environ or self.capacity_wait_seconds <= 0:
+            return
+        cost = budget.weight(endpoint, scoped=endpoint == 'userTrades')
+        for _ in range(15):
+            try:
+                await budget._admission(cost, priority=False, check_only=True)
+                return
+            except budget._Capacity:
+                if self.capacity_wait_seconds <= 0:
+                    return
+                self.capacity_wait_seconds -= 2
+                await asyncio.sleep(2)
+            except budget.Deferred:
+                # No speculative waits during a ban, storage or clock failure.
+                # Let the client's normal admission report the result.
+                return
 
     async def _leased(self, operation, *args, **kwargs):
         async with collector_writer_lock(self.writer_db, self.account_id, wait_seconds=30):
@@ -219,9 +244,11 @@ class MonthlyCollectorExporter(CollectorExporter):
             return await asyncio.wait_for(operation(*args, **kwargs), self.stream_timeout)
 
     async def export_income(self, *args, **kwargs):
+        await self._pace_monthly_read("income")
         return await self._leased(super().export_income, *args, **kwargs)
 
     async def export_fills(self, *args, **kwargs):
+        await self._pace_monthly_read("userTrades")
         return await self._leased(super().export_fills, *args, **kwargs)
 
 

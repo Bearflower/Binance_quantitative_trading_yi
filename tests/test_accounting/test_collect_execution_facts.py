@@ -282,3 +282,41 @@ async def test_monthly_writer_releases_only_after_export_stops(monkeypatch, oper
     with pytest.raises(asyncio.CancelledError if operation == 'cancel' else asyncio.TimeoutError):
         await task
     assert events == ['locked', 'stopped', 'released']
+
+
+@pytest.mark.asyncio
+async def test_monthly_preflight_never_debits_or_replays(monkeypatch):
+    from unittest.mock import AsyncMock, call
+    from scripts import collect_execution_facts as m
+    from shared import egress_budget as budget
+    monkeypatch.setenv(budget.ENV, '/unused')
+    probe = AsyncMock(side_effect=[budget._Capacity(), None, None])
+    monkeypatch.setattr(budget, '_admission', probe)
+    pause = AsyncMock()
+    monkeypatch.setattr(m.asyncio, 'sleep', pause)
+    exporter = m.MonthlyCollectorExporter(writer_db=FakeDb(), account_id='default', api_client=None)
+    leased = AsyncMock()
+    monkeypatch.setattr(exporter, '_leased', leased)
+    await exporter.export_income(1000, 2000, income_type='COMMISSION')
+    await exporter.export_fills('ETHUSDT', 1000, 2000)
+    assert probe.await_args_list == [call(n, priority=False, check_only=True) for n in (30, 30, 5)]
+    pause.assert_awaited_once_with(2)
+    assert leased.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('capacity', [True, False])
+async def test_monthly_preflight_bounded_across_streams(monkeypatch, capacity):
+    from unittest.mock import AsyncMock
+    from scripts import collect_execution_facts as m
+    from shared import egress_budget as budget
+    monkeypatch.setenv(budget.ENV, '/unused')
+    probe = AsyncMock(side_effect=budget._Capacity() if capacity else budget.Deferred())
+    monkeypatch.setattr(budget, '_admission', probe)
+    pause = AsyncMock()
+    monkeypatch.setattr(m.asyncio, 'sleep', pause)
+    exporter = m.MonthlyCollectorExporter(writer_db=FakeDb(), account_id='default', api_client=None)
+    for _ in range(6):
+        await exporter._pace_monthly_read('income')
+    assert pause.await_count == (45 if capacity else 0)
+    assert exporter.capacity_wait_seconds == (0 if capacity else 90)
